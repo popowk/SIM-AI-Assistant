@@ -231,23 +231,34 @@ enum ADBInspector {
               FileManager.default.fileExists(atPath: apk.path) else {
             return .init(succeeded: false, status: "安装包不存在或扩展名不是 APK；请使用内置伴侣 APK")
         }
-        let devices: [(serial: String, state: String)]
+        var devices: [(serial: String, state: String)]
         switch run(executable, args: ["devices"], timeout: 15) {
         case .completed(0, let output):
             devices = parseDevices(output)
         case .completed:
-            return .init(succeeded: false, status: "查询手机列表失败；请重新连接 USB")
+            return .init(succeeded: false, status: "查询手机列表失败；请检查 USB 或已配对的无线 ADB")
         case .timedOut:
             return .init(succeeded: false, status: "查询手机超时")
         case .launchFailed:
             return .init(succeeded: false, status: "ADB 启动失败")
         }
+        // Recover a previously authorized offline transport; preserve ADB keys.
+        if !devices.contains(where: { $0.state == "device" }),
+           devices.contains(where: { $0.state == "offline" }) {
+            _ = run(executable, args: ["reconnect", "offline"], timeout: 6)
+            if case .completed(0, let output) = run(executable, args: ["devices"], timeout: 8) {
+                devices = parseDevices(output)
+            }
+        }
         let authorized = devices.filter { $0.state == "device" }
         guard authorized.count == 1 else {
-            return .init(succeeded: false, status: "需要恰好一台已授权的 Android 手机，当前为 \(authorized.count) 台；不会安装到未确认的设备")
+            return .init(succeeded: false, status: authorized.isEmpty
+                ? "未发现已授权 ADB：请开启手机无线调试并使用 adb pair 配对，或连接已授权 USB。Shizuku Wi-Fi 通话连接本身不是 ADB 安装通道。"
+                : "检测到多台已授权 ADB 设备；请仅保留目标手机的一种连接后更新。")
         }
         // Serial remains in memory only. Never write it to logs, UI or diagnostics.
         let serial = authorized[0].serial
+        let wireless = serial.contains(":") || serial.contains("._adb-tls-connect._tcp")
         switch run(executable, args: ["-s", serial, "install", "-r", "-g", apk.path], timeout: 150) {
         case .completed(0, let output) where output.contains("Success"):
             let packageName = "com.popowk.simai.companion"
@@ -283,7 +294,7 @@ enum ADBInspector {
                 ? "已自动授予全部系统权限（电话监听、接听、短信及后台常驻）"
                 : "已配置权限；若系统提示请点击允许"
             return .init(succeeded: true,
-                status: "已安装 SIM AI Companion \(version)；\(permissionStatus)；" +
+                status: "已通过\(wireless ? "无线 ADB" : "ADB")安装 SIM AI Companion \(version)；\(permissionStatus)；" +
                     (launched
                         ? "已启动伴侣端，电话监听自动运行。"
                         : "请打开 Companion 完成初始化。"))
@@ -295,7 +306,7 @@ enum ADBInspector {
                 status: "覆盖失败：目标 APK 版本低于已安装版本，未执行降级或卸载。")
         case .completed(_, let output) where output.contains("INSTALL_FAILED_USER_RESTRICTED"):
             return .init(succeeded: false,
-                status: "安卓系统拒绝通过 USB 安装。请检查 vivo 的 USB 安装确认与开发者选项。")
+                status: "安卓系统拒绝 ADB 安装。请检查 vivo 的安装确认与开发者选项。")
         case .completed(let code, _):
             return .init(succeeded: false,
                 status: "ADB 安装失败（退出码 \(code)）。请查看手机屏幕的安装授权提示，旧 App 未被主动卸载。")
@@ -928,17 +939,27 @@ enum ADBInspector {
 
     /// Automatically retrieves the device's true Wi-Fi IP address over ADB.
     /// Excludes cellular modem IPs (rmnet/ccmni) and returns pure IPv4.
-    /// Never connect or pair ADB over Wi-Fi. Import only from a unique physically
-    /// attached USB device already authorized by Android. No key is logged.
-    static func importUSBWiFiTrust(at selected: String?) -> (ShizukuWiFiCredentials, String?)? {
+    /// Import only from a unique Android-authorized USB device or paired
+    /// Wireless Debugging TLS transport. Never enable legacy TCP/5555.
+    static func importAuthorizedWiFiTrust(at selected: String?) -> (ShizukuWiFiCredentials, String?)? {
         guard let adb = executable(at: selected),
               case .completed(0, let output) = run(adb, args: ["devices", "-l"], timeout: 5) else { return nil }
         let rows = output.split(whereSeparator: \.isNewline).map { $0.split(whereSeparator: \.isWhitespace) }
         let authorized = rows.filter { $0.count >= 2 && $0[1] == "device" }
-        guard authorized.count == 1, let row = authorized.first,
-              row.dropFirst(2).contains(where: { $0.hasPrefix("usb:") }) else { return nil }
+        guard authorized.count == 1, let row = authorized.first else { return nil }
         let serial = String(row[0])
-        guard !serial.contains(":"), !serial.contains("._adb-tls-connect._tcp"),
+        let usb = row.dropFirst(2).contains(where: { $0.hasPrefix("usb:") })
+            && !serial.contains(":") && !serial.contains("._adb-tls-connect._tcp")
+        var tlsWireless = serial.contains("._adb-tls-connect._tcp")
+        if !usb && !tlsWireless && serial.contains(":"),
+           case .completed(0, let services) = run(adb, args: ["mdns", "services"], timeout: 4) {
+            tlsWireless = services.split(whereSeparator: \.isNewline).contains { line in
+                let fields = line.split(whereSeparator: \.isWhitespace)
+                return fields.contains(where: { $0 == "_adb-tls-connect._tcp" || $0 == "_adb-tls-connect._tcp." })
+                    && fields.last.map(String.init) == serial
+            }
+        }
+        guard usb || tlsWireless,
               case .completed(0, let code) = run(adb, args: ["-s", serial, "exec-out", "run-as",
                 "com.popowk.simai.companion", "cat", "files/wifi-trust-private"], timeout: 4),
               let credential = ShizukuWiFiCredentials(code: code) else { return nil }

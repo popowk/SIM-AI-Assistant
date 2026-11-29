@@ -15,7 +15,7 @@
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23"/>
     <!-- RECEIVE_SMS receives NEW messages only; READ_SMS is intentionally absent. -->
     <uses-permission android:name="android.permission.RECEIVE_SMS"/>
-    <application android:label="SIM AI Companion" android:allowBackup="false"
+    <application android:label="SIM AI Companion" android:icon="@mipmap/simai_logo" android:roundIcon="@mipmap/simai_logo" android:allowBackup="false"
         android:usesCleartextTraffic="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

@@ -38,6 +38,19 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp "$BIN" "$APP/Contents/MacOS/SIMAIAssistant"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
+
+# Generate the native iconset from the shared compressed logo.
+ICON_TMP="$(mktemp -d)"
+trap 'rm -rf "$ICON_TMP"' EXIT
+ICONSET="$ICON_TMP/AppIcon.iconset"
+mkdir -p "$ICONSET"
+for SIZE in 16 32 128 256 512; do
+  sips -s format png -z "$SIZE" "$SIZE" "$ROOT/Resources/AppIcon.jpg" --out "$ICONSET/icon_${SIZE}x${SIZE}.png" >/dev/null
+  DOUBLE=$((SIZE * 2))
+  sips -s format png -z "$DOUBLE" "$DOUBLE" "$ROOT/Resources/AppIcon.jpg" --out "$ICONSET/icon_${SIZE}x${SIZE}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+test -s "$APP/Contents/Resources/AppIcon.icns"
 if [[ -n "${ANDROID_COMPANION_APK_PATH:-}" ]]; then
   if [[ ! -s "$ANDROID_COMPANION_APK_PATH" ]]; then
     echo "错误：Android 伴侣 APK 不存在或为空：$ANDROID_COMPANION_APK_PATH" >&2
