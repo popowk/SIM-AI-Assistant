@@ -996,6 +996,7 @@ final class PhoneAudioStream {
         while !isClosed {
         let writerDone = DispatchGroup()
         let segmentFD = fd
+        let segmentSentStart = sentStatistics().sent
         writerDone.enter()
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             defer { writerDone.leave() }
@@ -1003,7 +1004,6 @@ final class PhoneAudioStream {
         }
         var sequenceTracker = PCMSequenceTracker()
         var uplinkAck = PCMUplinkAckTracker()
-        let segmentSentStart = sentStatistics().sent
         while !isClosed && !CallAudioSessionPolicy.reachedLimit(start: started, now: ProcessInfo.processInfo.systemUptime) {
             guard let packet = Self.readExact(fd, count: protocolVersion == 3 ? PCMUplinkAckTracker.packetBytes : sequenced ? PCMSequenceTracker.packetBytes : 640, shouldContinue: { !self.isClosed &&
                 !CallAudioSessionPolicy.reachedLimit(start: started, now: ProcessInfo.processInfo.systemUptime) }) else {
@@ -1012,17 +1012,16 @@ final class PhoneAudioStream {
             }
             let frame: [UInt8]
             if sequenced {
-                // V3 adds a cumulative count of full frames accepted by
-                // Android AudioTrack.write, not proof of far-end playback.
-                if protocolVersion == 3 {
-                    guard let ack = PCMUplinkAckTracker.acknowledgedFrames(packet),
-                          uplinkAck.observe(ack) else { reason = "AUDIO_SEQUENCE_INVALID"; break }
-                }
                 let v2Header = protocolVersion == 3 ? Array(packet.prefix(8)) + Array(packet.dropFirst(12)) : packet
                 guard let header = PCMSequenceTracker.header(v2Header),
                       let gap = sequenceTracker.observe(sequence: header.sequence, elapsedMs: header.elapsedMs) else {
                     reason = "AUDIO_SEQUENCE_INVALID"
                     break
+                }
+                // Only trust acknowledgments from a validated downlink packet.
+                if protocolVersion == 3 {
+                    guard let ack = PCMUplinkAckTracker.acknowledgedFrames(packet),
+                          uplinkAck.observe(ack) else { reason = "AUDIO_SEQUENCE_INVALID"; break }
                 }
                 if gap > 0 { silence = CallerSilenceTracker(seconds: silenceSeconds) }
                 localCapture?.noteDownlinkSequence(missing: gap, sourceGapMs: sequenceTracker.maxSourceIntervalMs)
@@ -1091,7 +1090,7 @@ final class PhoneAudioStream {
         let writerStopped = writerDone.wait(timeout: .now() + 2) == .success
         if protocolVersion == 3 {
             localCapture?.noteUplinkAcknowledgment(sent: max(0, sentStatistics().sent - segmentSentStart),
-                accepted: uplinkAck.last)
+                accepted: writerStopped && reason != "AUDIO_SEQUENCE_INVALID" ? uplinkAck.last : nil)
         }
         if writerStopped, let wifi, let localReception,
            localReception.isReady,
