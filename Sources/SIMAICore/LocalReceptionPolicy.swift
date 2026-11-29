@@ -57,8 +57,13 @@ public struct LocalReceptionPolicy {
     }
 }
 
-/// Strict opt-in. Unknown or negative answers never authorize persistence or forwarding.
+/// Explicit authorization is required; unknown or negative answers never grant it.
 public enum LocalCaptureConsent {
+    public static func canStartAutomatically(configured: Bool, ownedCall: Bool,
+                                             connected: Bool, destinationReady: Bool) -> Bool {
+        configured && ownedCall && connected && destinationReady
+    }
+
     public static func revokes(_ text: String) -> Bool {
         ["停止录音","不要录音","别录音","取消录音","不同意录音","不要转发","停止转发","取消转发","不要发送文字","撤回同意","不同意","不希望记录","不要记录","别记录","不希望录音","不希望转达","不要转达"].contains(where: { text.contains($0) })
     }

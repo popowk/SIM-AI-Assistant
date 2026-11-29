@@ -139,6 +139,30 @@ final class AssistantModel: ObservableObject {
     @Published private(set) var gptCaptureEnabled = UserDefaults.standard.bool(forKey: "SIMAI_GPT_CAPTURE")
     @Published private(set) var callCaptureAwaitingApproval = false
     @Published private(set) var callCaptureApproved = false
+    @Published private(set) var preauthorizedCallCapture = UserDefaults.standard.bool(forKey: "SIMAI_PREAUTHORIZED_CAPTURE_V1")
+    func setPreauthorizedCallCapture(_ enabled: Bool) {
+        // Only an explicit idle-time user confirmation can enable this policy.
+        if enabled {
+            guard !liveVoiceActive, !liveVoiceStarting, livePhoneState != "RINGING",
+                  livePhoneState != "OFFHOOK", localRecordAudio || localSendTranscript else { return }
+            if localSendTranscript {
+                guard let saved = FeishuWebhookStore.load(),
+                      FeishuWebhookSettings.validWebhook(saved.webhook) else {
+                    alertText = "请先保存飞书 Webhook，再启用预先授权的自动转发。"
+                    return
+                }
+            }
+        }
+        let wasEnabled = preauthorizedCallCapture
+        preauthorizedCallCapture = enabled
+        UserDefaults.standard.set(enabled, forKey: "SIMAI_PREAUTHORIZED_CAPTURE_V1")
+        if !enabled && wasEnabled && callCaptureAwaitingApproval {
+            voiceStream?.revokeCallCapture()
+            callCaptureApproved = false
+            callCaptureAwaitingApproval = false
+            localCaptureStatus = "已停止本次录音与转发"
+        }
+    }
     @Published private(set) var approvedLocalSpeech = UserDefaults.standard.string(forKey: "SIMAI_APPROVED_LOCAL_SPEECH_V1") ?? ""
     var localSpeechReview: String {
         LocalReceptionPolicy.Reply.allCases.map { phrase in
@@ -161,7 +185,8 @@ final class AssistantModel: ObservableObject {
         guard callCaptureAwaitingApproval, liveVoiceActive, livePhoneState == "OFFHOOK",
               voiceStream?.setCallCaptureAuthorization(enabled) == true else { return }
         callCaptureApproved = enabled
-        localCaptureStatus = enabled ? "已明确确认本次录音 / 转写" : "已撤回本次保存与推送，记录已清除"
+        if !enabled { callCaptureAwaitingApproval = false }
+        localCaptureStatus = enabled ? "录音 / 转写中" : "已停止本次录音与推送，记录已清除"
     }
     @Published private(set) var localReceptionReady = false
     @Published private(set) var localReceptionStatus = "未准备本地接待引擎"
@@ -187,10 +212,16 @@ final class AssistantModel: ObservableObject {
     }
     @Published private(set) var localModelStatus = LocalModelStore.filesPresent ? "模型已缓存" : "模型未下载"
     @Published var localRecordAudio = UserDefaults.standard.bool(forKey: "SIMAI_LOCAL_RECORD_AUDIO") {
-        didSet { UserDefaults.standard.set(localRecordAudio, forKey: "SIMAI_LOCAL_RECORD_AUDIO") }
+        didSet {
+            UserDefaults.standard.set(localRecordAudio, forKey: "SIMAI_LOCAL_RECORD_AUDIO")
+            if localRecordAudio != oldValue { setPreauthorizedCallCapture(false) }
+        }
     }
     @Published var localSendTranscript = UserDefaults.standard.bool(forKey: "SIMAI_LOCAL_SEND_TRANSCRIPT") {
-        didSet { UserDefaults.standard.set(localSendTranscript, forKey: "SIMAI_LOCAL_SEND_TRANSCRIPT") }
+        didSet {
+            UserDefaults.standard.set(localSendTranscript, forKey: "SIMAI_LOCAL_SEND_TRANSCRIPT")
+            if localSendTranscript != oldValue { setPreauthorizedCallCapture(false) }
+        }
     }
     @Published private(set) var localCaptureStatus = "未开启录音或文字推送"
     private lazy var directBridgeSession: URLSession = {
@@ -2030,7 +2061,11 @@ final class AssistantModel: ObservableObject {
             return
         }
         do {
+            let previous = FeishuWebhookStore.load()
             try FeishuWebhookStore.save(value)
+            if previous?.webhook != value.webhook || previous?.signingSecret != value.signingSecret {
+                setPreauthorizedCallCapture(false)
+            }
             feishuSavedOnMac = true
             feishuWebhookDraft = value.webhook
             feishuSyncStatus = "已安全保存到 Mac 钥匙串；正在尝试同步手机"
@@ -2702,13 +2737,19 @@ final class AssistantModel: ObservableObject {
         let gptEngine = wantsGPTCapture && localReceptionReady && localReceptionEngine?.isReady == true && (localRecordAudio || validWebhook != nil) ? localReceptionEngine : nil
         let capture = (localEngine != nil || gptEngine != nil) && (localRecordAudio || validWebhook != nil)
             ? LocalCallCapture(recordAudio: localRecordAudio, webhook: validWebhook, gptMode: gptEngine != nil) : nil
+        let automaticCapture = LocalCaptureConsent.canStartAutomatically(
+            configured: capture != nil && preauthorizedCallCapture,
+            ownedCall: automaticAnswerAcknowledged && !automaticAnswerSession.isEmpty &&
+                automaticAnswerSession == bridgeCursor.session,
+            connected: livePhoneState == "OFFHOOK",
+            destinationReady: !localSendTranscript || validWebhook != nil)
         callCaptureAwaitingApproval = capture != nil
         callCaptureApproved = false
         if wantsGPTCapture && gptEngine == nil && (localRecordAudio || localSendTranscript) {
             localCaptureStatus = "本地识别模型或飞书配置未就绪，本次 GPT 不录音 / 推送"
         }
         if capture != nil {
-            localCaptureStatus = "未开始保存"
+            localCaptureStatus = automaticCapture ? "等待自动录音 / 转写" : "等待本次录音授权"
         } else if localEngine != nil {
             localCaptureStatus = localSendTranscript && validWebhook == nil
                 ? "飞书地址未配置；不发送文字"
@@ -2717,6 +2758,7 @@ final class AssistantModel: ObservableObject {
         let stream = PhoneAudioStream(physicalMonitorOutput: UInt32(selectedVoiceMonitorOutputID),
                                       localReception: localEngine, localCapture: capture,
                                       gptCaptureEngine: gptEngine,
+                                      capturePreauthorized: automaticCapture,
                                       silenceSeconds: silenceHangupSeconds) { [weak self] update in
             Task { @MainActor in
                 guard let self, self.voiceSessionID == id else { return }
@@ -2728,6 +2770,10 @@ final class AssistantModel: ObservableObject {
                 case .active:
                     self.liveVoiceActive = true
                     self.liveVoiceStarting = false
+                    if automaticCapture, let capture, capture.isAuthorized {
+                        self.callCaptureApproved = true
+                        self.localCaptureStatus = "自动录音 / 转写中"
+                    }
                     self.liveVoiceStatus = "实时播放电话下行中 · 麦克风默认静音"
                     if localEngine != nil {
                         self.liveVoiceStatus = "本地离线语音接待已连接 · 半双工"
@@ -2749,6 +2795,11 @@ final class AssistantModel: ObservableObject {
                               let micUnderflows, let micOverflows,
                               let txLate, let micBufferedMs, let voiceRouteDropped,
                               let monitorRendered, let virtualRendered):
+                    if self.callCaptureApproved, let capture, !capture.isAuthorized {
+                        self.callCaptureApproved = false
+                        self.callCaptureAwaitingApproval = false
+                        self.localCaptureStatus = "本次录音与转发已停止"
+                    }
                     self.liveVoiceRxFrames = received
                     self.liveVoiceTxFrames = sent
                     self.liveVoiceDropFrames = dropped
