@@ -2396,7 +2396,7 @@ final class AssistantModel: ObservableObject {
             wifiDirectActive = true
             isShizukuReady = snapshot.shizukuReady == true
             shizukuAudioReady = snapshot.shizukuAudioReady == true
-            let readiness = "(isShizukuReady)|(shizukuAudioReady)"
+            let readiness = String(isShizukuReady) + "|" + String(shizukuAudioReady)
             if readiness != lastWiFiReadinessLog {
                 lastWiFiReadinessLog = readiness
                 log(.info, .call, "无线音频就绪状态变化", details: [
