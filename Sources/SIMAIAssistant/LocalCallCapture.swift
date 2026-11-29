@@ -98,10 +98,10 @@ final class LocalCallCapture {
         let mayPersist = allowed && !revoked
         gate.unlock()
         guard mayPersist else { return "未授权或已停止：未保存、未转发" }
-        let reviewed = review?.map { line in
+        let reviewed: [String] = (review ?? []).map { (line: String) -> String in
             let sensitive = ["验证码", "密码", "转账", "银行卡", "支付密码"].contains { line.contains($0) }
             return sensitive ? "（涉及敏感信息，已省略）" : String(line.prefix(600))
-        } ?? []
+        }
         let reviewText = reviewed.isEmpty ? "" : "\n\n挂机后复核来电者文字（可能有误）：\n" + reviewed.joined(separator: "\n")
         let text = (gptMode ? "【SIM AI GPT 电话接待 · 本地识别来电者】" : "【SIM AI 本地电话接待】") + "\n记录编号：" + identifier + "\n时间：" + began.formatted() + "\n实时接待记录（可能有误）：\n" + payload.2.joined(separator: "\n\n") + reviewText
         var statuses: [String] = []

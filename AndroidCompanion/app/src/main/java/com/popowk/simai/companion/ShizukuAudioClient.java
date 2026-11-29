@@ -94,7 +94,7 @@ final class ShizukuAudioClient {
                 // No callback: remove the stale registration before binding
                 // again (not repeated binds against an obsolete UserService).
                 AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
-                    "stage=TIMEOUT version=" + BuildConfig.VERSION_CODE + " waitedMs=" + (now - lastBind));
+                    "stage=TIMEOUT serviceVersion=" + BuildConfig.VERSION_CODE + " waitedMs=" + (now - lastBind));
                 unbind();
                 lastBind = now;
                 return;
@@ -102,7 +102,7 @@ final class ShizukuAudioClient {
             if (now - lastBind < 3000) return;
             binding = true; lastBind = now;
             AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
-                "stage=REQUESTED version=" + BuildConfig.VERSION_CODE);
+                "stage=REQUESTED serviceVersion=" + BuildConfig.VERSION_CODE);
             try { Shizuku.bindUserService(args, connection); }
             catch (Throwable failure) {
                 binding = false; verified = false;

@@ -81,6 +81,23 @@ final class AndroidDiagnostics {
         } catch (Exception e) { return "读取手机日志失败"; }
     }
 
+    /** Fixed, bounded app-private diagnostic files only; no logcat or user data. */
+    static synchronized JSONObject wirelessReport(Context context) throws Exception {
+        JSONObject report = new JSONObject();
+        report.put("schema", 1);
+        String[] names = {"phone-diagnostics.previous.jsonl", "phone-diagnostics.jsonl"};
+        String[] keys = {"previous", "current"};
+        for (int i = 0; i < names.length; i++) {
+            File file = new File(context.getFilesDir(), names[i]);
+            if (!file.isFile()) { report.put(keys[i], ""); continue; }
+            if (file.length() > MAX_BYTES) throw new java.io.IOException("Diagnostic size");
+            byte[] data = java.nio.file.Files.readAllBytes(file.toPath());
+            if (data.length > MAX_BYTES) throw new java.io.IOException("Diagnostic size");
+            report.put(keys[i], new String(data, StandardCharsets.UTF_8));
+        }
+        return report;
+    }
+
     private static String safe(String value) {
         if (value == null || !value.matches("[A-Za-z0-9_.-]{1,80}")) return "unknown";
         return value;

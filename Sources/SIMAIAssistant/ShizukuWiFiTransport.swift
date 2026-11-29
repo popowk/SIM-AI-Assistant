@@ -92,6 +92,21 @@ struct ShizukuWiFiTransport {
         }.value
     }
 
+    func collectPhoneDiagnostics() async -> AndroidDiagnosticReport {
+        do {
+            let (status, data) = try await request("/diagnostics")
+            switch status {
+            case 404: return AndroidDiagnosticReport(status: "WIFI_DIAGNOSTICS_OLD_APK")
+            case 409: return AndroidDiagnosticReport(status: "SKIPPED_ACTIVE_CALL_OR_INSTALL")
+            case 403: return AndroidDiagnosticReport(status: "WIFI_DIAGNOSTICS_AUTH_REJECTED")
+            case 200: return AndroidDiagnosticReport.parseWireless(data)
+            default: return AndroidDiagnosticReport(status: "WIFI_DIAGNOSTICS_UNAVAILABLE")
+            }
+        } catch {
+            return AndroidDiagnosticReport(status: "WIFI_DIAGNOSTICS_CONNECTION_FAILED")
+        }
+    }
+
     func openAudio(session: String, sequence: Int) -> (Int32, [UInt8])? {
         guard UUID(uuidString: session) != nil, sequence > 0 else { return nil }
         guard let fd = ShizukuTLSRelay.connect(host: host, credentials: credentials) else { return nil }

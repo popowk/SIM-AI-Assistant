@@ -21,14 +21,14 @@ public struct AndroidDiagnosticEntry: Codable, Equatable {
             "PHONE_BROADCAST", "BROADCAST_WAKE_REQUESTED", "BROADCAST_WAKE_DENIED",
             "BRIDGE_STARTED", "ANSWER_RESULT", "SNAPSHOT_HEARTBEAT", "SNAPSHOT_WRITE_FAILED",
             "WIFI_TLS_STATUS", "WIFI_TLS_SELF_TEST", "WIFI_TLS_SELF_TEST_SERVER_FAILURE", "WIFI_TLS_START_FAILURE", "WIFI_TLS_CLIENT_FAILURE",
-            "WIFI_AUTH_REJECTED", "WIFI_ANSWER_RESULT", "SHIZUKU_AUDIO_PROBE", "SHIZUKU_AUDIO_BIND", "SHIZUKU_AUDIO_BIND_FAILURE",
+            "WIFI_AUTH_REJECTED", "WIFI_ANSWER_RESULT", "SHIZUKU_AUDIO_PROBE", "SHIZUKU_AUDIO_BIND", "SHIZUKU_AUDIO_BIND_FAILURE", "SHIZUKU_AUDIO_UNBIND_FAILURE",
             "WIRELESS_WORKER_FAILED", "USB_BRIDGE_LISTENING", "USB_BRIDGE_RETRY",
             "MONITOR_START_REQUEST_FAILED", "INITIAL_STATE_QUERY_FAILED", "CALL_CALLBACK_REGISTERED"
         ]
         let keys: Set<String> = ["sdk","version","reason","status","importance","exitWallMs","error",
             "interactive","locked","idle","powerSave","ignoreBatteryOpt","backgroundRestricted",
             "cpuLock","wifiLock","running","flags","startId","state","level","transport","result","active","actual",
-            "enabled","shizuku","listening","audio","trust","authorized","stage","tlsReason"]
+            "enabled","shizuku","listening","audio","trust","authorized","stage","tlsReason","serviceVersion","waitedMs"]
         return text.split(whereSeparator: \.isNewline).prefix(2000).compactMap { line in
             guard line.utf8.count < 900,
                   let entry = try? JSONDecoder().decode(Self.self, from: Data(line.utf8)),
@@ -42,7 +42,7 @@ public struct AndroidDiagnosticEntry: Codable, Equatable {
                 let k = String(parts[0]), v = String(parts[1])
                 if ["interactive","locked","idle","powerSave","ignoreBatteryOpt","backgroundRestricted","cpuLock","wifiLock","running","active","enabled","shizuku","listening","audio","trust","authorized"].contains(k),
                    !["true","false"].contains(v) { return nil }
-                if ["sdk","reason","status","importance","exitWallMs","flags","startId","level"].contains(k),
+                if ["sdk","reason","status","importance","exitWallMs","flags","startId","level","serviceVersion","waitedMs"].contains(k),
                    Int64(v) == nil { return nil }
                 if ["state","actual"].contains(k), !["IDLE","RINGING","OFFHOOK","UNKNOWN"].contains(v) { return nil }
                 if k == "version", v != "unknown", v.range(of: "^[0-9]+\\.[0-9]+\\.[0-9]+$", options: .regularExpression) == nil { return nil }
@@ -66,6 +66,25 @@ public struct AndroidDiagnosticReport: Codable {
     public var idle: [String: String] = [:]
     public var display: [String: String] = [:]
     public init(status: String) { collection = ["status": status] }
+
+    public static func parseWireless(_ data: Data) -> Self {
+        struct Payload: Decodable { let schema: Int; let previous: String; let current: String }
+        guard data.count <= 253952,
+              let payload = try? JSONDecoder().decode(Payload.self, from: data),
+              payload.schema == 1, payload.previous.utf8.count <= 65536,
+              payload.current.utf8.count <= 65536 else {
+            return Self(status: "WIFI_DIAGNOSTICS_INVALID_RESPONSE")
+        }
+        var report = Self(status: "WIFI_AUTHORIZED")
+        for (key, raw) in [("previousLog", payload.previous), ("currentLog", payload.current)] {
+            let entries = AndroidDiagnosticEntry.parse(raw)
+            report.collection[key] = raw.isEmpty ? "EMPTY" : (entries.isEmpty ? "NO_VALID_EVENTS" : "OK")
+            report.events.append(contentsOf: entries)
+        }
+        report.events.sort { $0.wallMs < $1.wallMs }
+        report.collection["systemDumps"] = "NOT_AVAILABLE_OVER_WIFI"
+        return report
+    }
 
     public static func extractFields(_ text: String, keys: Set<String>) -> [String: String] {
         var result: [String: String] = [:]
