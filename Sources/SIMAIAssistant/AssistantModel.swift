@@ -2953,8 +2953,10 @@ final class AssistantModel: ObservableObject {
                     }
                     if let capture {
                             self.localCaptureStatus = "正在完成本地存档 / 文字推送"
+                            let received = self.liveVoiceRxFrames
+                            let sent = self.liveVoiceTxFrames
                             Task { [weak self] in
-                                let result = await capture.finish()
+                                let result = await capture.finish(reason: reason, receivedFrames: received, sentFrames: sent)
                                 guard let self else { return }
                                 if self.voiceSessionID == id { self.localCaptureStatus = result }
                                 self.log(.info, .audio, "本地接待存档与推送流程结束", details: ["stage": "LOCAL_CAPTURE_FINISHED", "result": result])

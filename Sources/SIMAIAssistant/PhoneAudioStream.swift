@@ -980,8 +980,7 @@ final class PhoneAudioStream {
         var received = 0
         var downlinkPeakRMS = 0.0
         var downlinkWindowRMS = 0.0
-        var quietFrames = 0
-        var audibleFrames = 0
+        var silence = CallerSilenceTracker(seconds: silenceSeconds)
         while !isClosed && Date().timeIntervalSince(started) < maxDuration {
             guard let frame = Self.readExact(fd, count: 640) else {
                 reason = "AUDIO_REMOTE_CLOSED"
@@ -1005,12 +1004,9 @@ final class PhoneAudioStream {
             let switching = takeoverPending
             let currentLocal = takeoverEngine ?? localReception
             gate.unlock()
-            if silenceSeconds > 0 && !assistantSpeaking && !switching {
-                quietFrames += 1
-                audibleFrames = rms >= 0.008 ? audibleFrames + 1 : 0
-                if audibleFrames >= 5 { quietFrames = 0 }
-                if quietFrames == silenceSeconds * 50 { report(.callerSilenceLimit) }
-            } else { quietFrames = 0; audibleFrames = 0 }
+            if silence.observe(rms: rms, assistantSpeaking: assistantSpeaking, switching: switching) {
+                report(.callerSilenceLimit)
+            }
             gate.lock()
             let callerMonitor = callerMonitorEnabled
             let virtualMic = chatGPTVirtualMic

@@ -1,6 +1,7 @@
 #if os(macOS)
 import Foundation
 import CryptoKit
+import Darwin
 import SIMAICore
 
 /// Explicitly enabled, authorized storage/forwarding. Only PCM
@@ -11,6 +12,11 @@ final class LocalCallCapture {
     private let webhook: FeishuWebhookSettings?
     private let gate = NSLock()
     private let began = Date()
+    private let beganUptime = ProcessInfo.processInfo.systemUptime
+    private var authorizedUptime: TimeInterval?
+    private var firstIncomingUptime: TimeInterval?
+    private var firstOutgoingUptime: TimeInterval?
+    private var rejectedFrames = 0
     private let identifier = UUID().uuidString
     private var allowed = false
     private var revoked = false
@@ -31,6 +37,7 @@ final class LocalCallCapture {
     func authorize() -> Bool {
         gate.lock(); defer { gate.unlock() }
         guard !finalized, !revoked else { return false }
+        if !allowed { authorizedUptime = ProcessInfo.processInfo.systemUptime }
         allowed = true
         return true
     }
@@ -44,9 +51,16 @@ final class LocalCallCapture {
         guard recordAudio, bytes.count == 640 else { return }
         gate.lock(); defer { gate.unlock() }
         guard allowed, !finalized else { return }
+        let now = ProcessInfo.processInfo.systemUptime
         if uplink {
+            if firstOutgoingUptime == nil { firstOutgoingUptime = now }
             if outgoing.count + bytes.count <= limit { outgoing.append(contentsOf: bytes) }
-        } else if incoming.count + bytes.count <= limit { incoming.append(contentsOf: bytes) }
+            else { rejectedFrames += 1 }
+        } else {
+            if firstIncomingUptime == nil { firstIncomingUptime = now }
+            if incoming.count + bytes.count <= limit { incoming.append(contentsOf: bytes) }
+            else { rejectedFrames += 1 }
+        }
     }
     func addTurn(_ heard: String, reply: LocalReceptionPolicy.Reply, spokenText: String? = nil) {
         gate.lock(); defer { gate.unlock() }
@@ -67,11 +81,32 @@ final class LocalCallCapture {
             ?? FileManager.default.temporaryDirectory).appendingPathComponent("SIM-AI-Assistant/CallRecordings", isDirectory: true)
     }
     /// Returns a fixed, non-content status. No audio/text/URL is logged.
-    func finish() async -> String {
+    func finish(reason: String, receivedFrames: Int, sentFrames: Int) async -> String {
         let payload = take()
         guard let payload else { return "未授权或已停止：未保存、未转发" }
-        let text = (gptMode ? "【SIM AI GPT 电话接待 · 本地识别来电者】" : "【SIM AI 本地电话接待】") + "\n记录编号：" + identifier + "\n时间：" + began.formatted() + "\n通话识别文字（可能有误）：\n" + payload.2.joined(separator: "\n\n")
+        let review: [String]? = recordAudio && !payload.0.isEmpty
+            ? await Task.detached(priority: .utility) { Self.reviewCallerPCM(payload.0) }.value
+            : nil
+        // An opt-out detected during the post-call review must also prevent
+        // storage and forwarding. Never reauthorize an already revoked call.
+        if review?.contains(where: LocalCaptureConsent.revokes) == true {
+            revoke()
+            return "检测到停止录音或转发意愿：未保存、未转发"
+        }
+        gate.lock()
+        let mayPersist = allowed && !revoked
+        gate.unlock()
+        guard mayPersist else { return "未授权或已停止：未保存、未转发" }
+        let reviewed = review?.map { line in
+            let sensitive = ["验证码", "密码", "转账", "银行卡", "支付密码"].contains { line.contains($0) }
+            return sensitive ? "（涉及敏感信息，已省略）" : String(line.prefix(600))
+        } ?? []
+        let reviewText = reviewed.isEmpty ? "" : "\n\n挂机后复核来电者文字（可能有误）：\n" + reviewed.joined(separator: "\n")
+        let text = (gptMode ? "【SIM AI GPT 电话接待 · 本地识别来电者】" : "【SIM AI 本地电话接待】") + "\n记录编号：" + identifier + "\n时间：" + began.formatted() + "\n实时接待记录（可能有误）：\n" + payload.2.joined(separator: "\n\n") + reviewText
         var statuses: [String] = []
+        if recordAudio {
+            statuses.append(review == nil ? "复核未完成，保留实时文字" : (reviewed.isEmpty ? "复核未识别到文字" : "挂机后复核完成"))
+        }
         if recordAudio {
             do {
                 let fm = FileManager.default
@@ -82,25 +117,117 @@ final class LocalCallCapture {
                 try Self.write(Self.wav(payload.1), to: dir.appendingPathComponent("assistant.wav"))
                 try Self.write(Self.wav(Self.mix(payload.0, payload.1)), to: dir.appendingPathComponent("mixed.wav"))
                 try Self.write(Data(text.utf8), to: dir.appendingPathComponent("transcript.txt"))
-                statuses.append("双向录音和识别文字已保存")
+                var metadata = payload.3
+                metadata["streamReceivedFrames"] = max(0, receivedFrames)
+                metadata["streamSentFrames"] = max(0, sentFrames)
+                metadata["endReason"] = reason
+                metadata["reviewStatus"] = review == nil ? "FAILED_OR_UNAVAILABLE" : (reviewed.isEmpty ? "NO_TEXT" : "COMPLETED")
+                try Self.write(try JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys]),
+                    to: dir.appendingPathComponent("recording-info.json"))
+                let rx = payload.0.count / 640, tx = payload.1.count / 640
+                let coverage = rx == 0 || tx == 0 || rx != receivedFrames || tx != sentFrames
+                    ? "；存在未保存帧（可能含授权前音频），请查看录音详情" : ""
+                statuses.append(String(format: "录音已保存：来电 %.2f 秒 / 助理 %.2f 秒", Double(rx) * 0.02, Double(tx) * 0.02) + coverage)
             } catch { statuses.append("本地保存失败，请检查存储权限或空间") }
         }
         if let webhook {
-            let message = payload.2.isEmpty ? text + "（未识别到有效文字）" : text
+            let message = payload.2.isEmpty && reviewed.isEmpty ? text + "（未识别到有效文字）" : text
             let outcome = await CallWebhookOutbox.shared.enqueue(id: identifier, text: message, settings: webhook)
             statuses.append(outcome)
         }
         return statuses.joined(separator: "；")
     }
-    private func take() -> (Data, Data, [String])? {
+    private func take() -> (Data, Data, [String], [String: Any])? {
         gate.lock(); defer { gate.unlock() }
         guard !finalized else { return nil }
         finalized = true
         guard allowed else { return nil }
-        let result = (incoming, outgoing, turns)
+        func offset(_ stamp: TimeInterval?) -> Any {
+            guard let stamp else { return NSNull() }
+            return Int(max(0, stamp - beganUptime) * 1000)
+        }
+        let metadata: [String: Any] = [
+            "schema": 1, "sampleRate": 16000, "frameMilliseconds": 20,
+            "callerFrames": incoming.count / 640, "assistantFrames": outgoing.count / 640,
+            "callerDurationMs": incoming.count / 32, "assistantDurationMs": outgoing.count / 32,
+            "captureWindowMs": Int(max(0, ProcessInfo.processInfo.systemUptime - beganUptime) * 1000),
+            "authorizedOffsetMs": offset(authorizedUptime),
+            "callerFirstFrameOffsetMs": offset(firstIncomingUptime),
+            "assistantFirstFrameOffsetMs": offset(firstOutgoingUptime),
+            "bufferLimitRejectedFrames": rejectedFrames,
+            "offsetReference": "captureObjectCreatedNotPhoneConnected"
+        ]
+        let result = (incoming, outgoing, turns, metadata)
         incoming.removeAll(); outgoing.removeAll(); turns.removeAll()
         return result
     }
+
+    /// Run a separate offline recognizer on authorized caller PCM, including
+    /// audio skipped by the live half-duplex response engine. No network, no
+    /// new speech generation and no caller audio written to temporary files.
+    private static func reviewCallerPCM(_ pcm: Data) -> [String]? {
+        guard !pcm.isEmpty, pcm.count % 640 == 0, LocalModelStore.validate(),
+              let root = Bundle.main.resourceURL?.appendingPathComponent("LocalReception") else { return nil }
+        let executable = root.appendingPathComponent("simai-local-asr")
+        guard FileManager.default.isExecutableFile(atPath: executable.path) else { return nil }
+        let process = Process(), input = Pipe()
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent("simai-asr-review-" + UUID().uuidString, isDirectory: true)
+        do { try fm.createDirectory(at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
+        catch { return nil }
+        defer { try? fm.removeItem(at: temp) }
+        let outputURL = temp.appendingPathComponent("output")
+        guard fm.createFile(atPath: outputURL.path, contents: nil, attributes: [.posixPermissions: 0o600]),
+              let output = try? FileHandle(forUpdating: outputURL) else { return nil }
+        defer { try? output.close() }
+        // The descriptor remains valid, but no transcript file remains on disk
+        // if the process is interrupted.
+        guard (try? fm.removeItem(at: outputURL)) != nil else { return nil }
+        process.executableURL = executable
+        process.arguments = [LocalModelStore.directory.path]
+        process.standardInput = input; process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        let writer = input.fileHandleForWriting
+        _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+        do { try process.run() } catch { return nil }
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            defer { try? writer.close(); done.signal() }
+            do {
+                var packet = Data()
+                packet.reserveCapacity((pcm.count / 640 + 200) * 641)
+                for start in stride(from: 0, to: pcm.count, by: 640) {
+                    packet.append(0)
+                    packet.append(pcm[start..<(start + 640)])
+                }
+                // Feed trailing silence so endpoint-based decoders can emit
+                // the final words even when the caller hangs up mid-sentence.
+                let silentFrame = Data(repeating: 0, count: 641)
+                for _ in 0..<200 { packet.append(silentFrame) }
+                try writer.write(contentsOf: packet)
+            } catch { }
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + 90
+        while process.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if process.isRunning {
+            process.terminate()
+            Thread.sleep(forTimeInterval: 0.2)
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            return nil
+        }
+        guard done.wait(timeout: .now() + 1) == .success, process.terminationStatus == 0,
+              let count = try? output.seekToEnd(), count <= 262_144,
+              (try? output.seek(toOffset: 0)) != nil,
+              let data = try? output.readToEnd(),
+              let text = String(data: data, encoding: .utf8),
+              text.contains("SIMAI_READY") else { return nil }
+        return text.split(whereSeparator: \.isNewline)
+            .filter { $0.hasPrefix("SIMAI_TEXT ") }
+            .map { String($0.dropFirst("SIMAI_TEXT ".count)) }
+    }
+
     private static func write(_ data: Data, to url: URL) throws {
         try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)

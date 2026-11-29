@@ -65,7 +65,7 @@ root = pathlib.Path(sys.argv[1])
 with wave.open(sys.argv[2], 'rb') as f:
     assert (f.getnchannels(),f.getsampwidth(),f.getframerate()) == (1,2,16000)
     audio = f.readframes(f.getnframes())
-audio += b'\0' * (16000 * 2 * 4)
+# Exercise EOF finalization without adding four seconds of trailing silence.
 audio += b'\0' * (-len(audio) % 640)
 data = b''.join(b'\0' + audio[i:i+640] for i in range(0,len(audio),640))
 p = subprocess.run([str(root/'simai-local-asr'), sys.argv[3]], input=data, capture_output=True, timeout=60)

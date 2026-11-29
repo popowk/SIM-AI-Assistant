@@ -35,6 +35,15 @@ int main(int argc, char **argv) {
     std::puts("SIMAI_READY"); std::fflush(stdout);
     unsigned char bytes[640];
     float samples[320];
+    auto emitResult = [&]() {
+        const auto *result = SherpaOnnxGetOnlineStreamResult(rec, stream);
+        if (result && result->text && result->text[0]) {
+            std::string text(result->text);
+            for (auto &ch : text) if (ch == '\r' || ch == '\n') ch = ' ';
+            std::printf("SIMAI_TEXT %s\n", text.c_str()); std::fflush(stdout);
+        }
+        if (result) SherpaOnnxDestroyOnlineRecognizerResult(result);
+    };
     int cmd;
     while ((cmd = std::getchar()) != EOF) {
         if (cmd == 1) { SherpaOnnxOnlineStreamReset(rec, stream); continue; }
@@ -47,16 +56,15 @@ int main(int argc, char **argv) {
         SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, samples, 320);
         while (SherpaOnnxIsOnlineStreamReady(rec, stream)) SherpaOnnxDecodeOnlineStream(rec, stream);
         if (SherpaOnnxOnlineStreamIsEndpoint(rec, stream)) {
-            const auto *result = SherpaOnnxGetOnlineStreamResult(rec, stream);
-            if (result && result->text && result->text[0]) {
-                std::string text(result->text);
-                for (auto &ch : text) if (ch == '\r' || ch == '\n') ch = ' ';
-                std::printf("SIMAI_TEXT %s\n", text.c_str()); std::fflush(stdout);
-            }
-            if (result) SherpaOnnxDestroyOnlineRecognizerResult(result);
+            emitResult();
             SherpaOnnxOnlineStreamReset(rec, stream);
         }
     }
+    // EOF is an explicit finalization for one-shot review. Flush delayed
+    // encoder frames and emit the unclosed utterance.
+    SherpaOnnxOnlineStreamInputFinished(stream);
+    while (SherpaOnnxIsOnlineStreamReady(rec, stream)) SherpaOnnxDecodeOnlineStream(rec, stream);
+    emitResult();
     SherpaOnnxDestroyOnlineStream(stream);
     SherpaOnnxDestroyOnlineRecognizer(rec);
     return 0;
