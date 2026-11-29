@@ -148,7 +148,10 @@ struct CallRecordingsView: View {
                 }
                 if info["downlinkProtocolVersion"] as? Int == 2,
                    let missing = info["downlinkSequenceMissingFrames"] as? Int {
-                    coverage += missing == 0 ? "；下行协议序号连续" : "；下行协议缺失 \(missing) 帧"
+                    coverage += missing == 0 ? "；各连接段下行序号连续" : "；下行协议缺失 \(missing) 帧"
+                }
+                if let recovered = info["transportRecoveryCount"] as? Int, recovered > 0 {
+                    coverage += "；音频恢复 \(recovered) 次，中断期间可能缺失"
                 }
             }
             return Record(id: folder.lastPathComponent, folder: folder, date: date, seconds: seconds, coverage: coverage)

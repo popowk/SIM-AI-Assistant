@@ -25,6 +25,7 @@ final class LocalReceptionEngine {
     private var pending = 0
     private var replyPCM: [LocalReceptionPolicy.Reply: [UInt8]] = [:]
     private var speaking: [UInt8] = []
+    private var transportSuspended = false
     private var cursor = 0
     private var quietUntil = Date.distantPast
     private var policy = LocalReceptionPolicy()
@@ -119,6 +120,11 @@ final class LocalReceptionEngine {
                 gate.lock()
                 guard active, !disposed, !ignoreAfterGoodbye,
                       cursor >= speaking.count, Date() >= quietUntil else { gate.unlock(); continue }
+                if transportSuspended {
+                    if LocalCaptureConsent.revokes(text) { capture?.revoke() }
+                    gate.unlock()
+                    continue
+                }
                 if transcriptOnly {
                     if LocalCaptureConsent.revokes(text) { capture?.revoke() }
                     else { capture?.addCallerText(text) }
@@ -151,7 +157,7 @@ final class LocalReceptionEngine {
         self.capture = capture
         transcriptOnly = true
         generation += 1; let epoch = generation
-        active = true; policy = LocalReceptionPolicy(); ignoreAfterGoodbye = false
+        active = true; transportSuspended = false; policy = LocalReceptionPolicy(); ignoreAfterGoodbye = false
         speaking.removeAll(); cursor = 0; quietUntil = .distantPast
         gate.unlock()
         enqueueReset(epoch)
@@ -163,11 +169,27 @@ final class LocalReceptionEngine {
         self.capture = capture
         transcriptOnly = false
         generation += 1; let epoch = generation
-        active = true; policy = LocalReceptionPolicy(); ignoreAfterGoodbye = false
+        active = true; transportSuspended = false; policy = LocalReceptionPolicy(); ignoreAfterGoodbye = false
         speaking = greeting; cursor = 0; quietUntil = .distantPast
         gate.unlock()
         enqueueReset(epoch)
         onEvent(.status("本地接待已连接，正在播放接待问候"))
+        return true
+    }
+    func suspendForTransportRecovery() {
+        gate.lock()
+        guard active, !disposed else { gate.unlock(); return }
+        transportSuspended = true
+        generation += 1; let epoch = generation
+        speaking.removeAll(); cursor = 0; quietUntil = .distantPast
+        gate.unlock()
+        enqueueReset(epoch)
+    }
+    func resumeAfterTransportRecovery() -> Bool {
+        gate.lock(); defer { gate.unlock() }
+        guard active, ready, !disposed, transportSuspended else { return false }
+        transportSuspended = false
+        quietUntil = Date().addingTimeInterval(0.25)
         return true
     }
     func endCall() {
@@ -197,7 +219,7 @@ final class LocalReceptionEngine {
         guard pcm.count == 640 else { return }
         gate.lock()
         // First release uses half-duplex; no microphone and no echo path.
-        guard active, ready, !disposed, !ignoreAfterGoodbye,
+        guard active, ready, !disposed, !transportSuspended, !ignoreAfterGoodbye,
               (!transcriptOnly || capture?.isAuthorized == true), cursor >= speaking.count,
               Date() >= quietUntil, pending < 30 else { gate.unlock(); return }
         pending += 1; let epoch = generation
@@ -220,7 +242,7 @@ final class LocalReceptionEngine {
     func nextFrame() -> [UInt8] {
         gate.lock(); defer { gate.unlock() }
         var bytes = [UInt8](repeating: 0, count: 640)
-        guard active, ready, !disposed, cursor < speaking.count else { return bytes }
+        guard active, ready, !disposed, !transportSuspended, cursor < speaking.count else { return bytes }
         let n = min(640, speaking.count - cursor)
         bytes.replaceSubrange(0..<n, with: speaking[cursor..<(cursor+n)])
         cursor += n

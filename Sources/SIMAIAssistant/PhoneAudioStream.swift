@@ -530,6 +530,7 @@ final class PhoneAudioStream {
     private let localCapture: LocalCallCapture?
     private let gptCaptureEngine: LocalReceptionEngine?
     private let capturePreauthorized: Bool
+    private let allowOwnedLocalReconnect: Bool
     private let silenceSeconds: Int
     private var setup: ADBAudioStreamSetup?
     private var active = false
@@ -540,6 +541,7 @@ final class PhoneAudioStream {
          localCapture: LocalCallCapture? = nil,
          gptCaptureEngine: LocalReceptionEngine? = nil,
          capturePreauthorized: Bool = false,
+         allowOwnedLocalReconnect: Bool = false,
          silenceSeconds: Int = 0,
          onEvent: @escaping (LiveAudioEvent) -> Void) {
         self.physicalMonitorOutput = physicalMonitorOutput
@@ -547,6 +549,7 @@ final class PhoneAudioStream {
         self.localCapture = localCapture
         self.gptCaptureEngine = gptCaptureEngine
         self.capturePreauthorized = capturePreauthorized
+        self.allowOwnedLocalReconnect = allowOwnedLocalReconnect
         self.silenceSeconds = SilenceHangupPolicy.normalized(silenceSeconds)
         self.onEvent = onEvent
         self.microphone = LiveMacMicrophone(queue: microphoneQueue)
@@ -978,19 +981,24 @@ final class PhoneAudioStream {
 
 
         let started = ProcessInfo.processInfo.systemUptime
-        let writerDone = DispatchGroup()
-        writerDone.enter()
-        DispatchQueue.global(qos: .userInitiated).async { [self] in
-            defer { writerDone.leave() }
-            sendLoop(fd: fd, since: started)
-        }
         var received = 0
+        var reconnectAttempts = 0
         var downlinkPeakRMS = 0.0
         var downlinkWindowRMS = 0.0
         var silence = CallerSilenceTracker(seconds: silenceSeconds)
         var arrivalGaps = PCMGapTracker()
-        var sequenceTracker = PCMSequenceTracker()
         localCapture?.setDownlinkProtocol(sequenced ? 2 : 1)
+        // Keep the original engine, capture, authorization and overall time
+        // budget. Only the transport is replaced, never the phone call.
+        while !isClosed {
+        let writerDone = DispatchGroup()
+        let segmentFD = fd
+        writerDone.enter()
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            defer { writerDone.leave() }
+            sendLoop(fd: segmentFD, since: started)
+        }
+        var sequenceTracker = PCMSequenceTracker()
         while !isClosed && !CallAudioSessionPolicy.reachedLimit(start: started, now: ProcessInfo.processInfo.systemUptime) {
             guard let packet = Self.readExact(fd, count: sequenced ? PCMSequenceTracker.packetBytes : 640, shouldContinue: { !self.isClosed &&
                 !CallAudioSessionPolicy.reachedLimit(start: started, now: ProcessInfo.processInfo.systemUptime) }) else {
@@ -1066,13 +1074,84 @@ final class PhoneAudioStream {
         else if CallAudioSessionPolicy.reachedLimit(start: started, now: ProcessInfo.processInfo.systemUptime) {
             reason = CallAudioSessionPolicy.limitReason
         }
-        // Shut down the socket before waiting for the writer; its last
-        // successful send is archived before .finished takes the capture.
-        gate.lock(); closed = true; gate.unlock()
+        // Stop the old writer before its descriptor can be reused.
         _ = Darwin.shutdown(fd, Int32(SHUT_RDWR))
-        _ = writerDone.wait(timeout: .now() + 1)
+        let writerStopped = writerDone.wait(timeout: .now() + 2) == .success
+        if writerStopped, let wifi, let localReception,
+           localReception.isReady,
+           CallAudioReconnectPolicy.mayRetry(ownedLocalCall: allowOwnedLocalReconnect,
+               wireless: true, sequenced: sequenced, reason: reason,
+               stopped: isClosed, attempts: reconnectAttempts,
+               elapsed: ProcessInfo.processInfo.systemUptime - started) {
+            gate.lock()
+            if socketFD == fd { socketFD = -1 }
+            gate.unlock()
+            _ = Darwin.close(fd)
+            let interruptedAt = ProcessInfo.processInfo.systemUptime
+            localReception.suspendForTransportRecovery()
+            var replacement: Int32?
+            while CallAudioReconnectPolicy.mayRetry(ownedLocalCall: allowOwnedLocalReconnect,
+                wireless: true, sequenced: sequenced, reason: reason,
+                stopped: isClosed, attempts: reconnectAttempts,
+                elapsed: ProcessInfo.processInfo.systemUptime - started) {
+                reconnectAttempts += 1
+                report(.status("本地接待音频中断，正在恢复同一通话（\(reconnectAttempts)）"))
+                usleep(500_000)
+                if isClosed { break }
+                if let candidate = reconnectWiFiV2(wifi, session: callSession, sequence: callSequence) {
+                    replacement = candidate
+                    break
+                }
+            }
+            if let replacement, !isClosed, localReception.resumeAfterTransportRecovery() {
+                fd = replacement
+                localCapture?.noteTransportRecovery(gapMs: Int(max(0,
+                    ProcessInfo.processInfo.systemUptime - interruptedAt) * 1000))
+                silence = CallerSilenceTracker(seconds: silenceSeconds)
+                arrivalGaps = PCMGapTracker()
+                reason = "STREAM_DISCONNECTED"
+                report(.status("同一通话音频已恢复"))
+                continue
+            }
+            if isClosed { reason = "USER_STOPPED" }
+        }
+        break
+        }
+        gate.lock(); closed = true; gate.unlock()
         report(.downlinkSignal(peakRMS: downlinkPeakRMS, recentRMS: downlinkWindowRMS))
         reportMetrics(received: received, speaker: speaker)
+    }
+
+    /// Android independently validates the original session and OFFHOOK
+    /// sequence before accepting audio and throughout the relay. Require
+    /// V2 explicitly; never downgrade a resumed segment or request answer.
+    private func reconnectWiFiV2(_ wifi: ShizukuWiFiTransport, session: String, sequence: Int) -> Int32? {
+        guard !isClosed, let (candidate, header) = wifi.openAudio(session: session, sequence: sequence) else { return nil }
+        gate.lock(); socketFD = candidate; gate.unlock()
+        var keep = false
+        defer {
+            if !keep {
+                gate.lock()
+                if socketFD == candidate { socketFD = -1 }
+                gate.unlock()
+                _ = Darwin.shutdown(candidate, Int32(SHUT_RDWR))
+                _ = Darwin.close(candidate)
+            }
+        }
+        guard !isClosed, Self.sendAll(candidate, header) else { return nil }
+        var partial: [UInt8] = []
+        let deadline = ProcessInfo.processInfo.systemUptime + 6
+        while !isClosed && ProcessInfo.processInfo.systemUptime < deadline {
+            switch Self.readHandshake(candidate, partial: &partial) {
+            case .line(let response):
+                guard response == "OK2", !isClosed else { return nil }
+                keep = true
+                return candidate
+            case .timeout: continue
+            case .closed, .invalid: return nil
+            }
+        }
+        return nil
     }
 
     private var sent = 0
