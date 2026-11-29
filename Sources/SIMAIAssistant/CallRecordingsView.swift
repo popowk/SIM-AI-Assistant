@@ -1,0 +1,161 @@
+#if os(macOS)
+import Foundation
+import SwiftUI
+import AVFoundation
+
+/// Browses completed local archives only. Never auto-uploads or opens
+/// incomplete emergency recordings; those remain in the recording directory.
+struct CallRecordingsView: View {
+    @EnvironmentObject private var model: AssistantModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var records: [Record] = []
+    @State private var selected: String?
+    @State private var search = ""
+    @State private var transcript = ""
+    @State private var player: AVAudioPlayer?
+    @State private var playing = false
+    @State private var channel = "mixed"
+    @State private var message = ""
+    private let tick = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+    private var callActive: Bool {
+        model.liveVoiceActive || model.liveVoiceStarting ||
+        model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK"
+    }
+    private struct Record: Identifiable {
+        let id: String
+        let folder: URL
+        let date: Date
+        let seconds: Double?
+        let coverage: String
+        var label: String { date.formatted(date: .abbreviated, time: .standard) }
+    }
+    private var filtered: [Record] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        if query.isEmpty { return records }
+        return records.filter { $0.label.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query) }
+    }
+    private var current: Record? { records.first { $0.id == selected } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("通话记录").font(.headline)
+                Spacer()
+                Button("打开目录") { model.openLocalRecordings() }
+                Button("刷新") { reload() }
+                Button("关闭") { dismiss() }
+            }
+            TextField("按时间或记录编号搜索", text: $search)
+            HStack(alignment: .top, spacing: 12) {
+                List(selection: $selected) {
+                    ForEach(filtered) { record in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(record.label)
+                            Text(record.seconds.map { String(format: "%.1f 秒", $0) } ?? "时长未知")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }.tag(record.id)
+                    }
+                }.frame(width: 240)
+                VStack(alignment: .leading, spacing: 8) {
+                    if let current {
+                        Text(current.label).font(.headline)
+                        Text(current.coverage).font(.caption).foregroundStyle(.secondary)
+                        Picker("播放", selection: $channel) {
+                            Text("双方").tag("mixed")
+                            Text("来电者").tag("caller")
+                            Text("助理").tag("assistant")
+                        }.pickerStyle(.segmented)
+                        HStack {
+                            Button(playing ? "停止" : "播放") {
+                                if playing { stop() } else { play(current) }
+                            }.disabled(callActive)
+                            Text(message).font(.caption).foregroundStyle(.secondary)
+                        }
+                        ScrollView {
+                            Text(transcript.isEmpty ? "暂无识别文字" : transcript)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else {
+                        Text(records.isEmpty ? "暂无已完成录音" : "请选择通话记录")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            Text("仅显示已完成的本地录音。通话期间暂停播放。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(18).frame(width: 760, height: 500)
+        .onAppear { reload() }
+        .onDisappear { stop() }
+        .onChange(of: selected) { _ in stop(); loadTranscript() }
+        .onChange(of: channel) { _ in stop() }
+        .onChange(of: callActive) { active in if active { stop() } }
+        .onReceive(tick) { _ in if playing && player?.isPlaying != true { stop() } }
+    }
+
+    private func reload() {
+        stop()
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .creationDateKey, .contentModificationDateKey]
+        let folders = (try? fm.contentsOfDirectory(at: LocalCallCapture.directory,
+            includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])) ?? []
+        records = folders.compactMap { folder -> Record? in
+            guard UUID(uuidString: folder.lastPathComponent) != nil,
+                  let values = try? folder.resourceValues(forKeys: keys),
+                  values.isDirectory == true, values.isSymbolicLink == false,
+                  safeFile(folder, name: "mixed.wav") != nil,
+                  let date = values.creationDate ?? values.contentModificationDate else { return nil }
+            var seconds: Double?
+            var coverage = "录音完整性未知"
+            if let file = safeFile(folder, name: "recording-info.json"),
+               let data = boundedRead(file, limit: 64 * 1024),
+               let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                if let rx = info["callerDurationMs"] as? Double, let tx = info["assistantDurationMs"] as? Double {
+                    seconds = max(rx, tx) / 1000
+                }
+                if let rx = info["callerFrames"] as? Int, let tx = info["assistantFrames"] as? Int,
+                   let received = info["streamReceivedFrames"] as? Int, let sent = info["streamSentFrames"] as? Int {
+                    coverage = rx > 0 && tx > 0 && rx == received && tx == sent
+                        ? "已保存音频帧与流统计一致（不代表全程无缺失）" : "存在未保存帧或空通道"
+                }
+            }
+            return Record(id: folder.lastPathComponent, folder: folder, date: date, seconds: seconds, coverage: coverage)
+        }.sorted { $0.date > $1.date }
+        if !records.contains(where: { $0.id == selected }) { selected = records.first?.id }
+        loadTranscript()
+    }
+    private func safeFile(_ folder: URL, name: String) -> URL? {
+        let file = folder.appendingPathComponent(name)
+        guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isRegularFile == true, values.isSymbolicLink == false else { return nil }
+        return file
+    }
+    private func boundedRead(_ file: URL, limit: Int) -> Data? {
+        guard let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+              size >= 0, size <= limit else { return nil }
+        return try? Data(contentsOf: file)
+    }
+    private func loadTranscript() {
+        transcript = ""
+        guard let record = current, let url = safeFile(record.folder, name: "transcript.txt"),
+              let data = boundedRead(url, limit: 256 * 1024) else { return }
+        transcript = String(decoding: data, as: UTF8.self)
+    }
+    private func play(_ record: Record) {
+        stop()
+        guard !callActive, ["mixed", "caller", "assistant"].contains(channel),
+              let file = safeFile(record.folder, name: channel + ".wav") else { return }
+        do {
+            let audio = try AVAudioPlayer(contentsOf: file)
+            player = audio
+            playing = audio.play()
+            message = playing ? "播放中" : "无法播放"
+        } catch { message = "无法播放此录音" }
+    }
+    private func stop() {
+        player?.stop(); player = nil; playing = false; message = ""
+    }
+}
+#endif
