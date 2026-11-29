@@ -146,7 +146,7 @@ struct CallRecordingsView: View {
                 if let gaps = info["callerArrivalGapCount"] as? Int, gaps > 0 {
                     coverage += "；来电音频到达间隔异常 \(gaps) 次"
                 }
-                if info["downlinkProtocolVersion"] as? Int == 2,
+                if let version = info["downlinkProtocolVersion"] as? Int, version >= 2,
                    let missing = info["downlinkSequenceMissingFrames"] as? Int {
                     coverage += missing == 0 ? "；各连接段下行序号连续" : "；下行协议缺失 \(missing) 帧"
                 }
@@ -155,6 +155,13 @@ struct CallRecordingsView: View {
                 }
                 if let failed = info["uplinkSocketWriteFailures"] as? Int, failed > 0 {
                     coverage += "；上行写入失败 \(failed) 次"
+                }
+                if info["downlinkProtocolVersion"] as? Int == 3,
+                   let accepted = info["uplinkAckAcceptedFrames"] as? Int,
+                   let pending = info["uplinkAckUnconfirmedFrames"] as? Int,
+                   let unavailable = info["uplinkAckUnavailableSegments"] as? Int {
+                    coverage += "；手机音轨确认 \(accepted) 帧，未确认 \(pending) 帧"
+                    if unavailable > 0 { coverage += "；\(unavailable) 段确认不可用" }
                 }
                 if let mixedMs = info["mixedDurationMs"] as? Double {
                     seconds = mixedMs / 1000

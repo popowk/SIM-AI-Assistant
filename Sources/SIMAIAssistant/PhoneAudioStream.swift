@@ -814,6 +814,7 @@ final class PhoneAudioStream {
         var attempts = 0
         var ready = false
         var sequenced = false
+        var protocolVersion = 1
         if let wifi {
             report(.status("正在通过 Shizuku 安全 Wi-Fi 建立电话音频……"))
             guard !isClosed, let (candidate, header) = wifi.openAudio(session: callSession, sequence: callSequence) else {
@@ -830,8 +831,9 @@ final class PhoneAudioStream {
                 switch Self.readHandshake(candidate, partial: &partial) {
                 case .line(let response):
                     reason = PhoneAudioProtocol.handshakeStatus(response)
-                    if reason == "OK" || reason == "OK2" {
-                        sequenced = reason == "OK2"
+                    if ["OK", "OK2", "OK3"].contains(reason) {
+                        protocolVersion = reason == "OK3" ? 3 : reason == "OK2" ? 2 : 1
+                        sequenced = protocolVersion >= 2
                         fd = candidate; ready = true; reason = "STREAM_DISCONNECTED"
                     }
                     break wifiHandshake
@@ -868,7 +870,7 @@ final class PhoneAudioStream {
         gate.unlock()
 
         report(.status("Android 音频进程已启动，正在等待服务就绪……"))
-        let hello = Array("SIMAI_AUDIO_2 \(target.secret)\n".utf8)
+        let hello = Array("SIMAI_AUDIO_3 \(target.secret)\n".utf8)
         let deadline = Date().addingTimeInterval(16)
         reason = "AUDIO_HANDSHAKE_NO_RESPONSE"
 
@@ -902,8 +904,9 @@ final class PhoneAudioStream {
                     switch Self.readHandshake(candidate, partial: &partial) {
                     case .line(let response):
                         let parsed = PhoneAudioProtocol.handshakeStatus(response)
-                        if parsed == "OK" || parsed == "OK2" {
-                            sequenced = parsed == "OK2"
+                        if ["OK", "OK2", "OK3"].contains(parsed) {
+                            protocolVersion = parsed == "OK3" ? 3 : parsed == "OK2" ? 2 : 1
+                            sequenced = protocolVersion >= 2
                             fd = candidate
                             ready = true
                             reason = "STREAM_DISCONNECTED"
@@ -987,7 +990,7 @@ final class PhoneAudioStream {
         var downlinkWindowRMS = 0.0
         var silence = CallerSilenceTracker(seconds: silenceSeconds)
         var arrivalGaps = PCMGapTracker()
-        localCapture?.setDownlinkProtocol(sequenced ? 2 : 1)
+        localCapture?.setDownlinkProtocol(protocolVersion)
         // Keep the original engine, capture, authorization and overall time
         // budget. Only the transport is replaced, never the phone call.
         while !isClosed {
@@ -999,22 +1002,31 @@ final class PhoneAudioStream {
             sendLoop(fd: segmentFD, since: started)
         }
         var sequenceTracker = PCMSequenceTracker()
+        var uplinkAck = PCMUplinkAckTracker()
+        let segmentSentStart = sentStatistics().sent
         while !isClosed && !CallAudioSessionPolicy.reachedLimit(start: started, now: ProcessInfo.processInfo.systemUptime) {
-            guard let packet = Self.readExact(fd, count: sequenced ? PCMSequenceTracker.packetBytes : 640, shouldContinue: { !self.isClosed &&
+            guard let packet = Self.readExact(fd, count: protocolVersion == 3 ? PCMUplinkAckTracker.packetBytes : sequenced ? PCMSequenceTracker.packetBytes : 640, shouldContinue: { !self.isClosed &&
                 !CallAudioSessionPolicy.reachedLimit(start: started, now: ProcessInfo.processInfo.systemUptime) }) else {
                 reason = "AUDIO_REMOTE_CLOSED"
                 break
             }
             let frame: [UInt8]
             if sequenced {
-                guard let header = PCMSequenceTracker.header(packet),
+                // V3 adds a cumulative count of full frames accepted by
+                // Android AudioTrack.write, not proof of far-end playback.
+                if protocolVersion == 3 {
+                    guard let ack = PCMUplinkAckTracker.acknowledgedFrames(packet),
+                          uplinkAck.observe(ack) else { reason = "AUDIO_SEQUENCE_INVALID"; break }
+                }
+                let v2Header = protocolVersion == 3 ? Array(packet.prefix(8)) + Array(packet.dropFirst(12)) : packet
+                guard let header = PCMSequenceTracker.header(v2Header),
                       let gap = sequenceTracker.observe(sequence: header.sequence, elapsedMs: header.elapsedMs) else {
                     reason = "AUDIO_SEQUENCE_INVALID"
                     break
                 }
                 if gap > 0 { silence = CallerSilenceTracker(seconds: silenceSeconds) }
                 localCapture?.noteDownlinkSequence(missing: gap, sourceGapMs: sequenceTracker.maxSourceIntervalMs)
-                frame = Array(packet.dropFirst(8))
+                frame = Array(packet.dropFirst(protocolVersion == 3 ? 12 : 8))
             } else {
                 frame = packet
             }
@@ -1077,6 +1089,10 @@ final class PhoneAudioStream {
         // Stop the old writer before its descriptor can be reused.
         _ = Darwin.shutdown(fd, Int32(SHUT_RDWR))
         let writerStopped = writerDone.wait(timeout: .now() + 2) == .success
+        if protocolVersion == 3 {
+            localCapture?.noteUplinkAcknowledgment(sent: max(0, sentStatistics().sent - segmentSentStart),
+                accepted: uplinkAck.last)
+        }
         if writerStopped, let wifi, let localReception,
            localReception.isReady,
            CallAudioReconnectPolicy.mayRetry(ownedLocalCall: allowOwnedLocalReconnect,
@@ -1098,7 +1114,7 @@ final class PhoneAudioStream {
                 report(.status("本地接待音频中断，正在恢复同一通话（\(reconnectAttempts)）"))
                 usleep(500_000)
                 if isClosed { break }
-                if let candidate = reconnectWiFiV2(wifi, session: callSession, sequence: callSequence) {
+                if let candidate = reconnectWiFiV2(wifi, session: callSession, sequence: callSequence, protocolVersion: protocolVersion) {
                     replacement = candidate
                     break
                 }
@@ -1125,7 +1141,7 @@ final class PhoneAudioStream {
     /// Android independently validates the original session and OFFHOOK
     /// sequence before accepting audio and throughout the relay. Require
     /// V2 explicitly; never downgrade a resumed segment or request answer.
-    private func reconnectWiFiV2(_ wifi: ShizukuWiFiTransport, session: String, sequence: Int) -> Int32? {
+    private func reconnectWiFiV2(_ wifi: ShizukuWiFiTransport, session: String, sequence: Int, protocolVersion: Int) -> Int32? {
         guard !isClosed, let (candidate, header) = wifi.openAudio(session: session, sequence: sequence) else { return nil }
         gate.lock(); socketFD = candidate; gate.unlock()
         var keep = false
@@ -1144,7 +1160,7 @@ final class PhoneAudioStream {
         while !isClosed && ProcessInfo.processInfo.systemUptime < deadline {
             switch Self.readHandshake(candidate, partial: &partial) {
             case .line(let response):
-                guard response == "OK2", !isClosed else { return nil }
+                guard response == (protocolVersion == 3 ? "OK3" : "OK2"), !isClosed else { return nil }
                 keep = true
                 return candidate
             case .timeout: continue
