@@ -84,8 +84,9 @@ final class LocalCallCapture {
     func finish(reason: String, receivedFrames: Int, sentFrames: Int) async -> String {
         let payload = take()
         guard let payload else { return "未授权或已停止：未保存、未转发" }
-        let review: [String]? = recordAudio && !payload.0.isEmpty
-            ? await Task.detached(priority: .utility) { Self.reviewCallerPCM(payload.0) }.value
+        let callerPCM = payload.0
+        let review: [String]? = recordAudio && !callerPCM.isEmpty
+            ? await Task.detached(priority: .utility) { Self.reviewCallerPCM(callerPCM) }.value
             : nil
         // An opt-out detected during the post-call review must also prevent
         // storage and forwarding. Never reauthorize an already revoked call.
