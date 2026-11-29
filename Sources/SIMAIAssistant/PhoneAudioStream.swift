@@ -583,6 +583,9 @@ final class PhoneAudioStream {
         return success
     }
 
+    // Also works during PCM startup, before active becomes true.
+    func revokeCallCapture() { localCapture?.revoke() }
+
     func setCallCaptureAuthorization(_ enabled: Bool) -> Bool {
         guard isActive, let localCapture else { return false }
         if enabled { guard (localReception ?? gptCaptureEngine)?.isReady == true else { return false } }

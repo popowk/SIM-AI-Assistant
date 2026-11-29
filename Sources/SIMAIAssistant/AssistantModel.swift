@@ -153,10 +153,14 @@ final class AssistantModel: ObservableObject {
                 }
             }
         }
+        let wasEnabled = preauthorizedCallCapture
         preauthorizedCallCapture = enabled
         UserDefaults.standard.set(enabled, forKey: "SIMAI_PREAUTHORIZED_CAPTURE_V1")
-        if !enabled && callCaptureApproved {
-            setCurrentCallCaptureApproval(false)
+        if !enabled && wasEnabled && callCaptureAwaitingApproval {
+            voiceStream?.revokeCallCapture()
+            callCaptureApproved = false
+            callCaptureAwaitingApproval = false
+            localCaptureStatus = "已停止本次录音与转发"
         }
     }
     @Published private(set) var approvedLocalSpeech = UserDefaults.standard.string(forKey: "SIMAI_APPROVED_LOCAL_SPEECH_V1") ?? ""
@@ -2733,10 +2737,12 @@ final class AssistantModel: ObservableObject {
         let gptEngine = wantsGPTCapture && localReceptionReady && localReceptionEngine?.isReady == true && (localRecordAudio || validWebhook != nil) ? localReceptionEngine : nil
         let capture = (localEngine != nil || gptEngine != nil) && (localRecordAudio || validWebhook != nil)
             ? LocalCallCapture(recordAudio: localRecordAudio, webhook: validWebhook, gptMode: gptEngine != nil) : nil
-        let automaticCapture = capture != nil && preauthorizedCallCapture &&
-            automaticAnswerAcknowledged && livePhoneState == "OFFHOOK" &&
-            automaticAnswerSession == bridgeCursor.session &&
-            (!localSendTranscript || validWebhook != nil)
+        let automaticCapture = LocalCaptureConsent.canStartAutomatically(
+            configured: capture != nil && preauthorizedCallCapture,
+            ownedCall: automaticAnswerAcknowledged && !automaticAnswerSession.isEmpty &&
+                automaticAnswerSession == bridgeCursor.session,
+            connected: livePhoneState == "OFFHOOK",
+            destinationReady: !localSendTranscript || validWebhook != nil)
         callCaptureAwaitingApproval = capture != nil
         callCaptureApproved = false
         if wantsGPTCapture && gptEngine == nil && (localRecordAudio || localSendTranscript) {
