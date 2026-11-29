@@ -13,8 +13,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Companion side of the private Binder audio service. No ADB process on Mac. */
 final class ShizukuAudioClient {
-    // Give Shizuku time to launch its shell-side UserService after an APK update.
-    private static final long BIND_TIMEOUT_MS = 30000;
+    // A slow UserService launch must not be destroyed at the same instant
+    // as the Shizuku server's own startup timeout. Recover non-destructively first.
+    private final AudioBindingRecoveryPolicy bindingRecovery = new AudioBindingRecoveryPolicy();
     private static final long PROBE_TIMEOUT_MS = 8000;
     private final AtomicInteger probeWorkers = new AtomicInteger();
     private final Context context;
@@ -46,7 +47,11 @@ final class ShizukuAudioClient {
             @Override public void onServiceConnected(ComponentName name, IBinder binder) {
                 main.post(() -> {
                     if (connection != this || !enabled) return;
+                    IShizukuAudio current = service;
+                    if (current != null && current.asBinder().equals(binder) &&
+                            current.asBinder().isBinderAlive()) return;
                     binding = false;
+                    bindingRecovery.reset();
                     IShizukuAudio candidate = IShizukuAudio.Stub.asInterface(binder);
                     service = candidate;
                     verified = false;
@@ -133,17 +138,41 @@ final class ShizukuAudioClient {
             if (current != null) unbind();
             long now = SystemClock.elapsedRealtime();
             if (binding) {
-                if (now - lastBind < BIND_TIMEOUT_MS) return;
-                // No callback: remove the stale registration before binding
-                // again (not repeated binds against an obsolete UserService).
-                AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
-                    "stage=TIMEOUT serviceVersion=" + BuildConfig.VERSION_CODE + " waitedMs=" + (now - lastBind));
-                unbind();
-                lastBind = now;
+                long waited = Math.max(0, now - lastBind);
+                AudioBindingRecoveryPolicy.Action action = bindingRecovery.next(waited);
+                if (action == AudioBindingRecoveryPolicy.Action.PEEK) {
+                    try {
+                        int version = Shizuku.peekUserService(args, connection);
+                        AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
+                            "stage=" + (version >= 0 ? "PEEK_RUNNING" : "PEEK_MISSING") +
+                            " serviceVersion=" + BuildConfig.VERSION_CODE + " waitedMs=" + waited);
+                    } catch (Throwable failure) {
+                        AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND_FAILURE",
+                            "stage=PEEK_FAILED error=" + failure.getClass().getSimpleName());
+                    }
+                } else if (action == AudioBindingRecoveryPolicy.Action.RETRY) {
+                    // Same callback identity; ask the server to create or
+                    // deliver the existing Binder without killing its process.
+                    try {
+                        Shizuku.bindUserService(args, connection);
+                        AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
+                            "stage=REATTACH_REQUESTED serviceVersion=" + BuildConfig.VERSION_CODE +
+                            " waitedMs=" + waited);
+                    } catch (Throwable failure) {
+                        AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND_FAILURE",
+                            "stage=REATTACH_FAILED error=" + failure.getClass().getSimpleName());
+                    }
+                } else if (action == AudioBindingRecoveryPolicy.Action.REBUILD) {
+                    AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
+                        "stage=TIMEOUT_REBUILD serviceVersion=" + BuildConfig.VERSION_CODE + " waitedMs=" + waited);
+                    unbind();
+                    lastBind = now;
+                }
                 return;
             }
             if (lastBind != 0 && now - lastBind < 3000) return;
             binding = true; lastBind = now;
+            bindingRecovery.reset();
             connection = newConnection();
             AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
                 "stage=REQUESTED serviceVersion=" + BuildConfig.VERSION_CODE);
@@ -159,11 +188,20 @@ final class ShizukuAudioClient {
         connection = null;
         service = null; verified = false; binding = false;
         probing = false; probeGeneration++; binderFailures = 0;
+        bindingRecovery.reset();
         if (old == null) return;
+        // Remove the remote service, then detach the local callback registry
+        // explicitly. The remove=true path does not itself clear that registry
+        // in the Shizuku client API. Old callbacks are also identity-filtered.
         try { Shizuku.unbindUserService(args, old, true); }
         catch (Throwable failure) {
             AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_UNBIND_FAILURE",
-                "error=" + failure.getClass().getSimpleName());
+                "stage=REMOVE_FAILED error=" + failure.getClass().getSimpleName());
+        }
+        try { Shizuku.unbindUserService(args, old, false); }
+        catch (Throwable failure) {
+            AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_UNBIND_FAILURE",
+                "stage=DETACH_FAILED error=" + failure.getClass().getSimpleName());
         }
     }
     boolean ready() {
