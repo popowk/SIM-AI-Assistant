@@ -293,7 +293,7 @@ final class SecurePhoneBridge {
             try { socket.close(); } catch (IOException ignored) {}
         };
         Thread watchdog = new Thread(() -> {
-            long deadline = android.os.SystemClock.elapsedRealtime() + 185000;
+            long deadline = android.os.SystemClock.elapsedRealtime() + 615000;
             while (!finished.get()) {
                 if (!enabled() || !audio.ready() || !sameCall.getAsBoolean() ||
                         android.os.SystemClock.elapsedRealtime() >= deadline) { finish.run(); break; }

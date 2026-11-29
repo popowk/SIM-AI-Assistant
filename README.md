@@ -25,4 +25,4 @@ SIM AI Assistant 是一套运行于 Apple Silicon Mac 与 Android 手机的 AI �
 - Mac：Apple Silicon，macOS 13 或以上；GPT 模式需要 BlackHole 2ch / 16ch 和可用的 ChatGPT Voice 会话。
 - Android：电话音频功能面向 Android 13 或以上，需安装 SIM AI Companion 并授予相应权限。
 - Shizuku Wi-Fi：手机端启动并授权 Shizuku，Mac 与手机位于同一局域网；手机重启后可能需要重新启动 Shizuku。
-- 当前为测试版，Shizuku 双向通话音频、系统后台行为及官方 Voice 兼容性需按实际设备验证；单次 PCM 会话上限为 180 秒。
+- 当前为测试版，Shizuku 双向通话音频、系统后台行为及官方 Voice 兼容性需按实际设备验证；Mac 单次 PCM 会话上限为 600 秒，Android 音频助手及 TLS 中继分别保留 10、15 秒保护余量。Wi-Fi 长通话需同时更新手机 APK。
