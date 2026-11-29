@@ -230,6 +230,34 @@ final class AssistantModel: ObservableObject {
         config.timeoutIntervalForRequest = 3
         return URLSession(configuration: config)
     }()
+    @Published private(set) var recordingRetentionDays = RecordingMaintenancePolicy.normalized(
+        UserDefaults.standard.integer(forKey: "SIMAI_RECORDING_RETENTION_DAYS"))
+    private var nextRecordingMaintenance = Date.distantPast
+    private var recordingMaintenanceBusy = false
+    func setRecordingRetentionDays(_ days: Int) {
+        recordingRetentionDays = RecordingMaintenancePolicy.normalized(days)
+        UserDefaults.standard.set(recordingRetentionDays, forKey: "SIMAI_RECORDING_RETENTION_DAYS")
+        nextRecordingMaintenance = .distantPast
+    }
+    private func maintainRecordingsIfNeeded() {
+        guard recordingRetentionDays > 0, !recordingMaintenanceBusy,
+              Date() >= nextRecordingMaintenance, !liveVoiceActive, !liveVoiceStarting,
+              livePhoneState == "IDLE" else { return }
+        let days = recordingRetentionDays
+        nextRecordingMaintenance = Date().addingTimeInterval(3600)
+        recordingMaintenanceBusy = true
+        Task { [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                CallRecordingMaintenance.moveExpiredToTrash(root: LocalCallCapture.directory, days: days)
+            }.value
+            guard let self else { return }
+            self.recordingMaintenanceBusy = false
+            if result.moved > 0 || result.failed > 0 {
+                self.log(result.failed > 0 ? .warn : .info, .diagnostic, "到期录音清理完成",
+                    details: ["movedToTrash": String(result.moved), "failed": String(result.failed)])
+            }
+        }
+    }
     func openLocalRecordings() {
         let url = LocalCallCapture.directory
         do {
@@ -1947,6 +1975,7 @@ final class AssistantModel: ObservableObject {
                 self?.checkEmbeddedVoiceHealth()
                 self?.checkIsolatedReturnSafety()
                 self?.drainCallWebhookIfNeeded()
+                self?.maintainRecordingsIfNeeded()
             }
         }
         // Never race two independent "adb devices" launches on startup.

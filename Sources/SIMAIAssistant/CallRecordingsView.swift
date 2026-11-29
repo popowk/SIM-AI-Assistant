@@ -17,6 +17,8 @@ struct CallRecordingsView: View {
     @State private var playing = false
     @State private var channel = "mixed"
     @State private var message = ""
+    @State private var proposedRetention = 0
+    @State private var confirmRetention = false
     private let tick = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     private var callActive: Bool {
         model.liveVoiceActive || model.liveVoiceStarting ||
@@ -84,10 +86,29 @@ struct CallRecordingsView: View {
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
+            HStack {
+                Picker("录音保留", selection: Binding(
+                    get: { model.recordingRetentionDays },
+                    set: { days in
+                        if days == 0 { model.setRecordingRetentionDays(0) }
+                        else { proposedRetention = days; confirmRetention = true }
+                    })) {
+                    Text("永久保留").tag(0)
+                    ForEach([7, 30, 90, 180], id: \.self) { days in Text("\(days) 天").tag(days) }
+                }.frame(width: 210).disabled(callActive)
+                Text("到期完整录音移入废纸篓；应急录音不自动清理。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Text("仅显示已完成的本地录音。通话期间暂停播放。")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(18).frame(width: 760, height: 500)
+        .confirmationDialog("启用录音自动清理？", isPresented: $confirmRetention, titleVisibility: .visible) {
+            Button("确认保留 \(proposedRetention) 天") { model.setRecordingRetentionDays(proposedRetention) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("已完成且超过保留期限的本地录音及文字将自动移入废纸篓。旧录音可能立即符合条件；不会清理应急录音或飞书消息。")
+        }
         .onAppear { reload() }
         .onDisappear { stop() }
         .onChange(of: selected) { _ in stop(); loadTranscript() }
@@ -121,6 +142,9 @@ struct CallRecordingsView: View {
                    let received = info["streamReceivedFrames"] as? Int, let sent = info["streamSentFrames"] as? Int {
                     coverage = rx > 0 && tx > 0 && rx == received && tx == sent
                         ? "已保存音频帧与流统计一致（不代表全程无缺失）" : "存在未保存帧或空通道"
+                }
+                if let gaps = info["callerArrivalGapCount"] as? Int, gaps > 0 {
+                    coverage += "；来电音频到达间隔异常 \(gaps) 次"
                 }
             }
             return Record(id: folder.lastPathComponent, folder: folder, date: date, seconds: seconds, coverage: coverage)

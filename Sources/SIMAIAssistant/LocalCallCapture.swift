@@ -17,6 +17,8 @@ final class LocalCallCapture {
     private var firstIncomingUptime: TimeInterval?
     private var firstOutgoingUptime: TimeInterval?
     private var rejectedFrames = 0
+    private var callerGaps = PCMGapTracker()
+    private var assistantGaps = PCMGapTracker()
     private let identifier: String
     private let observedConnectionUptime: TimeInterval?
     private let estimatedConnectionUptime: TimeInterval?
@@ -67,6 +69,7 @@ final class LocalCallCapture {
         guard allowed, !finalized else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if uplink {
+            _ = assistantGaps.observe(now)
             if firstOutgoingUptime == nil { firstOutgoingUptime = now }
             if outgoing.count + bytes.count <= limit {
                 outgoing.append(contentsOf: bytes)
@@ -77,6 +80,7 @@ final class LocalCallCapture {
                 }
             } else { rejectedFrames += 1 }
         } else {
+            _ = callerGaps.observe(now)
             if firstIncomingUptime == nil { firstIncomingUptime = now }
             if incoming.count + bytes.count <= limit {
                 incoming.append(contentsOf: bytes)
@@ -204,6 +208,9 @@ final class LocalCallCapture {
             "callerFirstFrameOffsetMs": offset(firstIncomingUptime),
             "assistantFirstFrameOffsetMs": offset(firstOutgoingUptime),
             "bufferLimitRejectedFrames": rejectedFrames,
+            "callerArrivalGapCount": callerGaps.count, "callerMaxArrivalGapMs": callerGaps.maxGapMs,
+            "assistantArrivalGapCount": assistantGaps.count, "assistantMaxArrivalGapMs": assistantGaps.maxGapMs,
+            "arrivalGapInterpretation": "TIMING_ONLY_NOT_PACKET_LOSS",
             "offsetReference": "captureObjectCreatedNotPhoneConnected",
             "estimatedConnectToCallerFirstFrameMs": connectionDelay(estimatedConnectionUptime, firstIncomingUptime),
             "observedOffhookToCallerFirstFrameMs": connectionDelay(observedConnectionUptime, firstIncomingUptime),
