@@ -2816,7 +2816,7 @@ final class AssistantModel: ObservableObject {
         liveVoiceMicBufferedMs = 0
         liveVoiceHandshakeAttempts = 0
         log(.info, .audio, "用户确认开始实时电话音频预览",
-            details: ["mode": "manual", "mic": "muted", "maxDurationSeconds": "180"])
+            details: ["mode": "manual", "mic": "muted", "maxDurationSeconds": String(CallAudioSessionPolicy.maxSeconds)])
         let wantsGPTCapture = localEngine == nil && gptCaptureEnabled && autoCallAudioRequested && automaticAnswerAcknowledged && useEmbeddedVoiceBrowser
         let savedWebhook = ((localEngine != nil || wantsGPTCapture) && localSendTranscript) ? FeishuWebhookStore.load() : nil
         let validWebhook = savedWebhook.flatMap { FeishuWebhookSettings.validWebhook($0.webhook) ? $0 : nil }
@@ -2996,7 +2996,7 @@ final class AssistantModel: ObservableObject {
                                 self.log(.info, .audio, "本地接待存档与推送流程结束", details: ["stage": "LOCAL_CAPTURE_FINISHED", "result": result])
                             }
                     }
-                    if reason == "SESSION_LIMIT_180S" &&
+                    if CallAudioSessionPolicy.isLimitReason(reason) &&
                        self.automaticAnswerAcknowledged &&
                        self.livePhoneState == "OFFHOOK" {
                         // The phone must not stay connected without its PCM
@@ -3017,7 +3017,7 @@ final class AssistantModel: ObservableObject {
                     self.aiReplyReturnStatus = "电话音频已结束，GPT 回复路由已释放"
                     self.liveVoiceStatus = "实时语音已停止（\(reason)）"
                     self.voiceStream = nil
-                    // The Android helper also enforces a 180s session timeout,
+                    // The Android helper also enforces a bounded session timeout,
                     // so restore global sound output even without an IDLE event.
                     self.restoreAutomaticGPTOutput()
                     // Resume anonymous call-state synchronization without

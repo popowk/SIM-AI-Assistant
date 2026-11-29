@@ -29,8 +29,9 @@ final class LocalCallCapture {
     private var incoming = Data()
     private var outgoing = Data()
     private var turns: [String] = []
-    // Existing phone audio helper enforces 180 seconds. A little headroom.
-    private let limit = 16_000 * 2 * 185
+    // Bound memory even for longer calls. Transcript-only mode retains only
+    // caller PCM in RAM until the offline review; it never checkpoints audio.
+    private let limit = 16_000 * 2 * CallAudioSessionPolicy.captureBufferSeconds
 
     init(recordAudio: Bool, webhook: FeishuWebhookSettings?, gptMode: Bool = false,
          observedConnectionUptime: TimeInterval? = nil, estimatedConnectionUptime: TimeInterval? = nil) {
@@ -61,7 +62,7 @@ final class LocalCallCapture {
         gate.unlock()
     }
     func append(_ bytes: [UInt8], uplink: Bool) {
-        guard recordAudio, bytes.count == 640 else { return }
+        guard bytes.count == 640, recordAudio || (!uplink && webhook != nil) else { return }
         gate.lock(); defer { gate.unlock() }
         guard allowed, !finalized else { return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -79,10 +80,12 @@ final class LocalCallCapture {
             if firstIncomingUptime == nil { firstIncomingUptime = now }
             if incoming.count + bytes.count <= limit {
                 incoming.append(contentsOf: bytes)
-                pendingCaller.append(contentsOf: bytes)
-                if pendingCaller.count >= 32_000 {
-                    checkpoint.enqueue(pendingCaller, uplink: false)
-                    pendingCaller.removeAll(keepingCapacity: true)
+                if recordAudio {
+                    pendingCaller.append(contentsOf: bytes)
+                    if pendingCaller.count >= 32_000 {
+                        checkpoint.enqueue(pendingCaller, uplink: false)
+                        pendingCaller.removeAll(keepingCapacity: true)
+                    }
                 }
             } else { rejectedFrames += 1 }
         }
@@ -113,7 +116,7 @@ final class LocalCallCapture {
         // second-pass recognizer. Normal archives remain the source of truth.
         let checkpointOK = recordAudio ? checkpoint.flush() : false
         let callerPCM = payload.0
-        let review: [String]? = recordAudio && !callerPCM.isEmpty
+        let review: [String]? = (recordAudio || webhook != nil) && !callerPCM.isEmpty
             ? await Task.detached(priority: .utility) { Self.reviewCallerPCM(callerPCM) }.value
             : nil
         // An opt-out detected during the post-call review must also prevent
@@ -133,7 +136,7 @@ final class LocalCallCapture {
         let reviewText = reviewed.isEmpty ? "" : "\n\n挂机后复核来电者文字（可能有误）：\n" + reviewed.joined(separator: "\n")
         let text = (gptMode ? "【SIM AI GPT 电话接待 · 本地识别来电者】" : "【SIM AI 本地电话接待】") + "\n记录编号：" + identifier + "\n时间：" + began.formatted() + "\n实时接待记录（可能有误）：\n" + payload.2.joined(separator: "\n\n") + reviewText
         var statuses: [String] = []
-        if recordAudio {
+        if recordAudio || webhook != nil {
             statuses.append(review == nil ? "复核未完成，保留实时文字" : (reviewed.isEmpty ? "复核未识别到文字" : "挂机后复核完成"))
         }
         if recordAudio {
@@ -259,7 +262,7 @@ final class LocalCallCapture {
                 try writer.write(contentsOf: packet)
             } catch { }
         }
-        let deadline = ProcessInfo.processInfo.systemUptime + 90
+        let deadline = ProcessInfo.processInfo.systemUptime + min(180.0, max(30.0, Double(pcm.count) / 32_000.0 * 0.5 + 20.0))
         while process.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
             Thread.sleep(forTimeInterval: 0.05)
         }

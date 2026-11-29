@@ -6,8 +6,8 @@ import AudioToolbox
 import Darwin
 import SIMAICore
 
-/// One preview call is limited to 180 seconds. Raw samples stay in process
-/// memory only; neither the audio nor the per-session token is logged or saved.
+/// A PCM session is bounded by CallAudioSessionPolicy. Raw audio is never
+/// logged; only separately authorized capture may save or transcribe it.
 enum LiveAudioEvent {
     case status(String)
     case active
@@ -534,7 +534,6 @@ final class PhoneAudioStream {
     private var setup: ADBAudioStreamSetup?
     private var active = false
     private let onEvent: (LiveAudioEvent) -> Void
-    private let maxDuration: TimeInterval = 180
 
     init(physicalMonitorOutput: AudioDeviceID? = nil,
          localReception: LocalReceptionEngine? = nil,
@@ -973,7 +972,7 @@ final class PhoneAudioStream {
         report(.active)
 
 
-        let started = Date()
+        let started = ProcessInfo.processInfo.systemUptime
         let writerDone = DispatchGroup()
         writerDone.enter()
         DispatchQueue.global(qos: .userInitiated).async { [self] in
@@ -984,7 +983,7 @@ final class PhoneAudioStream {
         var downlinkPeakRMS = 0.0
         var downlinkWindowRMS = 0.0
         var silence = CallerSilenceTracker(seconds: silenceSeconds)
-        while !isClosed && Date().timeIntervalSince(started) < maxDuration {
+        while !isClosed && !CallAudioSessionPolicy.reachedLimit(start: started, now: ProcessInfo.processInfo.systemUptime) {
             guard let frame = Self.readExact(fd, count: 640) else {
                 reason = "AUDIO_REMOTE_CLOSED"
                 break
@@ -1038,7 +1037,9 @@ final class PhoneAudioStream {
             }
         }
         if isClosed { reason = "USER_STOPPED" }
-        else if Date().timeIntervalSince(started) >= maxDuration { reason = "SESSION_LIMIT_180S" }
+        else if CallAudioSessionPolicy.reachedLimit(start: started, now: ProcessInfo.processInfo.systemUptime) {
+            reason = CallAudioSessionPolicy.limitReason
+        }
         // Shut down the socket before waiting for the writer; its last
         // successful send is archived before .finished takes the capture.
         gate.lock(); closed = true; gate.unlock()
@@ -1094,9 +1095,9 @@ final class PhoneAudioStream {
         return output?.renderedFrames() ?? 0
     }
 
-    private func sendLoop(fd: Int32, since: Date) {
+    private func sendLoop(fd: Int32, since: TimeInterval) {
         var pacing = AudioFramePacer()
-        while !isClosed && Date().timeIntervalSince(since) < maxDuration {
+        while !isClosed && !CallAudioSessionPolicy.reachedLimit(start: since, now: ProcessInfo.processInfo.systemUptime) {
             let waitNs = pacing.waitNanoseconds(now: DispatchTime.now().uptimeNanoseconds)
             if waitNs > 0 {
                 // The system may wake slightly early or late. Absolute

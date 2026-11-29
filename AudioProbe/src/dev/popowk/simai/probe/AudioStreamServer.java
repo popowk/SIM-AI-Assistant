@@ -25,7 +25,7 @@ public final class AudioStreamServer {
     static final int PORT = 18765;
     private static final int RATE = 16000;
     private static final int FRAME_BYTES = 640; // 20 ms * mono 16 bit
-    private static final long MAX_DURATION_MS = 180000;
+    private static final long MAX_DURATION_MS = 610000;
     private static final int MODE_SCREENING = 4;
     private static final int MODE_REDIRECT = 5;
 
