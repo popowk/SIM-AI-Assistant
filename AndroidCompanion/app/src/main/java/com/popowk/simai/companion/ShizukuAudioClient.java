@@ -12,6 +12,8 @@ import rikka.shizuku.Shizuku;
 
 /** Companion side of the private Binder audio service. No ADB process on Mac. */
 final class ShizukuAudioClient {
+    // Give Shizuku time to launch its shell-side UserService after an APK update.
+    private static final long BIND_TIMEOUT_MS = 30000;
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Shizuku.UserServiceArgs args;
@@ -27,7 +29,8 @@ final class ShizukuAudioClient {
         this.context = context.getApplicationContext();
         args = new Shizuku.UserServiceArgs(new ComponentName(context.getPackageName(),
                 ShizukuAudioUserService.class.getName()))
-                .daemon(false).processNameSuffix("simai_audio").version(3).debuggable(false);
+                .daemon(false).processNameSuffix("simai_audio")
+                .version(BuildConfig.VERSION_CODE).debuggable(false);
     }
 
     private final ServiceConnection connection = new ServiceConnection() {
@@ -87,17 +90,19 @@ final class ShizukuAudioClient {
             if (current != null) unbind();
             long now = SystemClock.elapsedRealtime();
             if (binding) {
-                if (now - lastBind < 12000) return;
+                if (now - lastBind < BIND_TIMEOUT_MS) return;
                 // No callback: remove the stale registration before binding
                 // again (not repeated binds against an obsolete UserService).
-                AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND", "stage=TIMEOUT");
+                AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
+                    "stage=TIMEOUT version=" + BuildConfig.VERSION_CODE + " waitedMs=" + (now - lastBind));
                 unbind();
                 lastBind = now;
                 return;
             }
             if (now - lastBind < 3000) return;
             binding = true; lastBind = now;
-            AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND", "stage=REQUESTED");
+            AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
+                "stage=REQUESTED version=" + BuildConfig.VERSION_CODE);
             try { Shizuku.bindUserService(args, connection); }
             catch (Throwable failure) {
                 binding = false; verified = false;
@@ -107,7 +112,11 @@ final class ShizukuAudioClient {
     }
     private void unbind() {
         service = null; verified = false; binding = false;
-        try { Shizuku.unbindUserService(args, connection, true); } catch (Throwable ignored) {}
+        try { Shizuku.unbindUserService(args, connection, true); }
+        catch (Throwable failure) {
+            AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_UNBIND_FAILURE",
+                "error=" + failure.getClass().getSimpleName());
+        }
     }
     boolean ready() {
         IShizukuAudio current = service;
