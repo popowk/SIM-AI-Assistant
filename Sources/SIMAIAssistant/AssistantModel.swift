@@ -241,6 +241,10 @@ final class AssistantModel: ObservableObject {
     private var localEngineGeneration = UUID()
     private var localRingSession = ""
     private var localRingSequence = 0
+    private var manualLocalRingSession = ""
+    private var manualLocalRingSequence = 0
+    private var lastLocalReceptionBlock = ""
+    private var lastWiFiReadinessLog = ""
     private var localCallAudioRequested = false
     private var localAudioAttemptedForRing = false
     @Published var voiceSessionPrepared = false
@@ -1474,6 +1478,7 @@ final class AssistantModel: ObservableObject {
             localReceptionStatus = "本地引擎已停止"
             localCallAudioRequested = false
             localRingSession = ""; localRingSequence = 0
+            manualLocalRingSession = ""; manualLocalRingSequence = 0
             localAudioAttemptedForRing = false
             setEmbeddedVoiceBrowserEnabled(true)
             if localFallbackEnabled || gptCaptureEnabled { prepareLocalReception() }
@@ -1552,6 +1557,34 @@ final class AssistantModel: ObservableObject {
         engine.prepare()
     }
 
+    private func localReceptionBlock(requireAutoAnswer: Bool) -> String? {
+        if requireAutoAnswer && !autoCallEnabled { return "AUTO_DISABLED" }
+        if !localSpeechApproved { return "SPEECH_REVIEW_REQUIRED" }
+        if !localReceptionReady || localReceptionEngine?.isReady != true { return "MODEL_NOT_READY" }
+        if adbInstalling || audioProbeBusy { return "PHONE_BUSY" }
+        if !phoneAudioTransportReady { return useShizukuWiFi ? "WIFI_AUDIO_NOT_READY" : "USB_AUDIO_NOT_READY" }
+        if !useShizukuWiFi && !embeddedAudioProbeAvailable { return "HELPER_MISSING" }
+        return nil
+    }
+
+    private func reportLocalReceptionBlock(_ reason: String, state: String) {
+        switch reason {
+        case "AUTO_DISABLED": autoCallStatus = "自动接听已关闭"
+        case "SPEECH_REVIEW_REQUIRED": autoCallStatus = "请确认本地接待话术"
+        case "MODEL_NOT_READY": autoCallStatus = "本地语音引擎未就绪"
+        case "PHONE_BUSY": autoCallStatus = "手机安装或音频测试中，暂停接待"
+        case "WIFI_AUDIO_NOT_READY": autoCallStatus = "Shizuku 音频未就绪，暂不能接待"
+        case "USB_AUDIO_NOT_READY": autoCallStatus = "USB 音频未就绪，暂不能接待"
+        case "HELPER_MISSING": autoCallStatus = "缺少电话音频组件"
+        default: autoCallStatus = "本地接待未就绪"
+        }
+        let key = state + "|" + reason
+        if lastLocalReceptionBlock != key {
+            lastLocalReceptionBlock = key
+            log(.info, .call, "本地接待暂未启动", details: ["reason": reason, "state": state])
+        }
+    }
+
     private func reactToLocalReception(_ state: String) {
         previousObservedPhoneState = state
         if state == "IDLE" {
@@ -1560,47 +1593,64 @@ final class AssistantModel: ObservableObject {
             automaticAnswerRequested = false; automaticAnswerAcknowledged = false
             automaticAnswerSession = ""; automaticOffhookSequence = 0
             localRingSession = ""; localRingSequence = 0
+            manualLocalRingSession = ""; manualLocalRingSequence = 0
             localAudioAttemptedForRing = false
             autoCallState.reset()
-            if localReceptionReady {
-                autoCallStatus = autoCallEnabled ? "离线接待空闲待命" : "自动接听已关闭"
+            if let reason = localReceptionBlock(requireAutoAnswer: true) {
+                reportLocalReceptionBlock(reason, state: state)
+            } else {
+                lastLocalReceptionBlock = ""
+                autoCallStatus = "离线接待就绪"
             }
             return
         }
-        guard autoCallEnabled, localSpeechApproved, localReceptionReady, localReceptionEngine?.isReady == true,
-              !adbInstalling, !audioProbeBusy else { return }
         if state == "RINGING" {
-            if !phoneAudioTransportReady {
-                autoCallStatus = "音频未就绪，暂不自动接听；可手动接听"
+            if let reason = localReceptionBlock(requireAutoAnswer: true) {
+                reportLocalReceptionBlock(reason, state: state)
                 return
             }
-            // Require the selected transport, not an unrelated ADB connection.
-            guard phoneAudioTransportReady, bridgeCursor.lastSequence > 0,
-                  !bridgeCursor.session.isEmpty,
+            lastLocalReceptionBlock = ""
+            guard bridgeCursor.lastSequence > 0, !bridgeCursor.session.isEmpty,
                   !answerCallBusy, !liveVoiceActive, !liveVoiceStarting,
                   !automaticAnswerRequested, !automaticAnswerAcknowledged,
-                  !(localRingSession == bridgeCursor.session && localRingSequence == bridgeCursor.lastSequence),
-                  useShizukuWiFi || embeddedAudioProbeAvailable else { return }
+                  !LocalPickupPolicy.matchesRing(session: bridgeCursor.session,
+                      sequence: bridgeCursor.lastSequence, ringSession: manualLocalRingSession,
+                      ringSequence: manualLocalRingSequence),
+                  !(localRingSession == bridgeCursor.session && localRingSequence == bridgeCursor.lastSequence) else { return }
             localRingSession = bridgeCursor.session
             localRingSequence = bridgeCursor.lastSequence
             localAudioAttemptedForRing = false
             localReceptionText.removeAll()
             autoCallStatus = "本地引擎就绪，正在请求接听"
             answerIncomingPhoneCall(automatic: true)
-        } else if state == "OFFHOOK",
-                  localRingSession == bridgeCursor.session,
-                  localRingSequence > 0,
-                  bridgeCursor.lastSequence == localRingSequence + 1,
-                  automaticAnswerAcknowledged || (!useShizukuWiFi && automaticAnswerRequested),
-                  !localAudioAttemptedForRing, !localCallAudioRequested, !liveVoiceActive, !liveVoiceStarting {
-            if automaticAnswerAcknowledged && automaticAnswerSession == bridgeCursor.session {
-                automaticOffhookSequence = bridgeCursor.lastSequence
-            }
-            localAudioAttemptedForRing = true
-            localCallAudioRequested = true
-            autoCallStatus = "已接通，正在建立本地电话 PCM"
-            startLiveVoice()
+            return
         }
+        guard state == "OFFHOOK", !localAudioAttemptedForRing, !localCallAudioRequested,
+              !liveVoiceActive, !liveVoiceStarting else { return }
+        let manual = LocalPickupPolicy.matchesConnectedCall(
+            session: bridgeCursor.session, sequence: bridgeCursor.lastSequence,
+            ringSession: manualLocalRingSession, ringSequence: manualLocalRingSequence)
+        let automatic = LocalPickupPolicy.matchesConnectedCall(
+            session: bridgeCursor.session, sequence: bridgeCursor.lastSequence,
+            ringSession: localRingSession, ringSequence: localRingSequence) &&
+            (automaticAnswerAcknowledged || (!useShizukuWiFi && automaticAnswerRequested))
+        guard manual || automatic else { return }
+        if let reason = localReceptionBlock(requireAutoAnswer: !manual) {
+            reportLocalReceptionBlock(reason, state: state)
+            return
+        }
+        lastLocalReceptionBlock = ""
+        if automaticAnswerAcknowledged && automaticAnswerSession == bridgeCursor.session {
+            automaticOffhookSequence = bridgeCursor.lastSequence
+        }
+        // Explicit Mac pickup permits AI audio on this observed ring only,
+        // but does not grant automatic hangup or automatic recording ownership.
+        localAudioAttemptedForRing = true
+        localCallAudioRequested = true
+        localReceptionText.removeAll()
+        autoCallStatus = "已接通，正在建立本地接待"
+        log(.info, .call, "启动本地接待", details: ["mode": manual ? "MANUAL_PICKUP" : "AUTO_PICKUP"])
+        startLiveVoice()
     }
 
     func setAutoCallEnabled(_ enabled: Bool) {
@@ -2346,6 +2396,12 @@ final class AssistantModel: ObservableObject {
             wifiDirectActive = true
             isShizukuReady = snapshot.shizukuReady == true
             shizukuAudioReady = snapshot.shizukuAudioReady == true
+            let readiness = String(isShizukuReady) + "|" + String(shizukuAudioReady)
+            if readiness != lastWiFiReadinessLog {
+                lastWiFiReadinessLog = readiness
+                log(.info, .call, "无线音频就绪状态变化", details: [
+                    "shizuku": String(isShizukuReady), "audio": String(shizukuAudioReady)])
+            }
             wifiPairStatus = shizukuAudioReady ? "安全 Wi-Fi 与 Shizuku 音频已就绪" : "安全 Wi-Fi 已连接；等待手机 Shizuku 音频服务"
         }
         reactToAutomaticCallState(snapshot.state)
@@ -3279,6 +3335,11 @@ final class AssistantModel: ObservableObject {
         log(.info, .call, "已请求接听电话", details: ["mode": automatic ? "AUTO" : "MANUAL", "transport": useShizukuWiFi ? "WIFI" : "USB"])
         let expectedRingSession = bridgeCursor.session
         let expectedRingSequence = bridgeCursor.lastSequence
+        if !automatic && (localReceptionEnabled || localFallbackForCurrentRing) {
+            manualLocalRingSession = expectedRingSession
+            manualLocalRingSequence = expectedRingSequence
+            localAudioAttemptedForRing = false
+        }
         let existingLink = bridgeLink
         let path = selectedADBPath
         Task { [weak self] in
