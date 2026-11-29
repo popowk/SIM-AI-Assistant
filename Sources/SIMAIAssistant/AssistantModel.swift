@@ -37,7 +37,7 @@ final class AssistantModel: ObservableObject {
     @Published var wifiDirectActive = false
     @Published private(set) var useShizukuWiFi = UserDefaults.standard.bool(forKey: "SIMAI_SHIZUKU_WIFI_MODE")
     @Published private(set) var shizukuAudioReady = false
-    @Published private(set) var wifiPairStatus = ShizukuWiFiCredentials.load() == nil ? "等待首次 USB 信任" : "已信任手机，自动发现中"
+    @Published private(set) var wifiPairStatus = ShizukuWiFiCredentials.load() == nil ? "等待首次 ADB 信任" : "已信任手机，自动发现中"
     @Published private(set) var wifiTrustImporting = false
     private var nextUSBTrustAttempt = Date.distantPast
     private var nextWiFiDiscoveryAttempt = Date.distantPast
@@ -81,7 +81,7 @@ final class AssistantModel: ObservableObject {
         nextUSBTrustAttempt = .distantPast
         nextWiFiDiscoveryAttempt = .distantPast
         consecutivePollFailures = 0
-        wifiPairStatus = "请连接已授权 USB，手机启动并授权 Shizuku"
+        wifiPairStatus = "请连接已授权 USB 或已配对的无线 ADB，手机启动并授权 Shizuku"
         resetBridgeRetry()
     }
     private func importWiFiTrustIfNeeded() {
@@ -95,14 +95,14 @@ final class AssistantModel: ObservableObject {
         let generation = wifiTrustGeneration
         Task { [weak self] in
             let imported = await Task.detached(priority: .utility) {
-                ADBInspector.importUSBWiFiTrust(at: path)
+                ADBInspector.importAuthorizedWiFiTrust(at: path)
             }.value
             guard let self else { return }
             self.wifiTrustImporting = false
             guard self.useShizukuWiFi, self.wifiCredentials == nil, generation == self.wifiTrustGeneration,
                   self.selectedADBPath == path else { return }
             guard let (credential, ip) = imported else {
-                self.wifiPairStatus = "首次需连接一台已授权 USB 手机，并在手机授权 Shizuku"
+                self.wifiPairStatus = "首次需连接一台已授权 USB 或无线 ADB 手机，并在手机授权 Shizuku"
                 return
             }
             guard credential.save() else {
@@ -114,7 +114,7 @@ final class AssistantModel: ObservableObject {
             self.consecutivePollFailures = 0
             self.wifiHost = ip ?? ""
             self.wifiPairStatus = "手机信任已自动保存，等待无线连接验证"
-            self.log(.info, .call, "已通过授权 USB 建立手机无线信任")
+            self.log(.info, .call, "已通过授权 ADB 建立手机无线信任")
             self.resetBridgeRetry()
             self.autoDiscoverWiFiCompanionIfNeeded()
             self.pollLiveBridge()
@@ -2480,7 +2480,7 @@ final class AssistantModel: ObservableObject {
             guard let transport = shizukuTransport else {
                 bridgeBusy = false
                 wifiDirectActive = false; shizukuAudioReady = false
-                liveBridgeStatus = wifiCredentials == nil ? "等待首次 USB 信任（无需输入配对码）" : "正在自动发现已信任的 Shizuku 手机"
+                liveBridgeStatus = wifiCredentials == nil ? "等待首次 ADB 信任（USB 或已配对的无线 ADB）" : "正在自动发现已信任的 Shizuku 手机"
                 return
             }
             Task { [weak self] in
@@ -2490,7 +2490,7 @@ final class AssistantModel: ObservableObject {
                     guard self.liveSyncEnabled, generation == self.bridgeGeneration, self.useShizukuWiFi else { return }
                     guard status == 200 else {
                         if status == 403 {
-                            self.wifiPairStatus = "手机已撤销信任；可连接 USB 并重新建立信任"
+                            self.wifiPairStatus = "手机已撤销信任；可连接已授权 USB 或无线 ADB 并重新建立信任"
                             self.log(.warn, .call, "手机拒绝无线设备认证", details: ["diagnosis": "WIFI_AUTH_REJECTED"])
                         }
                         throw URLError(.userAuthenticationRequired)
@@ -2645,7 +2645,7 @@ final class AssistantModel: ObservableObject {
     func testWiFiConnection() {
         guard useShizukuWiFi else { wifiPingStatus = "当前使用 ADB；请选择 Shizuku Wi-Fi 模式"; return }
         guard !wifiPingTesting, let transport = shizukuTransport else {
-            wifiPingStatus = "等待自动发现及首次 USB 信任"; return
+            wifiPingStatus = "等待自动发现及首次 ADB 信任"; return
         }
         wifiPingTesting = true
         wifiPingStatus = "正在核验 TLS 证书及身份……"
@@ -2654,7 +2654,7 @@ final class AssistantModel: ObservableObject {
             defer { self.wifiPingTesting = false }
             do {
                 let (status, _) = try await transport.request("/ping")
-                self.wifiPingStatus = status == 200 ? "手机安全连接成功，正在检测 Shizuku 音频" : "手机信任已失效；请通过 USB 重新建立信任"
+                self.wifiPingStatus = status == 200 ? "手机安全连接成功，正在检测 Shizuku 音频" : "手机信任已失效；请通过已授权 USB 或无线 ADB 重新建立信任"
                 self.log(status == 200 ? .info : .warn, .call, "Shizuku Wi-Fi 安全连接测试", details: ["httpStatus": "\(status)"])
             } catch {
                 self.wifiPingStatus = (error as? WiFiControlError)?.errorDescription ?? "无线连接失败，请检查手机服务"
@@ -3888,7 +3888,8 @@ final class AssistantModel: ObservableObject {
     }
 
     func installAndroidCompanion() {
-        guard !adbInstalling else { return }
+        guard !adbInstalling, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
+              livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         guard let resource = Bundle.main.resourceURL?.appendingPathComponent("SIMAI-Companion.apk"),
               FileManager.default.fileExists(atPath: resource.path) else {
             alertText = "当前 App 未包含 Android 伴侣 APK；请下载 GitHub 最新完整测试包。"
@@ -3900,7 +3901,7 @@ final class AssistantModel: ObservableObject {
         // If the OEM blocks this, the Companion offers Android's own consent
         // dialog. Never request SMS or erase existing app data.
         adbInstalling = true
-        apkInstallStatus = "正在安装内置最新版并配置电话状态＋接听／挂断权限；如 vivo 要求系统确认，请在手机上确认……"
+        apkInstallStatus = "正在通过已授权 USB 或无线 ADB 更新 APK；如 vivo 要求系统确认，请在手机上确认……"
         let adb = selectedADBPath
         log(.info, .system, "用户确认开始安装或覆盖 Android 伴侣 APK",
             details: ["bundleVersion": embeddedAPKVersionLabel,

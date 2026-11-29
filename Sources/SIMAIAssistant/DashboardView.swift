@@ -500,7 +500,7 @@ struct DashboardView: View {
             HStack {
                 Button("安装 / 更新 APK") { model.installAndroidCompanion() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.adbInstalling || !model.embeddedAPKAvailable)
+                    .disabled(model.adbInstalling || !model.embeddedAPKAvailable || model.liveVoiceActive || model.liveVoiceStarting || model.answerCallBusy || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
                 if model.useShizukuWiFi {
                     Button("测试连接") { model.testWiFiConnection() }.disabled(model.wifiPingTesting)
                 } else {
@@ -511,6 +511,8 @@ struct DashboardView: View {
             DisclosureGroup("高级维护", isExpanded: $showPhoneMaintenance) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("内置 APK：\(model.embeddedAPKVersionLabel)").font(.caption).foregroundStyle(.secondary)
+                    Text("无线更新：手机开发者选项 → 无线调试 → 使用配对码配对；Mac 终端运行 adb pair IP:配对端口，再运行 adb connect IP:调试端口。配对未撤销时可复用授权。Shizuku Wi-Fi 与无线 ADB 是不同通道。")
+                        .font(.caption).foregroundStyle(.secondary)
                     Text(model.selectedADBPath.isEmpty ? "ADB：自动搜索" : "ADB：\(model.selectedADBPath)")
                         .font(.caption.monospaced()).lineLimit(1)
                     HStack {
