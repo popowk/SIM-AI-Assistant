@@ -97,7 +97,7 @@ jobs:
             umask 022
           fi
 
-          gradle -p AndroidCompanion :app:assembleDebug --no-daemon
+          gradle -p AndroidCompanion :app:testDebugUnitTest :app:assembleDebug --no-daemon
           apk="dist/$ANDROID_PACKAGE"
           cp AndroidCompanion/app/build/outputs/apk/debug/app-debug.apk "$apk"
           report="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk")"
