@@ -333,6 +333,7 @@ final class AssistantModel: ObservableObject {
     private var recentReplySignalAt = Date.distantPast
     private var voiceRecovery = VoiceRecoveryPolicy()
     private var voiceRecoveryDeadline: Date?
+    private var gptTransportRecovering = false
     private var gptInputRebindAttempted = false
     private var gptInputRebindAt = Date.distantPast
     private var nextCallWebhookDrainAt = Date.distantPast
@@ -834,7 +835,7 @@ final class AssistantModel: ObservableObject {
 
     private func onEmbeddedVoiceCapture(_ active: Bool) {
         embeddedVoiceCaptureActive = active
-        guard useEmbeddedVoiceBrowser, !localFallbackForCurrentRing else { return }
+        guard useEmbeddedVoiceBrowser, !localFallbackForCurrentRing, !gptTransportRecovering else { return }
         if active {
             voiceStopCheckGeneration += 1
             if automaticAnswerAcknowledged { autoVoiceCaptureObserved = true }
@@ -964,7 +965,7 @@ final class AssistantModel: ObservableObject {
     }
     private func checkGPTRecovery() {
         guard useEmbeddedVoiceBrowser, isolatedChatGPTOutputEnabled, !localFallbackForCurrentRing,
-              autoCallAudioRequested, automaticAnswerAcknowledged,
+              !gptTransportRecovering, autoCallAudioRequested, automaticAnswerAcknowledged,
               livePhoneState == "OFFHOOK", liveVoiceActive,
               embeddedVoiceBrowser.automaticVoiceButtonEnabled,
               !autoHangupAttempted else { return }
@@ -1011,7 +1012,7 @@ final class AssistantModel: ObservableObject {
     }
 
     private func checkEmbeddedVoiceHealth() {
-        guard useEmbeddedVoiceBrowser, !localFallbackForCurrentRing else { return }
+        guard useEmbeddedVoiceBrowser, !localFallbackForCurrentRing, !gptTransportRecovering else { return }
         // Never auto-start Voice merely because a WebKit page is loaded at idle.
         guard incomingVoicePending else {
             if liveVoiceActive || (automaticAnswerAcknowledged &&
@@ -2825,6 +2826,7 @@ final class AssistantModel: ObservableObject {
         warnedSilentGPTReturn = false
         voiceRecovery = VoiceRecoveryPolicy()
         voiceRecoveryDeadline = nil
+        gptTransportRecovering = false
         voiceRecoveryStartedAt = .distantPast
         recentCallerSignalAt = .distantPast
         recentReplySignalAt = .distantPast
@@ -2880,12 +2882,47 @@ final class AssistantModel: ObservableObject {
                                       allowOwnedLocalReconnect: localEngine != nil && useShizukuWiFi &&
                                           automaticAnswerAcknowledged && automaticAnswerSession == bridgeCursor.session &&
                                           automaticOffhookSequence == bridgeCursor.lastSequence,
+                                      allowOwnedGPTReconnect: localEngine == nil && useShizukuWiFi &&
+                                          autoCallAudioRequested && automaticAnswerAcknowledged &&
+                                          automaticAnswerSession == bridgeCursor.session &&
+                                          automaticOffhookSequence == bridgeCursor.lastSequence &&
+                                          useEmbeddedVoiceBrowser && isolatedChatGPTOutputEnabled &&
+                                          embeddedVoiceBrowser.automaticVoiceButtonEnabled,
                                       silenceSeconds: silenceHangupSeconds) { [weak self] update in
             Task { @MainActor in
                 guard let self, self.voiceSessionID == id else { return }
                 switch update {
                 case .status(let message):
                     self.liveVoiceStatus = message
+                case .gptTransportInterrupted:
+                    self.gptTransportRecovering = true
+                    self.voiceStopCheckGeneration += 1
+                    self.voiceRecoveryDeadline = nil
+                    self.resumeAIForwardAfterVoicePause = false
+                    self.resumeAIForwardAfterIsolationRestored = false
+                    self.resumeAIForwardAfterMicrophoneRestored = false
+                    self.aiReplyToPhoneEnabled = false
+                    self.aiReplyMonitorEnabled = false
+                    self.chatGPTVoiceRouteEnabled = false
+                    self.liveVoiceMicrophoneEnabled = false
+                    self.autoCallStatus = "GPT 电话音频中断，正在恢复原通话"
+                    self.embeddedVoiceBrowser.stopVoiceSessionIfActive()
+                case .gptTransportRecovered:
+                    guard self.gptTransportRecovering else { break }
+                    self.gptTransportRecovering = false
+                    guard self.autoCallAudioRequested, self.automaticAnswerAcknowledged,
+                          self.livePhoneState == "OFFHOOK", self.automaticAnswerSession == self.bridgeCursor.session,
+                          self.automaticOffhookSequence == self.bridgeCursor.lastSequence,
+                          self.useEmbeddedVoiceBrowser, self.isolatedChatGPTOutputEnabled,
+                          self.embeddedVoiceBrowser.automaticVoiceButtonEnabled else {
+                        self.stopLiveVoice()
+                        break
+                    }
+                    self.voiceRecoveryStartedAt = Date()
+                    self.voiceRecoveryDeadline = Date().addingTimeInterval(25)
+                    self.recentReplySignalAt = .distantPast
+                    self.autoCallStatus = "电话音频已恢复，重新核验 GPT Voice"
+                    self.embeddedVoiceBrowser.restartVoiceForRecovery()
                 case .handshakeAttempts(let count):
                     self.liveVoiceHandshakeAttempts = count
                 case .active:
@@ -2932,7 +2969,8 @@ final class AssistantModel: ObservableObject {
                     self.livePhysicalRenderFrames = monitorRendered
                     self.liveVirtualRenderFrames = virtualRendered
                 case .callerSilenceLimit:
-                    if self.automaticAnswerAcknowledged && self.livePhoneState == "OFFHOOK" {
+                    if !self.gptTransportRecovering && self.voiceRecoveryDeadline == nil &&
+                       self.automaticAnswerAcknowledged && self.livePhoneState == "OFFHOOK" {
                         self.requestAutomaticHangup(reason: "CALLER_PCM_SILENCE")
                     }
                 case .downlinkSignal(let peakRMS, let recentRMS):
@@ -2999,6 +3037,7 @@ final class AssistantModel: ObservableObject {
                         }
                     }
                 case .finished(let reason):
+                    self.gptTransportRecovering = false
                     self.callCaptureAwaitingApproval = false
                     self.callCaptureApproved = false
                     self.voiceRecoveryDeadline = nil
@@ -3189,7 +3228,7 @@ final class AssistantModel: ObservableObject {
     /// Second distinct opt-in required before any captured AI audio can
     /// enter the PSTN. Disabling restores silence rather than re-enabling mic.
     func setAIReplyToPhone(_ enabled: Bool) {
-        guard liveVoiceActive, let voiceStream else { return }
+        guard liveVoiceActive, let voiceStream, !enabled || !gptTransportRecovering else { return }
         if !enabled {
             resumeAIForwardAfterIsolationRestored = false
             resumeAIForwardAfterMicrophoneRestored = false
@@ -3232,7 +3271,7 @@ final class AssistantModel: ObservableObject {
     /// or automatically answer calls. User first verifies the official Voice
     /// session is open with BlackHole 2ch input / 16ch output.
     func enableGPTTwoWayPhoneBridge() {
-        guard !localFallbackForCurrentRing else { return }
+        guard !localFallbackForCurrentRing, !gptTransportRecovering else { return }
         guard liveVoiceActive, voiceStream != nil else {
             aiReplyReturnStatus = "请先接听真实电话，并建立实时通话音频"
             return
@@ -3269,13 +3308,15 @@ final class AssistantModel: ObservableObject {
     }
 
     func stopGPTTwoWayPhoneBridge() {
+        let interrupted = gptTransportRecovering
+        gptTransportRecovering = false
         voiceRecoveryDeadline = nil
         voiceRecovery = VoiceRecoveryPolicy()
         autoCallAudioRequested = false
         resumeAIForwardAfterIsolationRestored = false
         resumeAIForwardAfterMicrophoneRestored = false
         resumeAIForwardAfterVoicePause = false
-        if (localReceptionEnabled || localFallbackForCurrentRing) && (liveVoiceActive || liveVoiceStarting) {
+        if interrupted || ((localReceptionEnabled || localFallbackForCurrentRing) && (liveVoiceActive || liveVoiceStarting)) {
             stopLiveVoice()
             return
         }
@@ -3289,6 +3330,7 @@ final class AssistantModel: ObservableObject {
     }
 
     func stopLiveVoice() {
+        gptTransportRecovering = false
         voiceRecoveryDeadline = nil
         resumeAIForwardAfterIsolationRestored = false
         resumeAIForwardAfterMicrophoneRestored = false

@@ -11,6 +11,8 @@ import SIMAICore
 enum LiveAudioEvent {
     case status(String)
     case active
+    case gptTransportInterrupted
+    case gptTransportRecovered
     case handshakeAttempts(Int)
     case metrics(received: Int, sent: Int, dropped: Int, micUnderflows: Int, micOverflows: Int, txLate: Int, micBufferedMs: Int, voiceRouteDropped: Int, monitorRendered: Int, virtualRendered: Int)
     case aiReturnMetrics(captured: Int, monitorDropped: Int, uplinkUnderflow: Int, peakRMS: Double)
@@ -531,6 +533,9 @@ final class PhoneAudioStream {
     private let gptCaptureEngine: LocalReceptionEngine?
     private let capturePreauthorized: Bool
     private let allowOwnedLocalReconnect: Bool
+    private let allowOwnedGPTReconnect: Bool
+    private var transportRecovering = false
+    private var awaitingFreshGPTForward = false
     private let silenceSeconds: Int
     private var setup: ADBAudioStreamSetup?
     private var active = false
@@ -542,6 +547,7 @@ final class PhoneAudioStream {
          gptCaptureEngine: LocalReceptionEngine? = nil,
          capturePreauthorized: Bool = false,
          allowOwnedLocalReconnect: Bool = false,
+         allowOwnedGPTReconnect: Bool = false,
          silenceSeconds: Int = 0,
          onEvent: @escaping (LiveAudioEvent) -> Void) {
         self.physicalMonitorOutput = physicalMonitorOutput
@@ -550,6 +556,7 @@ final class PhoneAudioStream {
         self.gptCaptureEngine = gptCaptureEngine
         self.capturePreauthorized = capturePreauthorized
         self.allowOwnedLocalReconnect = allowOwnedLocalReconnect
+        self.allowOwnedGPTReconnect = allowOwnedGPTReconnect
         self.silenceSeconds = SilenceHangupPolicy.normalized(silenceSeconds)
         self.onEvent = onEvent
         self.microphone = LiveMacMicrophone(queue: microphoneQueue)
@@ -557,7 +564,7 @@ final class PhoneAudioStream {
 
     var isActive: Bool {
         gate.lock(); defer { gate.unlock() }
-        return active && !closed
+        return active && !closed && !transportRecovering
     }
 
     /// Called only for the current auto-answered session by AssistantModel.
@@ -578,7 +585,7 @@ final class PhoneAudioStream {
         else { started = engine.beginCall() }
         gate.lock()
         let success = started && active && !closed
-        if success { takeoverEngine = engine }
+        if success { takeoverEngine = engine; awaitingFreshGPTForward = false }
         takeoverPending = false
         gate.unlock()
         if started && !success { engine.endCall() }
@@ -589,9 +596,12 @@ final class PhoneAudioStream {
     func revokeCallCapture() { localCapture?.revoke() }
 
     func setCallCaptureAuthorization(_ enabled: Bool) -> Bool {
-        guard isActive, let localCapture else { return false }
-        if enabled { guard (localReception ?? gptCaptureEngine)?.isReady == true else { return false } }
-        if enabled { return localCapture.authorize() }
+        guard let localCapture else { return false }
+        if enabled {
+            guard isActive, (localReception ?? gptCaptureEngine)?.isReady == true else { return false }
+            return localCapture.authorize()
+        }
+        // Revocation must work even during a transport outage.
         localCapture.revoke()
         return true
     }
@@ -743,7 +753,7 @@ final class PhoneAudioStream {
         guard isActive else { throw LiveAudioFailure.reason("AI_RETURN_CALL_INACTIVE") }
         if enabled {
             gate.lock()
-            let ready = aiReplyCapture != nil
+            let ready = aiReplyCapture != nil && !transportRecovering
             gate.unlock()
             guard ready else { throw LiveAudioFailure.reason("AI_RETURN_MONITOR_REQUIRED") }
             // Mutually exclusive with the user's Mac microphone. Do not mix
@@ -757,7 +767,12 @@ final class PhoneAudioStream {
         capture?.setPhoneForwarding(enabled)
         if enabled {
             gate.lock()
-            if aiReplyCapture === capture && !closed { aiReplyToPhone = true }
+            if aiReplyCapture === capture && !closed && !transportRecovering {
+                aiReplyToPhone = true
+                awaitingFreshGPTForward = false
+            } else {
+                capture?.setPhoneForwarding(false)
+            }
             gate.unlock()
         }
     }
@@ -1048,10 +1063,11 @@ final class PhoneAudioStream {
             // not network downtime, and require consecutive audible frames to reset.
             gate.lock()
             let assistantSpeaking = Date().timeIntervalSince(lastAudibleUplink) < 1.0
-            let switching = takeoverPending
+            let switching = takeoverPending || transportRecovering
+            let suppressSilence = switching || awaitingFreshGPTForward
             let currentLocal = takeoverEngine ?? localReception
             gate.unlock()
-            if silence.observe(rms: rms, assistantSpeaking: assistantSpeaking, switching: switching) {
+            if silence.observe(rms: rms, assistantSpeaking: assistantSpeaking, switching: suppressSilence) {
                 report(.callerSilenceLimit)
             }
             gate.lock()
@@ -1092,9 +1108,15 @@ final class PhoneAudioStream {
             localCapture?.noteUplinkAcknowledgment(sent: max(0, sentStatistics().sent - segmentSentStart),
                 accepted: writerStopped && reason != "AUDIO_SEQUENCE_INVALID" ? uplinkAck.last : nil)
         }
-        if writerStopped, let wifi, let localReception,
-           localReception.isReady,
-           CallAudioReconnectPolicy.mayRetry(ownedLocalCall: allowOwnedLocalReconnect,
+        gate.lock()
+        let reconnectEngine = takeoverEngine ?? localReception
+        let gptCanRecover = CallAudioReconnectPolicy.mayResumeGPT(
+            configured: allowOwnedGPTReconnect, localEngineActive: reconnectEngine != nil,
+            forwarding: aiReplyToPhone, recovering: transportRecovering || awaitingFreshGPTForward)
+        gate.unlock()
+        let ownedReconnect = (allowOwnedLocalReconnect && reconnectEngine?.isReady == true) || gptCanRecover
+        if writerStopped, let wifi,
+           CallAudioReconnectPolicy.mayRetry(ownedCall: ownedReconnect,
                wireless: true, sequenced: sequenced, reason: reason,
                stopped: isClosed, attempts: reconnectAttempts,
                elapsed: ProcessInfo.processInfo.systemUptime - started) {
@@ -1103,22 +1125,28 @@ final class PhoneAudioStream {
             gate.unlock()
             _ = Darwin.close(fd)
             let interruptedAt = ProcessInfo.processInfo.systemUptime
-            localReception.suspendForTransportRecovery()
+            if let reconnectEngine {
+                reconnectEngine.suspendForTransportRecovery()
+            } else {
+                suspendGPTForTransportRecovery()
+                report(.gptTransportInterrupted)
+            }
             var replacement: Int32?
-            while CallAudioReconnectPolicy.mayRetry(ownedLocalCall: allowOwnedLocalReconnect,
+            while CallAudioReconnectPolicy.mayRetry(ownedCall: ownedReconnect,
                 wireless: true, sequenced: sequenced, reason: reason,
                 stopped: isClosed, attempts: reconnectAttempts,
                 elapsed: ProcessInfo.processInfo.systemUptime - started) {
                 reconnectAttempts += 1
-                report(.status("本地接待音频中断，正在恢复同一通话（\(reconnectAttempts)）"))
+                report(.status("接待音频中断，正在恢复同一通话（\(reconnectAttempts)）"))
                 usleep(500_000)
                 if isClosed { break }
-                if let candidate = reconnectWiFiV2(wifi, session: callSession, sequence: callSequence, protocolVersion: protocolVersion) {
+                if let candidate = reconnectWiFiSequenced(wifi, session: callSession, sequence: callSequence, protocolVersion: protocolVersion) {
                     replacement = candidate
                     break
                 }
             }
-            if let replacement, !isClosed, localReception.resumeAfterTransportRecovery() {
+            if let replacement, !isClosed,
+               reconnectEngine?.resumeAfterTransportRecovery() ?? resumeGPTAfterTransportRecovery() {
                 fd = replacement
                 localCapture?.noteTransportRecovery(gapMs: Int(max(0,
                     ProcessInfo.processInfo.systemUptime - interruptedAt) * 1000))
@@ -1126,6 +1154,7 @@ final class PhoneAudioStream {
                 arrivalGaps = PCMGapTracker()
                 reason = "STREAM_DISCONNECTED"
                 report(.status("同一通话音频已恢复"))
+                if gptCanRecover { report(.gptTransportRecovered) }
                 continue
             }
             if isClosed { reason = "USER_STOPPED" }
@@ -1137,10 +1166,38 @@ final class PhoneAudioStream {
         reportMetrics(received: received, speaker: speaker)
     }
 
+    private func suspendGPTForTransportRecovery() {
+        gate.lock()
+        transportRecovering = true
+        awaitingFreshGPTForward = true
+        aiReplyToPhone = false
+        let previousCapture = aiReplyCapture
+        aiReplyCapture = nil
+        let previousMic = chatGPTVirtualMic
+        chatGPTVirtualMic = nil
+        callerMonitorEnabled = false
+        gate.unlock()
+        previousCapture?.stop()
+        previousMic?.stop()
+        microphoneQueue.setCaptureEnabled(false)
+        gptCaptureEngine?.suspendForTransportRecovery()
+    }
+
+    private func resumeGPTAfterTransportRecovery() -> Bool {
+        gate.lock()
+        guard !closed, transportRecovering else { gate.unlock(); return false }
+        transportRecovering = false
+        gate.unlock()
+        if let gptCaptureEngine, !gptCaptureEngine.resumeAfterTransportRecovery() {
+            localCapture?.revoke()
+        }
+        return true
+    }
+
     /// Android independently validates the original session and OFFHOOK
     /// sequence before accepting audio and throughout the relay. Require
-    /// V2 explicitly; never downgrade a resumed segment or request answer.
-    private func reconnectWiFiV2(_ wifi: ShizukuWiFiTransport, session: String, sequence: Int, protocolVersion: Int) -> Int32? {
+    /// the original sequenced protocol; never downgrade or request answer.
+    private func reconnectWiFiSequenced(_ wifi: ShizukuWiFiTransport, session: String, sequence: Int, protocolVersion: Int) -> Int32? {
         guard !isClosed, let (candidate, header) = wifi.openAudio(session: session, sequence: sequence) else { return nil }
         gate.lock(); socketFD = candidate; gate.unlock()
         var keep = false
@@ -1230,7 +1287,7 @@ final class PhoneAudioStream {
             let forwardAI = aiReplyToPhone
             let capture = aiReplyCapture
             let currentLocal = takeoverEngine ?? localReception
-            let switching = takeoverPending
+            let switching = takeoverPending || transportRecovering || (awaitingFreshGPTForward && currentLocal == nil)
             gate.unlock()
             let data: [UInt8]
             if switching {
