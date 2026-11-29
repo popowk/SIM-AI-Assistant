@@ -1879,8 +1879,7 @@ final class AssistantModel: ObservableObject {
             if autoCallEnabled && useEmbeddedVoiceBrowser {
                 embeddedVoiceBrowser.loadIfNeeded()
             }
-            autoCallStatus = "空闲就绪 · 来电时自动应答并建立语音通道"
-            autoCallStatus = "空闲已预载页面 · 来电时再启动 Voice"
+            autoCallStatus = autoCallEnabled ? "待机 · 来电时启动 Voice" : "待机 · 自动接听已关闭"
         } else if state == "OFFHOOK" && automaticAnswerAcknowledged &&
                   bridgeCursor.session == automaticAnswerSession {
             automaticOffhookSequence = bridgeCursor.lastSequence
