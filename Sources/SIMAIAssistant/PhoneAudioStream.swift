@@ -529,6 +529,7 @@ final class PhoneAudioStream {
     }
     private let localCapture: LocalCallCapture?
     private let gptCaptureEngine: LocalReceptionEngine?
+    private let capturePreauthorized: Bool
     private let silenceSeconds: Int
     private var setup: ADBAudioStreamSetup?
     private var active = false
@@ -539,12 +540,14 @@ final class PhoneAudioStream {
          localReception: LocalReceptionEngine? = nil,
          localCapture: LocalCallCapture? = nil,
          gptCaptureEngine: LocalReceptionEngine? = nil,
+         capturePreauthorized: Bool = false,
          silenceSeconds: Int = 0,
          onEvent: @escaping (LiveAudioEvent) -> Void) {
         self.physicalMonitorOutput = physicalMonitorOutput
         self.localReception = localReception
         self.localCapture = localCapture
         self.gptCaptureEngine = gptCaptureEngine
+        self.capturePreauthorized = capturePreauthorized
         self.silenceSeconds = SilenceHangupPolicy.normalized(silenceSeconds)
         self.onEvent = onEvent
         self.microphone = LiveMacMicrophone(queue: microphoneQueue)
@@ -583,7 +586,8 @@ final class PhoneAudioStream {
     func setCallCaptureAuthorization(_ enabled: Bool) -> Bool {
         guard isActive, let localCapture else { return false }
         if enabled { guard (localReception ?? gptCaptureEngine)?.isReady == true else { return false } }
-        if enabled { localCapture.authorize() } else { localCapture.revoke() }
+        if enabled { return localCapture.authorize() }
+        localCapture.revoke()
         return true
     }
     func setCallerMonitorEnabled(_ enabled: Bool) {
@@ -955,6 +959,11 @@ final class PhoneAudioStream {
             localCapture.revoke()
         }
 
+        // Authorize only after the real call PCM handshake and engine startup,
+        // never merely because a phone is ringing or a network link is ready.
+        if capturePreauthorized, (localReception ?? gptCaptureEngine)?.isReady == true {
+            localCapture?.authorize()
+        }
         gate.lock()
         active = true
         gate.unlock()

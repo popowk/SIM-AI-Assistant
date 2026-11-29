@@ -3,7 +3,7 @@ import Foundation
 import CryptoKit
 import SIMAICore
 
-/// Explicitly enabled, per-call consent-gated storage/forwarding. Only PCM
+/// Explicitly enabled, authorized storage/forwarding. Only PCM
 /// actually read/written by the telephone bridge is captured, not desktop audio.
 final class LocalCallCapture {
     let recordAudio: Bool
@@ -13,6 +13,7 @@ final class LocalCallCapture {
     private let began = Date()
     private let identifier = UUID().uuidString
     private var allowed = false
+    private var revoked = false
     private var finalized = false
     private var incoming = Data()
     private var outgoing = Data()
@@ -26,9 +27,18 @@ final class LocalCallCapture {
         self.webhook = webhook
     }
     var isAuthorized: Bool { gate.lock(); defer { gate.unlock() }; return allowed && !finalized }
-    func authorize() { gate.lock(); if !finalized { allowed = true }; gate.unlock() }
+    @discardableResult
+    func authorize() -> Bool {
+        gate.lock(); defer { gate.unlock() }
+        guard !finalized, !revoked else { return false }
+        allowed = true
+        return true
+    }
     func revoke() {
-        gate.lock(); allowed = false; incoming.removeAll(); outgoing.removeAll(); turns.removeAll(); gate.unlock()
+        gate.lock()
+        allowed = false; revoked = true
+        incoming.removeAll(); outgoing.removeAll(); turns.removeAll()
+        gate.unlock()
     }
     func append(_ bytes: [UInt8], uplink: Bool) {
         guard recordAudio, bytes.count == 640 else { return }
@@ -59,7 +69,7 @@ final class LocalCallCapture {
     /// Returns a fixed, non-content status. No audio/text/URL is logged.
     func finish() async -> String {
         let payload = take()
-        guard let payload else { return "未取得同意：未保存、未转发" }
+        guard let payload else { return "未授权或已停止：未保存、未转发" }
         let text = (gptMode ? "【SIM AI GPT 电话接待 · 本地识别来电者】" : "【SIM AI 本地电话接待】") + "\n记录编号：" + identifier + "\n时间：" + began.formatted() + "\n通话识别文字（可能有误）：\n" + payload.2.joined(separator: "\n\n")
         var statuses: [String] = []
         if recordAudio {

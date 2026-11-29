@@ -22,8 +22,8 @@ android {
         applicationId = "com.popowk.simai.companion"
         minSdk = 26
         targetSdk = 32
-        versionCode = 36
-        versionName = "0.3.31"
+        versionCode = 37
+        versionName = "0.3.32"
     }
     signingConfigs {
         if (hasStableSigning) {

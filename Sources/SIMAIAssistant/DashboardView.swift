@@ -19,6 +19,7 @@ struct DashboardView: View {
     @State private var showAudioSettings = false
     @State private var showPhoneMaintenance = false
     @State private var showReceptionSettings = false
+    @State private var confirmPreauthorizedCapture = false
 
     var body: some View {
         ScrollView {
@@ -73,6 +74,12 @@ struct DashboardView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text(model.cleanupPreviewText)
+        }
+        .confirmationDialog("开启预先授权的自动录音 / 转发？", isPresented: $confirmPreauthorizedCapture, titleVisibility: .visible) {
+            Button("确认已取得必要授权") { model.setPreauthorizedCallCapture(true) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("仅用于你有权录音和转发、且已完成必要告知或授权的通话。启用后自动接待无需逐通确认，录音保存在本机，文字按设置发送到已配置的飞书群。对方要求停止时仍会停止。")
         }
         .sheet(isPresented: $showPhoneDiagnostics) {
             VStack(alignment: .leading, spacing: 12) {
@@ -201,7 +208,7 @@ struct DashboardView: View {
                         Button("打开录音目录") { model.openLocalRecordings() }
                         Text(model.localCaptureStatus).font(.caption)
                     }
-                    Text("半双工接待；录音及转写须取得来电者同意。").font(.caption).foregroundStyle(.secondary)
+                    Text("半双工接待。录音与转发须有必要授权。").font(.caption).foregroundStyle(.secondary)
                     if !model.localReceptionText.isEmpty {
                         Text("本次通话识别（仅本机）").font(.caption.bold())
                         Text(model.localReceptionText.joined(separator: "\n"))
@@ -233,9 +240,20 @@ struct DashboardView: View {
                 }
                 }
                 }
-                // Active-call recording consent must remain visible even when settings are collapsed.
-                if model.callCaptureAwaitingApproval && model.liveVoiceActive {
-                    Button(model.callCaptureApproved ? "撤回本次录音及推送授权" : "已取得来电者同意，开始录音 / 转写") {
+                if (model.localReceptionEnabled || model.localFallbackEnabled || model.gptCaptureEnabled) &&
+                    (model.localRecordAudio || model.localSendTranscript) {
+                    Toggle("预先授权后自动录音 / 转发", isOn: Binding(
+                        get: { model.preauthorizedCallCapture },
+                        set: { enabled in
+                            if enabled { confirmPreauthorizedCapture = true }
+                            else { model.setPreauthorizedCallCapture(false) }
+                        }
+                    ))
+                    .disabled(!model.preauthorizedCallCapture && (model.liveVoiceActive || model.liveVoiceStarting ||
+                        model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK"))
+                }
+                if model.liveVoiceActive && model.callCaptureAwaitingApproval {
+                    Button(model.callCaptureApproved ? "停止录音 / 转发" : "确认本次录音 / 转写已获授权") {
                         model.setCurrentCallCaptureApproval(!model.callCaptureApproved)
                     }
                     Text(model.localCaptureStatus).font(.caption)
