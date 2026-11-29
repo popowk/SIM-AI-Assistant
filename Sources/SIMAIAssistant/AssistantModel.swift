@@ -58,7 +58,7 @@ final class AssistantModel: ObservableObject {
         connectionTransport = "DISCONNECTED"
         wifiDirectActive = false; shizukuAudioReady = false; isShizukuReady = false
         resetBridgeRetry()
-        adbScanGeneration += 1; adbChecking = false; initialPhoneMonitorWarmup = false
+        adbScanGeneration += 1; adbChecking = false
         useShizukuWiFi = wifi
         wifiTrustGeneration += 1
         nextUSBTrustAttempt = .distantPast
@@ -288,11 +288,6 @@ final class AssistantModel: ObservableObject {
     @Published var adbBridgeHealthDetail = "锁屏后可点击「诊断连接层」"
     @Published var adbBridgeHealthChecking = false
     @Published var liveCallEvents: [String] = []
-    @Published var audioProbeBusy = false
-    @Published var audioProbeStatus = "尚未测试真实电话音频"
-    @Published var audioProbeFacts: [String] = []
-    @Published var audioProbeToneSent = false
-    @Published var audioProbeRemoteConfirmed = false
     @Published var liveVoiceStatus = "尚未开始实时语音桥接"
     @Published var liveVoiceStarting = false
     @Published var liveVoiceActive = false
@@ -539,9 +534,7 @@ final class AssistantModel: ObservableObject {
     private var adbTransientMissingScans = 0
     private var nextBridgeForwardAttempt = Date.distantPast
     private var lastDefaultOutputID = ""
-    private var lastObservedAudioRouteAt = Date.distantPast
     private var nextPhoneMonitorWakeAt = Date.distantPast
-    private var initialPhoneMonitorWarmup = false
     private var startupBridgeGraceUntil = Date().addingTimeInterval(30)
     private(set) var sessionID = UUID().uuidString
     private(set) var lastError: DiagnosticEvent?
@@ -1482,7 +1475,7 @@ final class AssistantModel: ObservableObject {
               autoCallEnabled, localReceptionReady, localReceptionEngine?.isReady == true,
               phoneAudioTransportReady, livePhoneState == "RINGING", !answerCallBusy,
               !automaticAnswerRequested, !automaticAnswerAcknowledged,
-              !liveVoiceActive, !liveVoiceStarting, !adbInstalling, !audioProbeBusy,
+              !liveVoiceActive, !liveVoiceStarting, !adbInstalling,
               bridgeCursor.session == observedRingingSession,
               bridgeCursor.lastSequence == observedRingingSequence,
               !bridgeCursor.session.isEmpty, bridgeCursor.lastSequence > 0,
@@ -1602,7 +1595,7 @@ final class AssistantModel: ObservableObject {
         if requireAutoAnswer && !autoCallEnabled { return "AUTO_DISABLED" }
         if !localSpeechApproved { return "SPEECH_REVIEW_REQUIRED" }
         if !localReceptionReady || localReceptionEngine?.isReady != true { return "MODEL_NOT_READY" }
-        if adbInstalling || audioProbeBusy { return "PHONE_BUSY" }
+        if adbInstalling { return "PHONE_BUSY" }
         if !phoneAudioTransportReady { return useShizukuWiFi ? "WIFI_AUDIO_NOT_READY" : "USB_AUDIO_NOT_READY" }
         if !useShizukuWiFi && !embeddedAudioProbeAvailable { return "HELPER_MISSING" }
         return nil
@@ -1793,7 +1786,7 @@ final class AssistantModel: ObservableObject {
               (!isolatedChatGPTOutputEnabled ||
                embeddedVoiceBrowser.isolatedOutputReady) &&
               !liveVoiceStarting && !liveVoiceActive && !adbInstalling &&
-              !audioProbeBusy && !autoCallAudioRequested &&
+              !autoCallAudioRequested &&
               manualPickupPCMStarts < 2 &&
               Date() >= manualPickupPCMRetryAfter else { return }
         manualPickupPCMStarts += 1
@@ -1924,7 +1917,7 @@ final class AssistantModel: ObservableObject {
         )
         let armed = autoCallEnabled && voiceSessionPrepared && browserReady &&
             automaticVoiceReadinessIssues().isEmpty && !adbInstalling &&
-            !audioProbeBusy && (state != "OFFHOOK" || automaticAnswerAcknowledged || (!useShizukuWiFi && automaticAnswerRequested))
+            (state != "OFFHOOK" || automaticAnswerAcknowledged || (!useShizukuWiFi && automaticAnswerRequested))
         let action = autoCallState.update(state: state, armed: armed)
         switch action {
         case .answerIncoming:
@@ -2073,44 +2066,6 @@ final class AssistantModel: ObservableObject {
                 } else if !stableConnected && self.liveSyncEnabled {
                     self.liveBridgeStatus = "ADB 暂时不可用，保留已有连接并自动重试"
                 }
-            }
-        }
-    }
-
-    /// One startup wake-up is cheaper than opening the HTTP port, waiting for
-    /// a timeout, then rebuilding the forward. The helper refuses to override
-    /// the user's explicit "stop listening" preference on Android.
-    private func beginInitialPhoneMonitorWarmup() {
-        guard !initialPhoneMonitorWarmup, bridgeLink == nil,
-              liveSyncEnabled, !adbInstalling else { return }
-        initialPhoneMonitorWarmup = true
-        liveBridgeStatus = "检测到已授权手机，正在恢复电话监听服务……"
-        let adb = selectedADBPath
-        let generation = bridgeGeneration
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let code = ADBInspector.wakePhoneMonitorIfDesired(at: adb)
-            if ["PHONE_MONITOR_WAKE_REQUESTED",
-                "PHONE_MONITOR_ACTIVITY_WAKE_REQUESTED"].contains(code) {
-                // Android needs a brief moment to initialize its persistent
-                // snapshot and loopback listener before the first Mac poll.
-                Thread.sleep(forTimeInterval: 0.5)
-            }
-            await MainActor.run {
-                guard let self else { return }
-                self.initialPhoneMonitorWarmup = false
-                guard generation == self.bridgeGeneration,
-                      self.liveSyncEnabled else { return }
-                self.nextPhoneMonitorWakeAt = Date().addingTimeInterval(30)
-                let requested = ["PHONE_MONITOR_WAKE_REQUESTED",
-                                 "PHONE_MONITOR_ACTIVITY_WAKE_REQUESTED"].contains(code)
-                self.log(requested ? .info : .warn,
-                         .call, "手机电话监听启动预热",
-                         details: ["recovery": code])
-                self.liveBridgeStatus = code == "PHONE_MONITOR_USER_DISABLED"
-                    ? "手机端明确停止监听；请在 Companion 中手动开启"
-                    : "手机监听预热完成，正在自动同步状态……"
-                self.bridgeRetryAfter = .distantPast
-                self.pollLiveBridge()
             }
         }
     }
@@ -2529,7 +2484,6 @@ final class AssistantModel: ObservableObject {
         // Resume state sync after the explicit audio preview ends.
         guard !liveVoiceStarting, !liveVoiceActive,
               liveSyncEnabled, !adbInstalling, !bridgeBusy,
-              (!initialPhoneMonitorWarmup || useShizukuWiFi),
               Date() >= bridgeRetryAfter else { return }
         bridgeBusy = true
         let generation = bridgeGeneration
@@ -2791,8 +2745,7 @@ final class AssistantModel: ObservableObject {
     /// Mac's potentially stale OFFHOOK event; Android checks its real call mode.
     /// Must only be invoked following the user's explicit two-party consent.
     func startLiveVoice() {
-        guard !liveVoiceStarting, !liveVoiceActive, !adbInstalling,
-              !audioProbeBusy else { return }
+        guard !liveVoiceStarting, !liveVoiceActive, !adbInstalling else { return }
         let wifiAudio = useShizukuWiFi ? shizukuTransport : nil
         if useShizukuWiFi && (wifiAudio == nil || !phoneAudioTransportReady || livePhoneState != "OFFHOOK") {
             liveVoiceStatus = "Shizuku Wi-Fi 音频服务或通话状态未就绪"; return
@@ -3160,17 +3113,6 @@ final class AssistantModel: ObservableObject {
             log(.warn, .audio, "ChatGPT 虚拟麦克风路由初始化失败",
                 details: ["route": "PHONE_TO_BLACKHOLE", "status": "ROUTE_UNAVAILABLE"])
         }
-    }
-
-    /// The caller-to-GPT signal is never muted by this setting. It controls
-    /// only whether the Mac's physical speaker plays the caller in parallel
-    /// with ChatGPT's reply, which could sound like delayed echo.
-    func setAllowCallerMonitorDuringAI(_ enabled: Bool) {
-        allowCallerMonitorDuringAI = enabled
-        UserDefaults.standard.set(enabled, forKey: "SIMAI_MIX_CALLER_AND_GPT_LOCAL")
-        voiceStream?.setCallerMonitorEnabled(enabled || !aiReplyMonitorEnabled)
-        log(.info, .audio, "已调整 Mac 本地双路监听",
-            details: ["localCallerMonitor": enabled ? "ON" : "OFF_WHILE_AI"])
     }
 
     /// ChatGPT must output to BlackHole 16ch. Mac speakers/headphones are
@@ -3660,77 +3602,6 @@ final class AssistantModel: ObservableObject {
         }
     }
 
-    func runPhoneAudioProbe(_ action: AndroidAudioProbeAction) {
-        guard !audioProbeBusy && !adbInstalling && !liveVoiceActive && !liveVoiceStarting else { return }
-        // Mac call-state notifications are best-effort and may arrive late when
-        // the ADB event tunnel reconnects. Do not gate a real-call test on them.
-        // Android's requireInCall() is the authoritative safety check.
-        guard let path = Bundle.main.resourceURL?.appendingPathComponent("SIMAI-Audio-Probe.jar"),
-              FileManager.default.fileExists(atPath: path.path) else {
-            alertText = "此 Mac 安装包没有包含音频兼容性助手。请下载最新完整版本。"
-            return
-        }
-        let adb = selectedADBPath
-        audioProbeBusy = true
-        audioProbeStatus = action == .info ? "检查 Android 13 音频能力……"
-            : action == .downlink ? "正在测量电话下行电平，约 2 秒（不录音）……"
-            : "准备播放一段低音量测试音（约 1 秒）……"
-        if action == .uplink {
-            audioProbeToneSent = false
-            audioProbeRemoteConfirmed = false
-        }
-        log(.info, .audio, "用户主动启动 Android 电话音频测试",
-            details: ["action": action.rawValue, "stage": "begin",
-                      "macCallState": livePhoneState])
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let report = ADBInspector.runAudioProbe(at: adb, jar: path, action: action)
-            await MainActor.run {
-                guard let self else { return }
-                self.audioProbeBusy = false
-                self.audioProbeFacts = report.fields.sorted(by: { $0.key < $1.key })
-                    .map { "\($0.key) = \($0.value)" }
-                self.audioProbeStatus = report.status
-                if report.succeeded {
-                    switch action {
-                    case .info:
-                        self.audioProbeStatus = "能力检查完成。是否能真正双向收发，还需通话实测。"
-                    case .downlink:
-                        let peak = report.fields["peak"] ?? "unknown"
-                        let frames = report.fields["frames"] ?? "0"
-                        self.audioProbeStatus = "下行读取 \(frames) 个样本，峰值 \(peak)。非零不等于已证明对方语音可用。"
-                    case .uplink:
-                        self.audioProbeToneSent = report.fields["result"] == "TONE_SENT_UNCONFIRMED"
-                        self.audioProbeStatus = self.audioProbeToneSent
-                            ? "已尝试写入测试音。请询问对方是否听到；写入成功不代表成功注入通话。"
-                            : "测试音未完成，需要检查诊断结果。"
-                    }
-                }
-                self.log(report.succeeded ? .info : .warn, .audio,
-                         "Android 电话音频诊断执行结束",
-                         details: ["action": action.rawValue,
-                                   "ok": "\(report.succeeded)",
-                                   "status": report.fields["status"] ?? "no_status",
-                                   "error": report.fields["error"] ?? "none",
-                                   "result": report.fields["result"] ?? "none",
-                                   "peak": report.fields["peak"] ?? "n/a",
-                                   "rms": report.fields["rms"] ?? "n/a",
-                                   "frames": report.fields["frames"] ?? "n/a",
-                                   "pstnInterceptable": report.fields["pstnInterceptable"] ?? "unknown",
-                                   "uplinkManagerApi": report.fields["uplinkManagerApi"] ?? "unknown",
-                                   "route": report.fields["route"] ?? "none",
-                                   "stage": report.fields["stage"] ?? "none"])
-            }
-        }
-    }
-
-    func confirmRemoteHeardTone() {
-        guard audioProbeToneSent else { return }
-        audioProbeRemoteConfirmed = true
-        audioProbeStatus = "对方已人工确认听到测试音；上行语音注入需要在后续版本进一步验证稳定性。"
-        log(.info, .audio, "通话对方人工确认听到上行测试音（非自动检测）",
-            details: ["method": "manual_confirmation"])
-    }
-
     func prepareLogCleanup(days: Int) -> Bool {
         guard !phoneDiagnosticsCollecting else { return false }
         do {
@@ -4114,11 +3985,6 @@ final class AssistantModel: ObservableObject {
                 }
             }
         }
-    }
-
-    func playSpeakerBeep() {
-        NSSound.beep()
-        log(.info, .audio, "用户触发扬声器试听提示音（非电话链路）")
     }
 
     func restoreAudio() {
