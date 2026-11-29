@@ -348,10 +348,18 @@ final class AssistantModel: ObservableObject {
         phoneDiagnosticsCollecting = true
         phoneDiagnosticsStatus = "正在读取手机诊断…"
         let path = selectedADBPath, serial = bridgeLink?.serial
+        let wireless = useShizukuWiFi ? shizukuTransport : nil
+        let wifiSelected = useShizukuWiFi
         Task { [weak self] in
-            let report = await Task.detached(priority: .utility) {
-                ADBInspector.collectPhoneDiagnostics(at: path, expectedSerial: serial)
-            }.value
+            let report: AndroidDiagnosticReport
+            if wifiSelected {
+                if let wireless { report = await wireless.collectPhoneDiagnostics() }
+                else { report = AndroidDiagnosticReport(status: "WIFI_DIAGNOSTICS_NOT_CONNECTED") }
+            } else {
+                report = await Task.detached(priority: .utility) {
+                    ADBInspector.collectPhoneDiagnostics(at: path, expectedSerial: serial)
+                }.value
+            }
             guard let self else { return }
             self.phoneDiagnosticsCollecting = false
             self.phoneDiagnosticsStatus = "手机日志：\(report.events.count) 条 · \(report.collection["status"] ?? "UNKNOWN")"
@@ -2953,8 +2961,10 @@ final class AssistantModel: ObservableObject {
                     }
                     if let capture {
                             self.localCaptureStatus = "正在完成本地存档 / 文字推送"
+                            let received = self.liveVoiceRxFrames
+                            let sent = self.liveVoiceTxFrames
                             Task { [weak self] in
-                                let result = await capture.finish()
+                                let result = await capture.finish(reason: reason, receivedFrames: received, sentFrames: sent)
                                 guard let self else { return }
                                 if self.voiceSessionID == id { self.localCaptureStatus = result }
                                 self.log(.info, .audio, "本地接待存档与推送流程结束", details: ["stage": "LOCAL_CAPTURE_FINISHED", "result": result])
@@ -4036,6 +4046,8 @@ final class AssistantModel: ObservableObject {
             userReproductionNotes: reproductionNotes)
         let path = selectedADBPath
         let serial = bridgeLink?.serial
+        let wireless = useShizukuWiFi ? shizukuTransport : nil
+        let wifiSelected = useShizukuWiFi
         let safeToRead = !liveVoiceActive && !liveVoiceStarting && !adbInstalling &&
                          !answerCallBusy && livePhoneState != "RINGING" && livePhoneState != "OFFHOOK"
         phoneDiagnosticsCollecting = true
@@ -4043,9 +4055,14 @@ final class AssistantModel: ObservableObject {
         Task { [weak self] in
             let report: AndroidDiagnosticReport
             if safeToRead {
-                report = await Task.detached(priority: .utility) {
-                    ADBInspector.collectPhoneDiagnostics(at: path, expectedSerial: serial)
-                }.value
+                if wifiSelected {
+                    if let wireless { report = await wireless.collectPhoneDiagnostics() }
+                    else { report = AndroidDiagnosticReport(status: "WIFI_DIAGNOSTICS_NOT_CONNECTED") }
+                } else {
+                    report = await Task.detached(priority: .utility) {
+                        ADBInspector.collectPhoneDiagnostics(at: path, expectedSerial: serial)
+                    }.value
+                }
             } else {
                 report = AndroidDiagnosticReport(status: "SKIPPED_ACTIVE_CALL_OR_INSTALL")
             }

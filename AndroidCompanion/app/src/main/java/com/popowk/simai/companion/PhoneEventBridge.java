@@ -503,6 +503,19 @@ final class PhoneEventBridge {
             reply(client, 200, "{\"ok\":true,\"status\":\"pong\"}");
             return;
         }
+        // Read-only diagnostics are available only after TLS token authentication.
+        if (secure && first.startsWith("GET /diagnostics HTTP/1.")) {
+            if (!"IDLE".equals(lastState)) {
+                reply(client, 409, "{\"error\":\"call_active\"}");
+                return;
+            }
+            try {
+                reply(client, 200, AndroidDiagnostics.wirelessReport(context).toString());
+            } catch (Exception unavailable) {
+                reply(client, 503, "{\"error\":\"diagnostics_unavailable\"}");
+            }
+            return;
+        }
         if (secure && first.startsWith("POST /audio/open HTTP/1.")) {
             boolean sameCall;
             synchronized (this) {

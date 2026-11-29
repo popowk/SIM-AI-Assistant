@@ -20,3 +20,16 @@ final class AndroidDiagnosticReportTests: XCTestCase {
         XCTAssertEqual(AndroidWakeResult.classify(exit: 1, output: "ForegroundServiceStartNotAllowedException"), "PHONE_MONITOR_WAKE_BACKGROUND_RESTRICTED")
     }
 }
+
+extension AndroidDiagnosticReportTests {
+    func testWirelessReportRejectsUnexpectedFieldsAndKeepsBindTiming() throws {
+        let ok = #"{"wallMs":1000000,"elapsedMs":1000,"uptimeMs":900,"event":"SHIZUKU_AUDIO_BIND","detail":"stage=TIMEOUT serviceVersion=40 waitedMs=30000"}"#
+        let bad = #"{"wallMs":1000000,"elapsedMs":1000,"uptimeMs":900,"event":"SHIZUKU_AUDIO_BIND","detail":"token=secret"}"#
+        let data = try JSONSerialization.data(withJSONObject: ["schema": 1, "previous": "", "current": ok + "\n" + bad])
+        let report = AndroidDiagnosticReport.parseWireless(data)
+        XCTAssertEqual(report.collection["status"], "WIFI_AUTHORIZED")
+        XCTAssertEqual(report.events.count, 1)
+        XCTAssertEqual(report.events.first?.detail, "stage=TIMEOUT serviceVersion=40 waitedMs=30000")
+        XCTAssertEqual(AndroidDiagnosticReport.parseWireless(Data("{}".utf8)).collection["status"], "WIFI_DIAGNOSTICS_INVALID_RESPONSE")
+    }
+}

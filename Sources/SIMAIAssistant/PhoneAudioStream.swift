@@ -974,14 +974,16 @@ final class PhoneAudioStream {
 
 
         let started = Date()
+        let writerDone = DispatchGroup()
+        writerDone.enter()
         DispatchQueue.global(qos: .userInitiated).async { [self] in
+            defer { writerDone.leave() }
             sendLoop(fd: fd, since: started)
         }
         var received = 0
         var downlinkPeakRMS = 0.0
         var downlinkWindowRMS = 0.0
-        var quietFrames = 0
-        var audibleFrames = 0
+        var silence = CallerSilenceTracker(seconds: silenceSeconds)
         while !isClosed && Date().timeIntervalSince(started) < maxDuration {
             guard let frame = Self.readExact(fd, count: 640) else {
                 reason = "AUDIO_REMOTE_CLOSED"
@@ -1005,45 +1007,45 @@ final class PhoneAudioStream {
             let switching = takeoverPending
             let currentLocal = takeoverEngine ?? localReception
             gate.unlock()
-            if silenceSeconds > 0 && !assistantSpeaking && !switching {
-                quietFrames += 1
-                audibleFrames = rms >= 0.008 ? audibleFrames + 1 : 0
-                if audibleFrames >= 5 { quietFrames = 0 }
-                if quietFrames == silenceSeconds * 50 { report(.callerSilenceLimit) }
-            } else { quietFrames = 0; audibleFrames = 0 }
+            if silence.observe(rms: rms, assistantSpeaking: assistantSpeaking, switching: switching) {
+                report(.callerSilenceLimit)
+            }
             gate.lock()
             let callerMonitor = callerMonitorEnabled
             let virtualMic = chatGPTVirtualMic
             gate.unlock()
-            if currentLocal == nil && !switching, let gptCaptureEngine {
-                if !gptCaptureEngine.isReady { localCapture?.revoke() }
-                if gptCaptureEngine.isReady && localCapture?.isAuthorized == true {
-                    localCapture?.append(frame, uplink: false)
-                    gptCaptureEngine.feed(frame)
-                }
+            if currentLocal == nil && !switching, let gptCaptureEngine,
+               !gptCaptureEngine.isReady { localCapture?.revoke() }
+            // Record every authorized incoming PCM frame independently of
+            // the live recognizer and engine transitions.
+            localCapture?.append(frame, uplink: false)
+            received += 1
+            if currentLocal == nil && !switching, let gptCaptureEngine,
+               gptCaptureEngine.isReady && localCapture?.isAuthorized == true {
+                gptCaptureEngine.feed(frame)
             }
             if let currentLocal {
                 if !currentLocal.isReady { reason = "LOCAL_ASR_FAILED"; break }
-                localCapture?.append(frame, uplink: false)
                 currentLocal.feed(frame)
             } else if !switching {
                 if callerMonitor { speaker?.feed(frame) }
                 virtualMic?.feed(frame)
             }
-            received += 1
             if received % 50 == 0 {
                 report(.downlinkSignal(peakRMS: downlinkPeakRMS, recentRMS: downlinkWindowRMS))
                 downlinkWindowRMS = 0
                 reportMetrics(received: received, speaker: speaker)
             }
         }
-        report(.downlinkSignal(peakRMS: downlinkPeakRMS, recentRMS: downlinkWindowRMS))
-        reportMetrics(received: received, speaker: speaker)
         if isClosed { reason = "USER_STOPPED" }
         else if Date().timeIntervalSince(started) >= maxDuration { reason = "SESSION_LIMIT_180S" }
-        // Signal the writer immediately instead of letting a stalled send linger.
+        // Shut down the socket before waiting for the writer; its last
+        // successful send is archived before .finished takes the capture.
         gate.lock(); closed = true; gate.unlock()
         _ = Darwin.shutdown(fd, Int32(SHUT_RDWR))
+        _ = writerDone.wait(timeout: .now() + 1)
+        report(.downlinkSignal(peakRMS: downlinkPeakRMS, recentRMS: downlinkWindowRMS))
+        reportMetrics(received: received, speaker: speaker)
     }
 
     private var sent = 0
