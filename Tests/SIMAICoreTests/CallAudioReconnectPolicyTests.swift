@@ -2,11 +2,23 @@ import XCTest
 @testable import SIMAICore
 
 final class CallAudioReconnectPolicyTests: XCTestCase {
-    func testOnlyOwnedLocalV2WirelessCallMayRetry() {
+    func testGPTRecoveryRequiresPreviouslyEnabledRoute() {
+        func allowed(configured: Bool = true, local: Bool = false,
+                     forwarding: Bool = true, recovering: Bool = false) -> Bool {
+            CallAudioReconnectPolicy.mayResumeGPT(configured: configured, localEngineActive: local,
+                forwarding: forwarding, recovering: recovering)
+        }
+        XCTAssertTrue(allowed())
+        XCTAssertFalse(allowed(configured: false))
+        XCTAssertFalse(allowed(local: true))
+        XCTAssertFalse(allowed(forwarding: false))
+        XCTAssertFalse(allowed(recovering: true))
+    }
+    func testOnlyOwnedSequencedWirelessCallMayRetry() {
         func allowed(owned: Bool = true, wifi: Bool = true, v2: Bool = true,
                      reason: String = "AUDIO_REMOTE_CLOSED", stopped: Bool = false,
                      attempts: Int = 0, elapsed: TimeInterval = 30) -> Bool {
-            CallAudioReconnectPolicy.mayRetry(ownedLocalCall: owned, wireless: wifi,
+            CallAudioReconnectPolicy.mayRetry(ownedCall: owned, wireless: wifi,
                 sequenced: v2, reason: reason, stopped: stopped, attempts: attempts, elapsed: elapsed)
         }
         XCTAssertTrue(allowed())

@@ -596,9 +596,12 @@ final class PhoneAudioStream {
     func revokeCallCapture() { localCapture?.revoke() }
 
     func setCallCaptureAuthorization(_ enabled: Bool) -> Bool {
-        guard isActive, let localCapture else { return false }
-        if enabled { guard (localReception ?? gptCaptureEngine)?.isReady == true else { return false } }
-        if enabled { return localCapture.authorize() }
+        guard let localCapture else { return false }
+        if enabled {
+            guard isActive, (localReception ?? gptCaptureEngine)?.isReady == true else { return false }
+            return localCapture.authorize()
+        }
+        // Revocation must work even during a transport outage.
         localCapture.revoke()
         return true
     }
@@ -1107,12 +1110,13 @@ final class PhoneAudioStream {
         }
         gate.lock()
         let reconnectEngine = takeoverEngine ?? localReception
-        let gptCanRecover = allowOwnedGPTReconnect && reconnectEngine == nil && aiReplyToPhone &&
-            !transportRecovering && !awaitingFreshGPTForward
+        let gptCanRecover = CallAudioReconnectPolicy.mayResumeGPT(
+            configured: allowOwnedGPTReconnect, localEngineActive: reconnectEngine != nil,
+            forwarding: aiReplyToPhone, recovering: transportRecovering || awaitingFreshGPTForward)
         gate.unlock()
         let ownedReconnect = (allowOwnedLocalReconnect && reconnectEngine?.isReady == true) || gptCanRecover
         if writerStopped, let wifi,
-           CallAudioReconnectPolicy.mayRetry(ownedLocalCall: ownedReconnect,
+           CallAudioReconnectPolicy.mayRetry(ownedCall: ownedReconnect,
                wireless: true, sequenced: sequenced, reason: reason,
                stopped: isClosed, attempts: reconnectAttempts,
                elapsed: ProcessInfo.processInfo.systemUptime - started) {
@@ -1128,7 +1132,7 @@ final class PhoneAudioStream {
                 report(.gptTransportInterrupted)
             }
             var replacement: Int32?
-            while CallAudioReconnectPolicy.mayRetry(ownedLocalCall: ownedReconnect,
+            while CallAudioReconnectPolicy.mayRetry(ownedCall: ownedReconnect,
                 wireless: true, sequenced: sequenced, reason: reason,
                 stopped: isClosed, attempts: reconnectAttempts,
                 elapsed: ProcessInfo.processInfo.systemUptime - started) {
@@ -1136,7 +1140,7 @@ final class PhoneAudioStream {
                 report(.status("接待音频中断，正在恢复同一通话（\(reconnectAttempts)）"))
                 usleep(500_000)
                 if isClosed { break }
-                if let candidate = reconnectWiFiV2(wifi, session: callSession, sequence: callSequence, protocolVersion: protocolVersion) {
+                if let candidate = reconnectWiFiSequenced(wifi, session: callSession, sequence: callSequence, protocolVersion: protocolVersion) {
                     replacement = candidate
                     break
                 }
@@ -1192,8 +1196,8 @@ final class PhoneAudioStream {
 
     /// Android independently validates the original session and OFFHOOK
     /// sequence before accepting audio and throughout the relay. Require
-    /// V2 explicitly; never downgrade a resumed segment or request answer.
-    private func reconnectWiFiV2(_ wifi: ShizukuWiFiTransport, session: String, sequence: Int, protocolVersion: Int) -> Int32? {
+    /// the original sequenced protocol; never downgrade or request answer.
+    private func reconnectWiFiSequenced(_ wifi: ShizukuWiFiTransport, session: String, sequence: Int, protocolVersion: Int) -> Int32? {
         guard !isClosed, let (candidate, header) = wifi.openAudio(session: session, sequence: sequence) else { return nil }
         gate.lock(); socketFD = candidate; gate.unlock()
         var keep = false

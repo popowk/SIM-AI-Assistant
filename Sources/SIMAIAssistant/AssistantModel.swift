@@ -1012,7 +1012,7 @@ final class AssistantModel: ObservableObject {
     }
 
     private func checkEmbeddedVoiceHealth() {
-        guard useEmbeddedVoiceBrowser, !localFallbackForCurrentRing else { return }
+        guard useEmbeddedVoiceBrowser, !localFallbackForCurrentRing, !gptTransportRecovering else { return }
         // Never auto-start Voice merely because a WebKit page is loaded at idle.
         guard incomingVoicePending else {
             if liveVoiceActive || (automaticAnswerAcknowledged &&
@@ -2969,7 +2969,8 @@ final class AssistantModel: ObservableObject {
                     self.livePhysicalRenderFrames = monitorRendered
                     self.liveVirtualRenderFrames = virtualRendered
                 case .callerSilenceLimit:
-                    if self.automaticAnswerAcknowledged && self.livePhoneState == "OFFHOOK" {
+                    if !self.gptTransportRecovering && self.voiceRecoveryDeadline == nil &&
+                       self.automaticAnswerAcknowledged && self.livePhoneState == "OFFHOOK" {
                         self.requestAutomaticHangup(reason: "CALLER_PCM_SILENCE")
                     }
                 case .downlinkSignal(let peakRMS, let recentRMS):
