@@ -24,7 +24,6 @@ struct DashboardView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
-                statusBar
                 adbPanel
                 callControlPanel
                 if !model.localReceptionEnabled {
@@ -105,76 +104,17 @@ struct DashboardView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("SIM AI Assistant").font(.title2.bold())
-                Text(model.localReceptionEnabled ? "AI 电话自动值守 · 本地离线接待 · v0.4.56" : "AI 电话自动值守 · 全双工音频 · v0.4.56")
-                    .font(.subheadline).foregroundStyle(.secondary)
-            }
+        HStack {
+            Text("SIM AI Assistant").font(.title2.bold())
             Spacer()
             Button {
-                model.refresh()
-                model.inspectADB()
+                previewExport = true
             } label: {
-                Label("重新自检", systemImage: "arrow.clockwise")
-            }
+                Label("导出诊断", systemImage: "square.and.arrow.up")
+            }.disabled(model.phoneDiagnosticsCollecting)
         }
     }
 
-    private var statusBar: some View {
-        HStack(spacing: 12) {
-            statusPill(
-                title: "电话状态",
-                value: model.livePhoneState,
-                symbol: model.livePhoneState == "OFFHOOK" ? "phone.fill" : (model.livePhoneState == "RINGING" ? "phone.arrow.down.left.fill" : "phone"),
-                tint: model.livePhoneState == "OFFHOOK" ? .green : (model.livePhoneState == "RINGING" ? .orange : .secondary)
-            )
-            statusPill(
-                title: "传输通道",
-                value: model.connectionTransport == "WIFI_DIRECT" ? "Shizuku 安全 Wi-Fi" : (model.connectionTransport == "ADB_HTTP" ? "USB 数据线 (ADB)" : (model.connectionTransport == "ADB_FILE" ? "ADB 快照备用" : "未连接")),
-                symbol: model.connectionTransport == "WIFI_DIRECT" ? "wifi" : (model.connectionTransport == "ADB_HTTP" ? "cable.connector" : "wifi.slash"),
-                tint: model.connectionTransport == "WIFI_DIRECT" ? .green : (model.connectionTransport == "ADB_HTTP" ? .blue : .secondary)
-            )
-            if model.isShizukuReady {
-                statusPill(
-                    title: "特权引擎",
-                    value: "Shizuku 就绪",
-                    symbol: "bolt.shield.fill",
-                    tint: .green
-                )
-            }
-            statusPill(
-                title: "手机连接",
-                value: model.liveSyncEnabled ? (model.adbBridgeHealthChecking ? "检测中…" : model.liveBridgeStatus) : "已暂停",
-                symbol: "network",
-                tint: model.liveSyncEnabled ? .primary : .secondary
-            )
-            let have2 = model.audio.devices.contains { $0.displayName.caseInsensitiveCompare("BlackHole 2ch") == .orderedSame }
-            let have16 = model.audio.devices.contains { $0.displayName.caseInsensitiveCompare("BlackHole 16ch") == .orderedSame }
-            statusPill(
-                title: "虚拟声卡",
-                value: (have2 && have16) ? "2ch + 16ch 正常" : "声卡缺失",
-                symbol: "waveform",
-                tint: (have2 && have16) ? .green : .orange
-            )
-        }
-    }
-
-    private func statusPill(title: String, value: String, symbol: String, tint: Color = .primary) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(title, systemImage: symbol)
-                .font(.caption)
-                .foregroundStyle(tint)
-            Text(value)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    // MARK: - 通话控制与自动值守
     private var callControlPanel: some View {
         panel("通话控制与自动值守", symbol: "phone.badge.waveform") {
             // 实时电话操作区
@@ -184,28 +124,39 @@ struct DashboardView: View {
 
             // 自动值守选项
             VStack(alignment: .leading, spacing: 10) {
-                Toggle("自动接听来电", isOn: Binding(
+                Toggle("自动接听", isOn: Binding(
                     get: { model.autoCallEnabled },
                     set: { model.setAutoCallEnabled($0) }
                 ))
-                Toggle("本地接待（离线）", isOn: Binding(
+                Toggle("本地接待", isOn: Binding(
                     get: { model.localReceptionEnabled },
                     set: { model.setLocalReceptionEnabled($0) }
                 ))
                 .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                if model.localReceptionEnabled || model.localFallbackEnabled || model.gptCaptureEnabled {
-                HStack {
-                    Button(model.localModelDownloading ? "正在下载…" : "下载模型") {
-                        model.downloadLocalModel()
-                    }.disabled(model.localModelDownloading || model.localReceptionPreparing || model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                    Text(model.localModelStatus).font(.caption)
-                }
-                }
+                Picker("静默挂机", selection: $model.silenceHangupSeconds) {
+                    Text("关闭").tag(0)
+                    ForEach(1...5, id: \.self) { seconds in
+                        Text("\(seconds) 秒").tag(seconds)
+                    }
+                }.pickerStyle(.segmented)
+                    .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+                    .help("仅自动接听的通话生效")
                 DisclosureGroup("接待设置", isExpanded: $showReceptionSettings) {
-                Stepper(value: $model.silenceHangupSeconds, in: 0...60, step: 5) {
-                    Text(model.silenceHangupSeconds == 0 ? "静默挂机：关闭" : "静默挂机：\(model.silenceHangupSeconds) 秒")
-                }.disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                Text("静默挂机仅用于自动接听。").font(.caption).foregroundStyle(.secondary)
+                if model.localReceptionEnabled || model.localFallbackEnabled || model.gptCaptureEnabled {
+                    HStack {
+                        Button(model.localModelDownloading || model.localReceptionPreparing ? "准备中…" : "准备本地模型") {
+                            if LocalModelStore.filesPresent {
+                                model.prepareLocalReception()
+                            } else {
+                                model.downloadLocalModel()
+                            }
+                        }.disabled(model.localModelDownloading || model.localReceptionPreparing || model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+                        Menu("更多") {
+                            Button("重新下载并校验模型") { model.downloadLocalModel() }
+                        }.disabled(model.localModelDownloading || model.localReceptionPreparing || model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+                    }
+                    Text(model.localModelDownloading ? model.localModelStatus : model.localReceptionStatus).font(.caption)
+                }
                 if model.localReceptionEnabled || model.localFallbackEnabled {
                     DisclosureGroup("审核本地自动播放话术") {
                         Text(model.localSpeechReview).font(.caption).textSelection(.enabled)
@@ -228,11 +179,6 @@ struct DashboardView: View {
                         get: { model.gptCaptureEnabled }, set: { model.setGPTCaptureEnabled($0) }))
                         .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
                     if model.localFallbackEnabled || model.gptCaptureEnabled {
-                        Text(model.localReceptionStatus).font(.caption)
-                        Button("准备 / 重新自检备用模型") { model.prepareLocalReception() }
-                            .disabled(model.localReceptionPreparing || model.localModelDownloading || model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                    }
-                    if model.localFallbackEnabled || model.gptCaptureEnabled {
                         Toggle("保存本地双向录音", isOn: $model.localRecordAudio)
                             .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
                         Toggle("挂断后推送来电者识别文字", isOn: $model.localSendTranscript)
@@ -244,7 +190,6 @@ struct DashboardView: View {
                     }
                 }
                 if model.localReceptionEnabled {
-                    Text(model.localReceptionStatus).font(.caption)
                     TextField("本地接待开场话术", text: $model.localGreeting)
                     TextField("本地接待结束话术", text: $model.localGoodbye)
                     Text("修改后重新准备并审核话术。").font(.caption).foregroundStyle(.secondary)
@@ -256,9 +201,6 @@ struct DashboardView: View {
                         Button("打开录音目录") { model.openLocalRecordings() }
                         Text(model.localCaptureStatus).font(.caption)
                     }
-                    Button(model.localReceptionPreparing ? "正在准备…" : "准备 / 重新自检本地模型") {
-                        model.prepareLocalReception()
-                    }.disabled(model.localReceptionPreparing || model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
                     Text("半双工接待；录音及转写须取得来电者同意。").font(.caption).foregroundStyle(.secondary)
                     if !model.localReceptionText.isEmpty {
                         Text("本次通话识别（仅本机）").font(.caption.bold())
@@ -266,21 +208,21 @@ struct DashboardView: View {
                             .font(.caption).textSelection(.enabled)
                     }
                 } else {
-                Toggle("自动调度 GPT 麦克风与系统音频路由", isOn: Binding(
+                Toggle("自动配置 GPT 音频", isOn: Binding(
                     get: { model.automaticGPTOutputEnabled },
                     set: { model.setAutomaticGPTOutputEnabled($0) }
                 ))
-                Toggle("使用内嵌 ChatGPT Voice（推荐：自动启动与唤醒）", isOn: Binding(
+                Toggle("内嵌 ChatGPT Voice", isOn: Binding(
                     get: { model.useEmbeddedVoiceBrowser },
                     set: { model.setEmbeddedVoiceBrowserEnabled($0) }
                 ))
                 if model.useEmbeddedVoiceBrowser {
                     HStack(spacing: 16) {
-                        Toggle("网页麦克风：始终允许", isOn: Binding(
+                        Toggle("始终允许麦克风", isOn: Binding(
                             get: { model.embeddedVoiceBrowser.alwaysAllowOfficialMicrophone },
                             set: { model.embeddedVoiceBrowser.setAlwaysAllowOfficialMicrophone($0) }
                         ))
-                        Toggle("视频兼容：仅隔离 ChatGPT 声音", isOn: Binding(
+                        Toggle("隔离 GPT 声音", isOn: Binding(
                             get: { model.isolatedChatGPTOutputEnabled },
                             set: { model.setIsolatedChatGPTOutputEnabled($0) }
                         ))
@@ -313,13 +255,8 @@ struct DashboardView: View {
                 }
                 .buttonStyle(.borderedProminent)
 
-                Menu("音频工具") {
-                    if model.useEmbeddedVoiceBrowser {
-                        Button("测试 Voice") { model.tryStartEmbeddedVoice() }
-                    }
-                    Button("恢复系统声音") {
-                        model.restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
-                    }
+                if model.useEmbeddedVoiceBrowser {
+                    Button("测试 Voice") { model.tryStartEmbeddedVoice() }
                 }
 
                 if model.voiceSessionPrepared || model.aiReplyToPhoneEnabled {
@@ -354,7 +291,7 @@ struct DashboardView: View {
     private var callStateBanner: some View {
         if model.livePhoneState == "OFFHOOK" {
             HStack {
-                Label("正在通话中 (OFFHOOK)", systemImage: "phone.fill")
+                Label("通话中", systemImage: "phone.fill")
                     .font(.headline)
                     .foregroundStyle(.green)
                 Spacer()
@@ -376,9 +313,13 @@ struct DashboardView: View {
             .background(.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
         } else if model.livePhoneState == "RINGING" {
             HStack {
-                Label("来电响铃中……", systemImage: "phone.arrow.down.left.fill")
-                    .font(.headline)
-                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("来电响铃中", systemImage: "phone.arrow.down.left.fill")
+                        .font(.headline).foregroundStyle(.orange)
+                    if !model.answerCallStatus.isEmpty {
+                        Text(model.answerCallStatus).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Spacer()
                 Button {
                     model.answerIncomingPhoneCall()
@@ -387,6 +328,7 @@ struct DashboardView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.green)
+                .disabled(model.answerCallBusy)
 
                 Button(role: .destructive) {
                     model.hangupCurrentCall()
@@ -400,13 +342,11 @@ struct DashboardView: View {
             .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
         } else {
             HStack {
-                Label("待机就绪 (IDLE)", systemImage: "phone.badge.checkmark")
+                Label(model.livePhoneState == "IDLE" ? "待机" : "电话状态未同步", systemImage: model.livePhoneState == "IDLE" ? "phone.badge.checkmark" : "phone.badge.exclamationmark")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("有来电时将按设定自动接听并接通 ChatGPT Voice")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+
             }
             .padding(10)
             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
@@ -524,13 +464,9 @@ struct DashboardView: View {
                 .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.answerCallBusy || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
 
             Text(model.liveBridgeStatus).font(.callout)
-            if model.useShizukuWiFi {
-                HStack {
-                    Text(model.wifiPairStatus).font(.caption)
-                    Spacer()
-                    Label(model.shizukuAudioReady ? "音频就绪" : "音频未就绪",
-                          systemImage: model.shizukuAudioReady ? "checkmark.circle" : "exclamationmark.circle")
-                        .font(.caption).foregroundStyle(model.shizukuAudioReady ? Color.green : Color.secondary)
+            if model.useShizukuWiFi && !model.wifiDirectActive {
+                if model.wifiPairStatus != model.liveBridgeStatus {
+                    Text(model.wifiPairStatus).font(.caption).foregroundStyle(.secondary)
                 }
                 if !model.wifiPingStatus.isEmpty && model.wifiPingStatus != model.liveBridgeStatus {
                     Text(model.wifiPingStatus).font(.caption).foregroundStyle(.secondary)
@@ -546,10 +482,10 @@ struct DashboardView: View {
                     Button("刷新连接") { model.inspectADB() }.disabled(model.adbChecking)
                 }
                 Spacer()
-                Text(model.embeddedAPKVersionLabel).font(.caption).foregroundStyle(.secondary)
             }
             DisclosureGroup("高级维护", isExpanded: $showPhoneMaintenance) {
                 VStack(alignment: .leading, spacing: 8) {
+                    Text("内置 APK：\(model.embeddedAPKVersionLabel)").font(.caption).foregroundStyle(.secondary)
                     Text(model.selectedADBPath.isEmpty ? "ADB：自动搜索" : "ADB：\(model.selectedADBPath)")
                         .font(.caption.monospaced()).lineLimit(1)
                     HStack {
@@ -580,8 +516,13 @@ struct DashboardView: View {
                     if !model.adbBridgeHealthDetail.isEmpty {
                         Text(model.adbBridgeHealthDetail).font(.caption).foregroundStyle(.secondary)
                     }
-                    Button("卸载并重装 APK", role: .destructive) { confirmAPKReset = true }
-                        .disabled(model.adbInstalling || !model.embeddedAPKAvailable)
+                    Menu("维护工具") {
+                        Button("恢复系统声音") {
+                            model.restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
+                        }
+                        Button("卸载并重装 APK", role: .destructive) { confirmAPKReset = true }
+                            .disabled(model.adbInstalling || !model.embeddedAPKAvailable)
+                    }
                     if !model.shizukuStatusMessage.isEmpty {
                         Text(model.shizukuStatusMessage).font(.caption)
                     }
@@ -601,8 +542,6 @@ struct DashboardView: View {
                         .disabled(model.phoneDiagnosticsCollecting || model.liveVoiceActive || model.liveVoiceStarting)
                 }
                 Spacer()
-                Button(model.phoneDiagnosticsCollecting ? "读取手机日志中…" : "一键导出诊断包") { previewExport = true }
-                    .buttonStyle(.borderedProminent).disabled(model.phoneDiagnosticsCollecting)
             }
 
             Text(model.phoneDiagnosticsStatus).font(.caption).foregroundStyle(.secondary)
@@ -626,10 +565,9 @@ struct DashboardView: View {
 
     private var footer: some View {
         HStack {
-            Text("SIM AI Assistant · 通话语音与短信桥接")
-                .font(.caption).foregroundStyle(.secondary)
             Spacer()
-            Text("v0.4.56 (Build 73)").font(.caption.monospaced())
+            Text("v\(model.version) (Build \(model.buildNumber))")
+                .font(.caption.monospaced()).foregroundStyle(.secondary)
         }
     }
 

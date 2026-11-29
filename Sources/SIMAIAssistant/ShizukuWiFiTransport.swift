@@ -72,7 +72,7 @@ struct ShizukuWiFiTransport {
         self.host = ip; self.credentials = credentials
     }
 
-    func request(_ path: String, method: String = "GET", session: String = "", sequence: Int = 0) async throws -> (Int, Data) {
+    func request(_ path: String, method: String = "GET", session: String = "", sequence: Int = 0, manualAnswer: Bool = false) async throws -> (Int, Data) {
         // Direct TLS, the same pinned connection policy as the PCM stream.
         // Avoid URLSession/ATS/proxy handling of an IP-address self-signed server.
         guard (method == "GET" || method == "POST"), path.hasPrefix("/"),
@@ -81,6 +81,9 @@ struct ShizukuWiFiTransport {
         var header = "\(method) \(path) HTTP/1.1\r\nHost: \(host):\(Self.port)\r\nX-SIMAI-Token: \(credentials.token)\r\nConnection: close\r\nCache-Control: no-store\r\n"
         if method == "POST" {
             header += "X-SIMAI-Expected-Session: \(session)\r\nX-SIMAI-Expected-Sequence: \(sequence)\r\nContent-Length: 0\r\n"
+        }
+        if manualAnswer && method == "POST" && path == "/call/answer" {
+            header += "X-SIMAI-Answer-Mode: manual\r\n"
         }
         header += "\r\n"
         let bytes = Data(header.utf8)

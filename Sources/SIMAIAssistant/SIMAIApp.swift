@@ -20,7 +20,7 @@ struct SIMAIApp: App {
         MenuBarExtra("SIM AI", systemImage: "phone.connection") {
             MenuBarCommands().environmentObject(model)
         }
-        Window("SIM AI Assistant · 自动值守", id: "dashboard") {
+        Window("SIM AI Assistant", id: "dashboard") {
             DashboardView().environmentObject(model)
         }
         .defaultSize(width: 900, height: 720)
@@ -32,28 +32,15 @@ private struct MenuBarCommands: View {
     @EnvironmentObject private var model: AssistantModel
 
     var body: some View {
-        Button("打开诊断中心") {
+        Button("打开主界面") {
             NSApp.activate(ignoringOtherApps: true)
             openWindow(id: "dashboard")
         }
-        Divider()
-        Button("刷新 Mac 音频设备") { model.refresh() }
-        if !model.localReceptionEnabled {
-            Button("内嵌 ChatGPT Voice（实验）") {
-                model.setEmbeddedVoiceBrowserEnabled(true)
-                model.showEmbeddedVoiceWindow(activate: true)
-            }
-        }
-        Button("挂断当前电话") {
-            model.hangupCurrentCall()
+        if model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK" {
+            Button("挂断电话") { model.hangupCurrentCall() }
         }
         Divider()
-        Button("恢复 Mac 原声音输出") {
-            model.restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
-        }
-        Divider()
-        Text(model.localReceptionEnabled ? "v0.4.45 · 本地离线电话接待" : "v0.4.45 · ADB offline 自愈、伴侣死锁根除、Shizuku 特权修复")
-        Button("退出 SIM AI Assistant") {
+        Button("退出") {
             model.shutdownForAppExit()
             NSApp.terminate(nil)
         }

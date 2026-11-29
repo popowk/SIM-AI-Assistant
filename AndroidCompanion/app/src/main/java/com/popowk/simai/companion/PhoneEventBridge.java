@@ -405,7 +405,18 @@ final class PhoneEventBridge {
                     }
                 }
                 Log.i("SIMAICompanion", "Answer invoked via " + transport);
-                if (ShizukuTelephonyBridge.isReady()) {
+                if (transport.startsWith("WIFI_") &&
+                        context.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
+                    // The normal Telecom API is an answer-only operation, unlike
+                    // a headset toggle that can terminate a just-answered call.
+                    try {
+                        telecom.acceptRingingCall();
+                        result = "ANSWER_REQUESTED";
+                    } catch (Exception directFailed) {
+                        result = ShizukuTelephonyBridge.isReady()
+                                ? ShizukuTelephonyBridge.answerCall(context) : "ANSWER_UNAVAILABLE";
+                    }
+                } else if (ShizukuTelephonyBridge.isReady()) {
                     String shizukuRes = ShizukuTelephonyBridge.answerCall(context);
                     if ("ANSWER_REQUESTED".equals(shizukuRes)) {
                         result = "ANSWER_REQUESTED";
@@ -442,6 +453,7 @@ final class PhoneEventBridge {
         if (first == null) return;
         String accessToken = "";
         String expectedSession = "";
+        boolean manualAnswer = false;
         int expectedSequence = -1;
         int contentLength = -1;
         String contentType = "";
@@ -458,6 +470,8 @@ final class PhoneEventBridge {
                 accessToken = line.substring("x-simai-token:".length()).trim();
             else if (lower.startsWith("x-simai-expected-session:"))
                 expectedSession = line.substring("x-simai-expected-session:".length()).trim();
+            else if (lower.startsWith("x-simai-answer-mode:"))
+                manualAnswer = "manual".equals(line.substring("x-simai-answer-mode:".length()).trim());
             else if (lower.startsWith("x-simai-expected-sequence:")) {
                 try { expectedSequence = Integer.parseInt(
                         line.substring("x-simai-expected-sequence:".length()).trim()); }
@@ -516,7 +530,10 @@ final class PhoneEventBridge {
             return;
         }
         if (first.startsWith("POST /call/answer HTTP/1.")) {
-            if (secure && !secureBridge.audioReady()) {
+            // Manual pickup needs only authenticated control and the exact
+            // current ringing guard. Automated AI pickup still requires audio.
+            if (secure && !manualAnswer && !secureBridge.audioReady()) {
+                AndroidDiagnostics.event(context, "ANSWER_RESULT", "transport=WIFI_AUTO result=AUDIO_NOT_READY");
                 reply(client, 503, "{\"error\":\"shizuku_audio_not_ready\"}");
                 return;
             }
@@ -524,7 +541,9 @@ final class PhoneEventBridge {
                 reply(client, 400, "{\"error\":\"missing_call_guard\"}");
                 return;
             }
-            String result = acceptGuardedAnswer(expectedSession, expectedSequence, "HTTP");
+            String transport = secure ? (manualAnswer ? "WIFI_MANUAL" : "WIFI_AUTO") : "HTTP";
+            String result = acceptGuardedAnswer(expectedSession, expectedSequence, transport);
+            if (secure) AndroidDiagnostics.event(context, "WIFI_ANSWER_RESULT", "transport=" + transport + " result=" + result);
             if ("ANSWER_REQUESTED".equals(result)) {
                 reply(client, 200, "{\"ok\":true,\"result\":\"answer_requested\"}");
             } else {

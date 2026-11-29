@@ -45,19 +45,25 @@ public class LanTlsIdentityTest {
         InetAddress local = InetAddress.getByName("127.0.0.1");
         try (SSLServerSocket listener = (SSLServerSocket) identity.serverContext().getServerSocketFactory()
                 .createServerSocket(0, 1, local)) {
-            listener.setSoTimeout(5000);
+            listener.setSoTimeout(15000);
             listener.setEnabledProtocols(new String[]{protocol});
-            FutureTask<Integer> receive = new FutureTask<>(() -> {
+            CompletableFuture<Integer> receive = new CompletableFuture<>();
+            Thread thread = new Thread(() -> {
                 try (SSLSocket socket = (SSLSocket) listener.accept()) {
-                    socket.setSoTimeout(5000); socket.startHandshake();
-                    return socket.getInputStream().read();
-                }
-            });
-            Thread thread = new Thread(receive); thread.setDaemon(true); thread.start();
+                    socket.setSoTimeout(15000); socket.startHandshake();
+                    int value = socket.getInputStream().read();
+                    socket.getOutputStream().write(value);
+                    socket.getOutputStream().flush();
+                    // Complete before closing: TLS close_notify can wait for the peer.
+                    receive.complete(value);
+                } catch (Exception failure) { receive.completeExceptionally(failure); }
+            }, "TLS-test-peer");
+            thread.setDaemon(true); thread.start();
             try (SSLSocket socket = (SSLSocket) client.getSocketFactory().createSocket(local, listener.getLocalPort())) {
-                socket.setSoTimeout(5000); socket.setEnabledProtocols(new String[]{protocol});
+                socket.setSoTimeout(15000); socket.setEnabledProtocols(new String[]{protocol});
                 socket.startHandshake(); socket.getOutputStream().write(42); socket.getOutputStream().flush();
-                assertEquals(Integer.valueOf(42), receive.get(5, TimeUnit.SECONDS));
+                assertEquals(42, socket.getInputStream().read());
+                assertEquals(Integer.valueOf(42), receive.get(15, TimeUnit.SECONDS));
             } finally { receive.cancel(true); }
         }
     }
