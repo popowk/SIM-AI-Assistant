@@ -16,21 +16,28 @@ struct DashboardView: View {
     @State private var confirmBlackHoleDownload = false
     @State private var showAdvancedTools = false
     @State private var showFeishuSettings = false
+    @State private var showAudioSettings = false
+    @State private var showPhoneMaintenance = false
+    @State private var showReceptionSettings = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
                 statusBar
-                callControlPanel
-                if !model.localReceptionEnabled { quickSetupPanel }
                 adbPanel
+                callControlPanel
+                if !model.localReceptionEnabled {
+                    DisclosureGroup("音频设置", isExpanded: $showAudioSettings) {
+                        quickSetupPanel.padding(.top, 8)
+                    }
+                }
                 DisclosureGroup("飞书 Webhook 配置", isExpanded: $showFeishuSettings) {
                     feishuPanel
                         .padding(.top, 8)
                 }
                 .font(.subheadline)
-                DisclosureGroup("诊断中心与日志导出", isExpanded: $showAdvancedTools) {
+                DisclosureGroup("日志与诊断", isExpanded: $showAdvancedTools) {
                     VStack(alignment: .leading, spacing: 14) {
                         diagnosticPanel
                     }
@@ -101,7 +108,7 @@ struct DashboardView: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("SIM AI Assistant").font(.title2.bold())
-                Text(model.localReceptionEnabled ? "AI 电话自动值守 · 本地离线接待 · v0.4.54" : "AI 电话自动值守 · 全双工音频 · v0.4.54")
+                Text(model.localReceptionEnabled ? "AI 电话自动值守 · 本地离线接待 · v0.4.55" : "AI 电话自动值守 · 全双工音频 · v0.4.55")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
@@ -181,22 +188,24 @@ struct DashboardView: View {
                     get: { model.autoCallEnabled },
                     set: { model.setAutoCallEnabled($0) }
                 ))
-                Toggle("本地轻量接待（离线，不使用 GPT / BlackHole）", isOn: Binding(
+                Toggle("本地接待（离线）", isOn: Binding(
                     get: { model.localReceptionEnabled },
                     set: { model.setLocalReceptionEnabled($0) }
                 ))
                 .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+                if model.localReceptionEnabled || model.localFallbackEnabled || model.gptCaptureEnabled {
                 HStack {
-                    Button(model.localModelDownloading ? "正在下载模型…" : "下载 / 校验本地模型") {
+                    Button(model.localModelDownloading ? "正在下载…" : "下载模型") {
                         model.downloadLocalModel()
                     }.disabled(model.localModelDownloading || model.localReceptionPreparing || model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
                     Text(model.localModelStatus).font(.caption)
                 }
+                }
+                DisclosureGroup("接待设置", isExpanded: $showReceptionSettings) {
                 Stepper(value: $model.silenceHangupSeconds, in: 0...60, step: 5) {
                     Text(model.silenceHangupSeconds == 0 ? "静默挂机：关闭" : "静默挂机：\(model.silenceHangupSeconds) 秒")
                 }.disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                Text("按来电 PCM 电平判断静默（实验功能），仅自动接听的通话生效。")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text("静默挂机仅用于自动接听。").font(.caption).foregroundStyle(.secondary)
                 if model.localReceptionEnabled || model.localFallbackEnabled {
                     DisclosureGroup("审核本地自动播放话术") {
                         Text(model.localSpeechReview).font(.caption).textSelection(.enabled)
@@ -210,7 +219,7 @@ struct DashboardView: View {
                     DisclosureGroup("GPT 接待话术") {
                         TextEditor(text: $model.gptReceptionPrompt).frame(minHeight: 90)
                         Button("复制话术至剪贴板") { model.copyGPTReceptionPrompt() }
-                        Text("本地保存；首次设置或修改后，请粘贴到官方 ChatGPT 的个性化设置或接待对话。程序不保证网页自动加载提示词。").font(.caption).foregroundStyle(.secondary)
+                        Text("修改后复制到 ChatGPT，网页不会自动加载。").font(.caption).foregroundStyle(.secondary)
                     }
                     Toggle("GPT 失败时使用本地备用接待", isOn: Binding(
                         get: { model.localFallbackEnabled }, set: { model.setLocalFallbackEnabled($0) }))
@@ -228,11 +237,6 @@ struct DashboardView: View {
                             .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
                         Toggle("挂断后推送来电者识别文字", isOn: $model.localSendTranscript)
                             .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                        if model.callCaptureAwaitingApproval && model.liveVoiceActive {
-                            Button(model.callCaptureApproved ? "撤回本次录音及推送授权" : "已告知来电者并获得同意，开始本次录音 / 转写") {
-                                model.setCurrentCallCaptureApproval(!model.callCaptureApproved)
-                            }
-                        }
                         HStack {
                             Button("打开录音目录") { model.openLocalRecordings() }
                             Text(model.localCaptureStatus).font(.caption)
@@ -243,16 +247,11 @@ struct DashboardView: View {
                     Text(model.localReceptionStatus).font(.caption)
                     TextField("本地接待开场话术", text: $model.localGreeting)
                     TextField("本地接待结束话术", text: $model.localGoodbye)
-                    Text("修改后点击准备 / 重新自检并确认话术。").font(.caption).foregroundStyle(.secondary)
+                    Text("修改后重新准备并审核话术。").font(.caption).foregroundStyle(.secondary)
                     Toggle("保存本地双向录音和识别文字", isOn: $model.localRecordAudio)
                         .disabled(model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK" || model.liveVoiceActive || model.liveVoiceStarting)
                     Toggle("挂断后通过已配置的飞书 Webhook 推送文字", isOn: $model.localSendTranscript)
                         .disabled(model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK" || model.liveVoiceActive || model.liveVoiceStarting)
-                    if model.callCaptureAwaitingApproval && model.liveVoiceActive {
-                        Button(model.callCaptureApproved ? "撤回本次录音及推送授权" : "已获得来电者同意，开始本次保存 / 转写") {
-                            model.setCurrentCallCaptureApproval(!model.callCaptureApproved)
-                        }
-                    }
                     HStack {
                         Button("打开录音目录") { model.openLocalRecordings() }
                         Text(model.localCaptureStatus).font(.caption)
@@ -260,8 +259,7 @@ struct DashboardView: View {
                     Button(model.localReceptionPreparing ? "正在准备…" : "准备 / 重新自检本地模型") {
                         model.prepareLocalReception()
                     }.disabled(model.localReceptionPreparing || model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                    Text("中文 Zipformer INT8 + 固定业务逻辑 + 系统中文语音。半双工，播报结束后再说话。未开启保存/推送时，识别文字仅保留在内存中。测试前请确保对方知情同意。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text("半双工接待；录音及转写须取得来电者同意。").font(.caption).foregroundStyle(.secondary)
                     if !model.localReceptionText.isEmpty {
                         Text("本次通话识别（仅本机）").font(.caption.bold())
                         Text(model.localReceptionText.joined(separator: "\n"))
@@ -292,6 +290,14 @@ struct DashboardView: View {
                     .padding(.leading, 12)
                 }
                 }
+                }
+                // Active-call recording consent must remain visible even when settings are collapsed.
+                if model.callCaptureAwaitingApproval && model.liveVoiceActive {
+                    Button(model.callCaptureApproved ? "撤回本次录音及推送授权" : "已取得来电者同意，开始录音 / 转写") {
+                        model.setCurrentCallCaptureApproval(!model.callCaptureApproved)
+                    }
+                    Text(model.localCaptureStatus).font(.caption)
+                }
             }
 
             Divider()
@@ -303,19 +309,18 @@ struct DashboardView: View {
                     model.setEmbeddedVoiceBrowserEnabled(true)
                     model.showEmbeddedVoiceWindow(activate: true)
                 } label: {
-                    Label("打开 ChatGPT Voice 窗口", systemImage: "macwindow")
+                    Label("打开 ChatGPT Voice", systemImage: "macwindow")
                 }
                 .buttonStyle(.borderedProminent)
 
-                if model.useEmbeddedVoiceBrowser {
-                    Button("测试启动 Voice") { model.tryStartEmbeddedVoice() }
-                        .buttonStyle(.bordered)
+                Menu("音频工具") {
+                    if model.useEmbeddedVoiceBrowser {
+                        Button("测试 Voice") { model.tryStartEmbeddedVoice() }
+                    }
+                    Button("恢复系统声音") {
+                        model.restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
+                    }
                 }
-
-                Button("恢复 Mac 原声音输出") {
-                    model.restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
-                }
-                .buttonStyle(.bordered)
 
                 if model.voiceSessionPrepared || model.aiReplyToPhoneEnabled {
                     Button("停止值守会话") {
@@ -452,30 +457,16 @@ struct DashboardView: View {
             .disabled(model.aiReplyMonitorEnabled)
 
             HStack(spacing: 12) {
-                Button("刷新设备与连接") {
-                    model.refresh()
-                    model.inspectADB()
-                }
-                .disabled(model.adbChecking)
+                Button("刷新音频设备") { model.refresh() }
 
-                Button("安装 / 更新 Companion APK") {
-                    model.installAndroidCompanion()
-                }
-                .disabled(model.adbInstalling || !model.embeddedAPKAvailable)
-
-                Button("打开手机权限设置") {
-                    model.openPhonePermissionSettings()
-                }
-
-                Button("麦克风电平测试") {
+                Button("麦克风测试") {
                     model.runMicrophoneTest()
                 }
                 .disabled(model.isAudioTestRunning)
             }
             .buttonStyle(.bordered)
 
-            Text("手机端：\(model.liveBridgeStatus) · 伴侣版本：\(model.embeddedAPKVersionLabel)")
-                .font(.caption).foregroundStyle(.secondary)
+
         }
     }
 
@@ -505,12 +496,14 @@ struct DashboardView: View {
             Toggle("自动转发手机新短信（含验证码）", isOn: $model.feishuForwardEnabled)
 
             HStack {
-                Button("保存到 Mac 并同步手机") { model.saveFeishuSettings() }
+                Button("保存并同步") { model.saveFeishuSettings() }
                     .buttonStyle(.borderedProminent)
                     .disabled(model.feishuSyncBusy)
-                Button("重新同步") { model.syncFeishuSettings() }
-                    .disabled(!model.feishuSavedOnMac || model.feishuSyncBusy)
-                    .buttonStyle(.bordered)
+                if model.feishuSavedOnMac {
+                    Menu("更多") {
+                        Button("同步已保存配置") { model.syncFeishuSettings() }
+                    }.disabled(model.feishuSyncBusy)
+                }
             }
 
             if model.feishuSyncBusy {
@@ -523,86 +516,78 @@ struct DashboardView: View {
 
     // MARK: - 手机连接与高级维护 (Wi-Fi 局域网直连 + ADB)
     private var adbPanel: some View {
-        panel("Android · 手机连接与维护", symbol: "network") {
-            VStack(alignment: .leading, spacing: 10) {
-                Picker("电话连接方式", selection: Binding(get: { model.useShizukuWiFi }, set: { model.selectPhoneTransport($0) })) {
-                    Text("USB ADB").tag(false)
-                    Text("Shizuku Wi-Fi").tag(true)
-                }.pickerStyle(.segmented)
-                    .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.answerCallBusy || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                if model.useShizukuWiFi {
-                    HStack {
-                        Button("测试连接") { model.testWiFiConnection() }.disabled(model.wifiPingTesting)
-                        Button("重新建立信任") { model.reestablishWiFiTrust() }
-                            .disabled(model.wifiTrustImporting || model.liveVoiceActive || model.liveVoiceStarting ||
-                                      model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                    }
+        panel("手机连接", symbol: "network") {
+            Picker("连接方式", selection: Binding(get: { model.useShizukuWiFi }, set: { model.selectPhoneTransport($0) })) {
+                Text("USB ADB").tag(false)
+                Text("Shizuku Wi-Fi").tag(true)
+            }.pickerStyle(.segmented)
+                .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.answerCallBusy || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+
+            Text(model.liveBridgeStatus).font(.callout)
+            if model.useShizukuWiFi {
+                HStack {
                     Text(model.wifiPairStatus).font(.caption)
-                    Text(model.shizukuAudioReady ? "Shizuku 音频已就绪" : "Shizuku 音频尚未就绪")
-                        .foregroundColor(model.shizukuAudioReady ? .green : .secondary)
-                        .font(.caption)
-                    if !model.wifiPingStatus.isEmpty { Text(model.wifiPingStatus).font(.caption) }
-                    Text("手机启动 Shizuku 并授权 Companion 即可自动开启无线服务。首次连接一台已授权 USB 手机自动建立信任，之后拔线自动发现，无需输入 IP 或配对码。")
-                        .font(.caption2).foregroundStyle(.secondary)
-                } else {
-                    Text("USB ADB 继续使用原有状态、接听和 PCM 音频 Helper；不依赖 Shizuku。").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Label(model.shizukuAudioReady ? "音频就绪" : "音频未就绪",
+                          systemImage: model.shizukuAudioReady ? "checkmark.circle" : "exclamationmark.circle")
+                        .font(.caption).foregroundStyle(model.shizukuAudioReady ? Color.green : Color.secondary)
+                }
+                if !model.wifiPingStatus.isEmpty && model.wifiPingStatus != model.liveBridgeStatus {
+                    Text(model.wifiPingStatus).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .padding(10)
-            .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
-
-            Divider()
-
             HStack {
-                Text(model.selectedADBPath.isEmpty ? "ADB：自动搜索" : "ADB：\(model.selectedADBPath)")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
-                Button("重启 ADB 服务") { model.restartADB() }
-                Button("选择 adb") { model.selectADB() }
-                if !model.selectedADBPath.isEmpty {
-                    Button("恢复自动") { model.resetADBSelection() }
-                }
-                Button("诊断连接层") { model.inspectBridgeHealth() }
-                    .disabled(model.adbBridgeHealthChecking || model.adbInstalling)
-            }
-            .buttonStyle(.bordered)
-
-            Toggle("自动识别已连接手机", isOn: Binding(
-                get: { model.autoADBDetectionEnabled },
-                set: { model.setAutoADBDetectionEnabled($0) }
-            ))
-
-            Text("连接健康度：ADB \(model.adbTransportHealth) · Shell \(model.adbShellHealth) · 端口 \(model.adbForwardHealth)")
-                .font(.caption).foregroundStyle(.secondary)
-            if !model.adbBridgeHealthDetail.isEmpty {
-                Text(model.adbBridgeHealthDetail)
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 8) {
-                Button("重新安装 Companion APK") {
-                    confirmAPKReset = true
-                }
-                .buttonStyle(.bordered)
-                .disabled(model.adbInstalling || !model.embeddedAPKAvailable)
-
-                Button(model.shizukuLaunching ? "正在启动 Shizuku…" : "启动手机 Shizuku 特权") {
-                    model.launchShizukuOnPhone()
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.shizukuLaunching)
-
-                Spacer()
-                if !model.shizukuStatusMessage.isEmpty {
-                    Text(model.shizukuStatusMessage)
-                        .font(.caption)
+                Button("安装 / 更新 APK") { model.installAndroidCompanion() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.adbInstalling || !model.embeddedAPKAvailable)
+                if model.useShizukuWiFi {
+                    Button("测试连接") { model.testWiFiConnection() }.disabled(model.wifiPingTesting)
                 } else {
-                    Text(model.apkInstallStatus)
-                        .font(.caption).foregroundStyle(.secondary)
+                    Button("刷新连接") { model.inspectADB() }.disabled(model.adbChecking)
                 }
+                Spacer()
+                Text(model.embeddedAPKVersionLabel).font(.caption).foregroundStyle(.secondary)
             }
+            DisclosureGroup("高级维护", isExpanded: $showPhoneMaintenance) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(model.selectedADBPath.isEmpty ? "ADB：自动搜索" : "ADB：\(model.selectedADBPath)")
+                        .font(.caption.monospaced()).lineLimit(1)
+                    HStack {
+                        Menu("ADB 工具") {
+                            Button("选择 adb") { model.selectADB() }
+                            if !model.selectedADBPath.isEmpty {
+                                Button("恢复自动") { model.resetADBSelection() }
+                            }
+                            Button("重启 ADB") { model.restartADB() }
+                            Button("诊断连接") { model.inspectBridgeHealth() }
+                                .disabled(model.adbBridgeHealthChecking || model.adbInstalling)
+                        }
+                        Button("手机权限") { model.openPhonePermissionSettings() }
+                        Button(model.shizukuLaunching ? "启动中…" : "启动 Shizuku") { model.launchShizukuOnPhone() }
+                            .disabled(model.shizukuLaunching)
+                        if model.useShizukuWiFi {
+                            Button("重新建立信任") { model.reestablishWiFiTrust() }
+                                .disabled(model.wifiTrustImporting || model.liveVoiceActive || model.liveVoiceStarting ||
+                                          model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+                        }
+                    }
+                    Toggle("自动识别 USB", isOn: Binding(
+                        get: { model.autoADBDetectionEnabled },
+                        set: { model.setAutoADBDetectionEnabled($0) }
+                    ))
+                    Text("ADB \(model.adbTransportHealth) · Shell \(model.adbShellHealth) · 端口 \(model.adbForwardHealth)")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if !model.adbBridgeHealthDetail.isEmpty {
+                        Text(model.adbBridgeHealthDetail).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button("卸载并重装 APK", role: .destructive) { confirmAPKReset = true }
+                        .disabled(model.adbInstalling || !model.embeddedAPKAvailable)
+                    if !model.shizukuStatusMessage.isEmpty {
+                        Text(model.shizukuStatusMessage).font(.caption)
+                    }
+                }.padding(.top, 6)
+            }
+            Text(model.apkInstallStatus).font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -610,12 +595,12 @@ struct DashboardView: View {
     private var diagnosticPanel: some View {
         panel("诊断中心与日志", symbol: "waveform.path.ecg.rectangle") {
             HStack {
-                Text("本地 JSONL 格式 · 仅保存在本地")
-                    .font(.caption).foregroundStyle(.secondary)
+                Menu("日志工具") {
+                    Button("日志目录") { model.openLogFolder() }
+                    Button("手机日志") { showPhoneDiagnostics = true; model.readPhoneDiagnostics() }
+                        .disabled(model.phoneDiagnosticsCollecting || model.liveVoiceActive || model.liveVoiceStarting)
+                }
                 Spacer()
-                Button("查看日志目录") { model.openLogFolder() }
-                Button("读取手机日志") { showPhoneDiagnostics = true; model.readPhoneDiagnostics() }
-                    .disabled(model.phoneDiagnosticsCollecting || model.liveVoiceActive || model.liveVoiceStarting)
                 Button(model.phoneDiagnosticsCollecting ? "读取手机日志中…" : "一键导出诊断包") { previewExport = true }
                     .buttonStyle(.borderedProminent).disabled(model.phoneDiagnosticsCollecting)
             }
@@ -634,8 +619,7 @@ struct DashboardView: View {
                         confirmLogCleanup = true
                     }
                 }.disabled(model.phoneDiagnosticsCollecting)
-                Text("当前会话：\(model.sessionID)")
-                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
+
             }
         }
     }
@@ -645,7 +629,7 @@ struct DashboardView: View {
             Text("SIM AI Assistant · 通话语音与短信桥接")
                 .font(.caption).foregroundStyle(.secondary)
             Spacer()
-            Text("v0.4.54 (Build 71)").font(.caption.monospaced())
+            Text("v0.4.55 (Build 72)").font(.caption.monospaced())
         }
     }
 
