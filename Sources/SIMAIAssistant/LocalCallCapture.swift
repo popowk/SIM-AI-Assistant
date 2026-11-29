@@ -20,6 +20,8 @@ final class LocalCallCapture {
     private var downlinkProtocol = 1
     private var downlinkMissingFrames = 0
     private var transportRecoveries = 0
+    private var segments = [RecordingAudioSegment(callerStart: 0, assistantStart: 0)]
+    private var uplinkWriteFailures = 0
     private var transportRecoveryGapMs = 0
     private var downlinkMaxSourceIntervalMs = 0
     private var callerGaps = PCMGapTracker()
@@ -71,8 +73,16 @@ final class LocalCallCapture {
     func noteTransportRecovery(gapMs: Int) {
         gate.lock(); defer { gate.unlock() }
         guard allowed, !finalized else { return }
+        if recordAudio {
+            segments.append(RecordingAudioSegment(callerStart: incoming.count / 640, assistantStart: outgoing.count / 640))
+        }
         transportRecoveries += 1
         transportRecoveryGapMs += max(0, gapMs)
+    }
+    func noteUplinkWriteFailure() {
+        gate.lock(); defer { gate.unlock() }
+        guard allowed, !finalized else { return }
+        uplinkWriteFailures += 1
     }
     func setDownlinkProtocol(_ version: Int) {
         gate.lock(); defer { gate.unlock() }
@@ -93,6 +103,7 @@ final class LocalCallCapture {
             _ = assistantGaps.observe(now)
             if firstOutgoingUptime == nil { firstOutgoingUptime = now }
             if outgoing.count + bytes.count <= limit {
+                if segments[segments.count - 1].assistantFirst == nil { segments[segments.count - 1].assistantFirst = now }
                 outgoing.append(contentsOf: bytes)
                 pendingAssistant.append(contentsOf: bytes)
                 if pendingAssistant.count >= 32_000 {
@@ -104,6 +115,7 @@ final class LocalCallCapture {
             _ = callerGaps.observe(now)
             if firstIncomingUptime == nil { firstIncomingUptime = now }
             if incoming.count + bytes.count <= limit {
+                if recordAudio && segments[segments.count - 1].callerFirst == nil { segments[segments.count - 1].callerFirst = now }
                 incoming.append(contentsOf: bytes)
                 if recordAudio {
                     pendingCaller.append(contentsOf: bytes)
@@ -173,11 +185,28 @@ final class LocalCallCapture {
                 try Self.write(Self.wav(payload.0), to: dir.appendingPathComponent("caller.wav"))
                 try Self.write(Self.wav(payload.1), to: dir.appendingPathComponent("assistant.wav"))
                 let pads = payload.4
-                let alignedCaller = Data(repeating: 0, count: pads.caller * 640) + payload.0
-                let alignedAssistant = Data(repeating: 0, count: pads.assistant * 640) + payload.1
-                try Self.write(Self.wav(Self.mix(alignedCaller, alignedAssistant)), to: dir.appendingPathComponent("mixed.wav"))
+                var alignedCaller = Data(repeating: 0, count: pads.caller * 640) + payload.0
+                var alignedAssistant = Data(repeating: 0, count: pads.assistant * 640) + payload.1
+                let placements = RecordingSegmentTimeline.placements(segments: payload.5,
+                    callerFrames: payload.0.count / 640, assistantFrames: payload.1.count / 640)
+                if let placements {
+                    alignedCaller = Self.place(payload.0, placements: placements, uplink: false)
+                    alignedAssistant = Self.place(payload.1, placements: placements, uplink: true)
+                }
+                let mixed = Self.mix(alignedCaller, alignedAssistant)
+                try Self.write(Self.wav(mixed), to: dir.appendingPathComponent("mixed.wav"))
                 try Self.write(Data(text.utf8), to: dir.appendingPathComponent("transcript.txt"))
                 var metadata = payload.3
+                metadata["mixedAlignment"] = placements == nil ? "FIRST_FRAME_ONLY_FALLBACK" : "PER_TRANSPORT_SEGMENT_MAC_TIMING_ESTIMATE"
+                metadata["mixedDurationMs"] = mixed.count / 32
+                metadata["mixedSegmentPlacements"] = placements?.map { placement in
+                    ["callerRawStartFrame": placement.callerRange.lowerBound,
+                     "callerRawFrameCount": placement.callerRange.count,
+                     "assistantRawStartFrame": placement.assistantRange.lowerBound,
+                     "assistantRawFrameCount": placement.assistantRange.count,
+                     "callerMixedStartFrame": placement.callerAt,
+                     "assistantMixedStartFrame": placement.assistantAt]
+                } ?? []
                 metadata["streamReceivedFrames"] = max(0, receivedFrames)
                 metadata["streamSentFrames"] = max(0, sentFrames)
                 metadata["endReason"] = reason
@@ -201,7 +230,7 @@ final class LocalCallCapture {
         }
         return statuses.joined(separator: "；")
     }
-    private func take() -> (Data, Data, [String], [String: Any], (caller: Int, assistant: Int))? {
+    private func take() -> (Data, Data, [String], [String: Any], (caller: Int, assistant: Int), [RecordingAudioSegment])? {
         gate.lock(); defer { gate.unlock() }
         guard !finalized else { return nil }
         finalized = true
@@ -229,6 +258,8 @@ final class LocalCallCapture {
             "callerFirstFrameOffsetMs": offset(firstIncomingUptime),
             "assistantFirstFrameOffsetMs": offset(firstOutgoingUptime),
             "bufferLimitRejectedFrames": rejectedFrames,
+            "uplinkSocketWriteFailures": uplinkWriteFailures,
+            "uplinkVerificationScope": "MAC_SOCKET_WRITE_ONLY_NOT_PHONE_PLAYBACK_ACK",
             "callerArrivalGapCount": callerGaps.count, "callerMaxArrivalGapMs": callerGaps.maxGapMs,
             "assistantArrivalGapCount": assistantGaps.count, "assistantMaxArrivalGapMs": assistantGaps.maxGapMs,
             "arrivalGapInterpretation": "TIMING_ONLY_NOT_PACKET_LOSS",
@@ -248,7 +279,7 @@ final class LocalCallCapture {
             "mixedCallerLeadingFrames": pads.caller, "mixedAssistantLeadingFrames": pads.assistant,
             "mixedAlignment": "FIRST_FRAME_ONLY"
         ]
-        let result = (incoming, outgoing, turns, metadata, pads)
+        let result = (incoming, outgoing, turns, metadata, pads, segments)
         incoming.removeAll(); outgoing.removeAll(); turns.removeAll()
         return result
     }
@@ -323,6 +354,19 @@ final class LocalCallCapture {
         try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
+    private static func place(_ raw: Data, placements: [RecordingSegmentTimeline.Placement], uplink: Bool) -> Data {
+        var output = Data()
+        for placement in placements {
+            let range = uplink ? placement.assistantRange : placement.callerRange
+            let start = (uplink ? placement.assistantAt : placement.callerAt) * 640
+            guard !range.isEmpty else { continue }
+            if output.count < start { output.append(Data(repeating: 0, count: start - output.count)) }
+            let bytes = (range.lowerBound * 640)..<(range.upperBound * 640)
+            output.append(raw.subdata(in: bytes))
+        }
+        return output
+    }
+
     private static func mix(_ incoming: Data, _ outgoing: Data) -> Data {
         let a = [UInt8](incoming), b = [UInt8](outgoing)
         let count = max(a.count, b.count)

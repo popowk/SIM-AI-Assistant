@@ -1202,6 +1202,7 @@ final class PhoneAudioStream {
 
     private func sendLoop(fd: Int32, since: TimeInterval) {
         var pacing = AudioFramePacer()
+        let priorLate = sentStatistics().late
         while !isClosed && !CallAudioSessionPolicy.reachedLimit(start: since, now: ProcessInfo.processInfo.systemUptime) {
             let waitNs = pacing.waitNanoseconds(now: DispatchTime.now().uptimeNanoseconds)
             if waitNs > 0 {
@@ -1226,7 +1227,10 @@ final class PhoneAudioStream {
             } else {
                 data = microphoneQueue.nextFrame()
             }
-            guard Self.sendAll(fd, data) else { break }
+            guard Self.sendAll(fd, data) else {
+                localCapture?.noteUplinkWriteFailure()
+                break
+            }
             localCapture?.append(data, uplink: true)
             let hasAudio = stride(from: 0, to: data.count - data.count % 2, by: 2).contains { offset in
                 abs(Int(Int16(bitPattern: UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)))) >= 300
@@ -1234,7 +1238,7 @@ final class PhoneAudioStream {
             gate.lock()
             if hasAudio { lastAudibleUplink = Date() }
             sent += 1
-            txLateFrames = pacing.lateFrames
+            txLateFrames = priorLate + pacing.lateFrames
             gate.unlock()
             // Do not add a 20ms sleep *after* the blocking socket write.
             // Next iteration is timed against the monotonic deadline.

@@ -153,6 +153,12 @@ struct CallRecordingsView: View {
                 if let recovered = info["transportRecoveryCount"] as? Int, recovered > 0 {
                     coverage += "；音频恢复 \(recovered) 次，中断期间可能缺失"
                 }
+                if let failed = info["uplinkSocketWriteFailures"] as? Int, failed > 0 {
+                    coverage += "；上行写入失败 \(failed) 次"
+                }
+                if let mixedMs = info["mixedDurationMs"] as? Double {
+                    seconds = mixedMs / 1000
+                }
             }
             return Record(id: folder.lastPathComponent, folder: folder, date: date, seconds: seconds, coverage: coverage)
         }.sorted { $0.date > $1.date }
