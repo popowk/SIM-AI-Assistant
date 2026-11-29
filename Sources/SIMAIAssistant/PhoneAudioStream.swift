@@ -983,8 +983,10 @@ final class PhoneAudioStream {
         var downlinkPeakRMS = 0.0
         var downlinkWindowRMS = 0.0
         var silence = CallerSilenceTracker(seconds: silenceSeconds)
+        var arrivalGaps = PCMGapTracker()
         while !isClosed && !CallAudioSessionPolicy.reachedLimit(start: started, now: ProcessInfo.processInfo.systemUptime) {
-            guard let frame = Self.readExact(fd, count: 640) else {
+            guard let frame = Self.readExact(fd, count: 640, shouldContinue: { !self.isClosed &&
+                !CallAudioSessionPolicy.reachedLimit(start: started, now: ProcessInfo.processInfo.systemUptime) }) else {
                 reason = "AUDIO_REMOTE_CLOSED"
                 break
             }
@@ -995,6 +997,10 @@ final class PhoneAudioStream {
                 let sample = UInt16(frame[offset]) | (UInt16(frame[offset + 1]) << 8)
                 let normalized = Double(Int16(bitPattern: sample)) / 32768.0
                 power += normalized * normalized
+            }
+            if arrivalGaps.observe(ProcessInfo.processInfo.systemUptime) {
+                // Do not carry pre-stall silence into an automatic hangup.
+                silence = CallerSilenceTracker(seconds: silenceSeconds)
             }
             let rms = sqrt(power / 320.0)
             downlinkPeakRMS = max(downlinkPeakRMS, rms)
@@ -1202,17 +1208,25 @@ final class PhoneAudioStream {
         return .invalid
     }
 
-    private static func readExact(_ fd: Int32, count: Int) -> [UInt8]? {
+    private static func readExact(_ fd: Int32, count: Int, shouldContinue: () -> Bool) -> [UInt8]? {
         var frame = [UInt8](repeating: 0, count: count)
         let ok = frame.withUnsafeMutableBytes { raw -> Bool in
             guard let base = raw.baseAddress else { return false }
             var offset = 0
-            while offset < count {
+            var timeoutRetries = 0
+            while offset < count && shouldContinue() {
                 let n = Darwin.recv(fd, base.advanced(by: offset), count - offset, 0)
+                if n < 0 && errno == EINTR { continue }
+                if n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && timeoutRetries < 1 {
+                    // Keep partial frame bytes while waiting once more on the
+                    // same authenticated socket. Never reconnect to a new call.
+                    timeoutRetries += 1
+                    continue
+                }
                 if n <= 0 { return false }
                 offset += n
             }
-            return true
+            return offset == count
         }
         return ok ? frame : nil
     }
