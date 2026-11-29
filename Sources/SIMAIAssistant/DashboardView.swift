@@ -148,6 +148,13 @@ struct DashboardView: View {
                 }.pickerStyle(.segmented)
                     .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
                     .help("仅自动接听的通话生效")
+                if model.localReceptionEnabled && !model.localSpeechApproved {
+                    DisclosureGroup("请确认接待话术") {
+                        Text(model.localSpeechReview).font(.caption).textSelection(.enabled)
+                        Button("确认话术") { model.approveLocalSpeech() }
+                            .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+                    }
+                }
                 DisclosureGroup("接待设置", isExpanded: $showReceptionSettings) {
                 if model.localReceptionEnabled || model.localFallbackEnabled || model.gptCaptureEnabled {
                     HStack {
@@ -164,7 +171,7 @@ struct DashboardView: View {
                     }
                     Text(model.localModelDownloading ? model.localModelStatus : model.localReceptionStatus).font(.caption)
                 }
-                if model.localReceptionEnabled || model.localFallbackEnabled {
+                if (model.localReceptionEnabled && model.localSpeechApproved) || (!model.localReceptionEnabled && model.localFallbackEnabled) {
                     DisclosureGroup("审核本地自动播放话术") {
                         Text(model.localSpeechReview).font(.caption).textSelection(.enabled)
                         Button(model.localSpeechApproved ? "撤回全部本地话术授权" : "确认以上全部话术，允许本地自动播报") {
