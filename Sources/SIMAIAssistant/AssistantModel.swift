@@ -2878,6 +2878,9 @@ final class AssistantModel: ObservableObject {
                                       localReception: localEngine, localCapture: capture,
                                       gptCaptureEngine: gptEngine,
                                       capturePreauthorized: automaticCapture,
+                                      allowOwnedLocalReconnect: localEngine != nil && useShizukuWiFi &&
+                                          automaticAnswerAcknowledged && automaticAnswerSession == bridgeCursor.session &&
+                                          automaticOffhookSequence == bridgeCursor.lastSequence,
                                       silenceSeconds: silenceHangupSeconds) { [weak self] update in
             Task { @MainActor in
                 guard let self, self.voiceSessionID == id else { return }

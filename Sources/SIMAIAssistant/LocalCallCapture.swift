@@ -19,6 +19,8 @@ final class LocalCallCapture {
     private var rejectedFrames = 0
     private var downlinkProtocol = 1
     private var downlinkMissingFrames = 0
+    private var transportRecoveries = 0
+    private var transportRecoveryGapMs = 0
     private var downlinkMaxSourceIntervalMs = 0
     private var callerGaps = PCMGapTracker()
     private var assistantGaps = PCMGapTracker()
@@ -65,6 +67,12 @@ final class LocalCallCapture {
         pendingCaller.removeAll(); pendingAssistant.removeAll()
         if recordAudio { checkpoint.discard() }
         gate.unlock()
+    }
+    func noteTransportRecovery(gapMs: Int) {
+        gate.lock(); defer { gate.unlock() }
+        guard allowed, !finalized else { return }
+        transportRecoveries += 1
+        transportRecoveryGapMs += max(0, gapMs)
     }
     func setDownlinkProtocol(_ version: Int) {
         gate.lock(); defer { gate.unlock() }
@@ -225,6 +233,10 @@ final class LocalCallCapture {
             "assistantArrivalGapCount": assistantGaps.count, "assistantMaxArrivalGapMs": assistantGaps.maxGapMs,
             "arrivalGapInterpretation": "TIMING_ONLY_NOT_PACKET_LOSS",
             "downlinkProtocolVersion": downlinkProtocol,
+            "transportRecoveryCount": transportRecoveries,
+            "transportRecoveryGapMs": transportRecoveryGapMs,
+            "transportRecoveryGapReference": "MAC_DISCONNECT_DETECTED_TO_NEW_HANDSHAKE",
+            "downlinkSequenceScope": "PER_TRANSPORT_SEGMENT",
             "downlinkSequenceMissingFrames": downlinkProtocol == 2 ? downlinkMissingFrames as Any : NSNull(),
             "downlinkMaxPhoneReadIntervalMs": downlinkProtocol == 2 ? downlinkMaxSourceIntervalMs as Any : NSNull(),
             "downlinkSequenceInterpretation": "FRAMED_STREAM_ONLY_NOT_HARDWARE_SAMPLE_LOSS",
