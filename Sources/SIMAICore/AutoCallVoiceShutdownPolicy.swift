@@ -6,7 +6,7 @@ import Foundation
 public enum AutoCallVoiceShutdownPolicy {
     public static func closeOnAudioEnd(reason: String,
                                        automaticAudioSession: Bool) -> Bool {
-        automaticAudioSession && reason == "AUDIO_REMOTE_CLOSED"
+        automaticAudioSession && ["AUDIO_REMOTE_CLOSED", "AUDIO_SEQUENCE_INVALID"].contains(reason)
     }
 
     /// Any ring-triggered Voice page belongs to the current phone session,

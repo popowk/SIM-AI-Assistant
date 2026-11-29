@@ -3,5 +3,6 @@ import android.os.ParcelFileDescriptor;
 interface IShizukuAudio {
     int probe() = 1;
     boolean startAudio(in ParcelFileDescriptor socket) = 2;
+    boolean startAudioV2(in ParcelFileDescriptor socket) = 3;
     void destroy() = 16777114;
 }

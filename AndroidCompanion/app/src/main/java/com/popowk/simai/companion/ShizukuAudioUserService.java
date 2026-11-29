@@ -30,6 +30,12 @@ public final class ShizukuAudioUserService extends IShizukuAudio.Stub {
     }
 
     @Override public synchronized boolean startAudio(ParcelFileDescriptor socket) {
+        return start(socket, false);
+    }
+    @Override public synchronized boolean startAudioV2(ParcelFileDescriptor socket) {
+        return start(socket, true);
+    }
+    private boolean start(ParcelFileDescriptor socket, boolean sequenced) {
         if (socket == null || active != null || probe() != 1) {
             if (socket != null) try { socket.close(); } catch (Exception ignored) {}
             return false;
@@ -38,7 +44,7 @@ public final class ShizukuAudioUserService extends IShizukuAudio.Stub {
         Thread worker = new Thread(() -> {
             try {
                 AudioStreamServer.serveConnected(new FileInputStream(socket.getFileDescriptor()),
-                    new FileOutputStream(socket.getFileDescriptor()), () -> shutdown(socket));
+                    new FileOutputStream(socket.getFileDescriptor()), () -> shutdown(socket), sequenced);
             } catch (Throwable failure) {
                 // Never export samples, call details or exception messages.
             } finally {

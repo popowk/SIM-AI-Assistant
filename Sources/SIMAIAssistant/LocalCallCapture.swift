@@ -17,6 +17,9 @@ final class LocalCallCapture {
     private var firstIncomingUptime: TimeInterval?
     private var firstOutgoingUptime: TimeInterval?
     private var rejectedFrames = 0
+    private var downlinkProtocol = 1
+    private var downlinkMissingFrames = 0
+    private var downlinkMaxSourceIntervalMs = 0
     private var callerGaps = PCMGapTracker()
     private var assistantGaps = PCMGapTracker()
     private let identifier: String
@@ -62,6 +65,16 @@ final class LocalCallCapture {
         pendingCaller.removeAll(); pendingAssistant.removeAll()
         if recordAudio { checkpoint.discard() }
         gate.unlock()
+    }
+    func setDownlinkProtocol(_ version: Int) {
+        gate.lock(); defer { gate.unlock() }
+        downlinkProtocol = version
+    }
+    func noteDownlinkSequence(missing: Int, sourceGapMs: Int) {
+        gate.lock(); defer { gate.unlock() }
+        guard allowed, !finalized else { return }
+        downlinkMissingFrames += missing
+        downlinkMaxSourceIntervalMs = max(downlinkMaxSourceIntervalMs, sourceGapMs)
     }
     func append(_ bytes: [UInt8], uplink: Bool) {
         guard bytes.count == 640, recordAudio || (!uplink && webhook != nil) else { return }
@@ -211,6 +224,10 @@ final class LocalCallCapture {
             "callerArrivalGapCount": callerGaps.count, "callerMaxArrivalGapMs": callerGaps.maxGapMs,
             "assistantArrivalGapCount": assistantGaps.count, "assistantMaxArrivalGapMs": assistantGaps.maxGapMs,
             "arrivalGapInterpretation": "TIMING_ONLY_NOT_PACKET_LOSS",
+            "downlinkProtocolVersion": downlinkProtocol,
+            "downlinkSequenceMissingFrames": downlinkProtocol == 2 ? downlinkMissingFrames as Any : NSNull(),
+            "downlinkMaxPhoneReadIntervalMs": downlinkProtocol == 2 ? downlinkMaxSourceIntervalMs as Any : NSNull(),
+            "downlinkSequenceInterpretation": "FRAMED_STREAM_ONLY_NOT_HARDWARE_SAMPLE_LOSS",
             "offsetReference": "captureObjectCreatedNotPhoneConnected",
             "estimatedConnectToCallerFirstFrameMs": connectionDelay(estimatedConnectionUptime, firstIncomingUptime),
             "observedOffhookToCallerFirstFrameMs": connectionDelay(observedConnectionUptime, firstIncomingUptime),

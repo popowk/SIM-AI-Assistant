@@ -32,7 +32,7 @@ public enum PhoneAudioProtocol {
 
     public static func handshakeStatus(_ response: String?) -> String {
         guard let response else { return "AUDIO_HANDSHAKE_NO_RESPONSE" }
-        if response == "OK" { return "OK" }
+        if response == "OK" || response == "OK2" { return response }
         guard response.hasPrefix("ERR ") else { return "AUDIO_HANDSHAKE_UNEXPECTED" }
         let code = String(response.dropFirst(4))
         guard (2...64).contains(code.count),
