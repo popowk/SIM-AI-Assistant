@@ -463,6 +463,10 @@ final class AssistantModel: ObservableObject {
     // automatic-hangup authority reserved for acknowledged AI answers.
     private var observedRingingSession = ""
     private var observedRingingSequence = 0
+    private var observedConnectionSession = ""
+    private var observedConnectionSequence = -1
+    private var observedConnectionUptime: TimeInterval?
+    private var estimatedConnectionUptime: TimeInterval?
     private var manualPickupFromTrackedRing = false
     private var manualPickupPCMStarts = 0
     private var manualPickupPCMRetryAfter = Date.distantPast
@@ -2370,6 +2374,24 @@ final class AssistantModel: ObservableObject {
             log(.warn, .call, "接通与挂机事件延迟到同一轮才收到，已经错过可用的电话 PCM 时间窗",
                 details: ["diagnosis": "OFFHOOK_IDLED_BEFORE_POLL"])
         }
+        // Track this specific OFFHOOK transition, never reuse a prior call's
+        // timestamp. A phone-relative estimate avoids cross-device clock skew.
+        if snapshot.state == "OFFHOOK" {
+            if observedConnectionSession != snapshot.session || observedConnectionSequence != snapshot.seq {
+                observedConnectionSession = snapshot.session
+                observedConnectionSequence = snapshot.seq
+                let receipt = ProcessInfo.processInfo.systemUptime
+                observedConnectionUptime = receipt
+                let event = snapshot.events.last { $0.seq == snapshot.seq && $0.state == "OFFHOOK" }
+                estimatedConnectionUptime = CallRecordingTiming.estimatedConnectionUptime(
+                    eventMilliseconds: event?.at, snapshotMilliseconds: snapshot.updatedAt, receiptUptime: receipt)
+            }
+        } else {
+            observedConnectionSession = ""
+            observedConnectionSequence = -1
+            observedConnectionUptime = nil
+            estimatedConnectionUptime = nil
+        }
         livePhoneState = snapshot.state
         liveBridgeLastSync = Date()
         if let granted = snapshot.answerPermissionGranted,
@@ -2800,7 +2822,11 @@ final class AssistantModel: ObservableObject {
         let validWebhook = savedWebhook.flatMap { FeishuWebhookSettings.validWebhook($0.webhook) ? $0 : nil }
         let gptEngine = wantsGPTCapture && localReceptionReady && localReceptionEngine?.isReady == true && (localRecordAudio || validWebhook != nil) ? localReceptionEngine : nil
         let capture = (localEngine != nil || gptEngine != nil) && (localRecordAudio || validWebhook != nil)
-            ? LocalCallCapture(recordAudio: localRecordAudio, webhook: validWebhook, gptMode: gptEngine != nil) : nil
+            ? LocalCallCapture(recordAudio: localRecordAudio, webhook: validWebhook, gptMode: gptEngine != nil,
+                observedConnectionUptime: observedConnectionSession == bridgeCursor.session &&
+                    observedConnectionSequence == bridgeCursor.lastSequence ? observedConnectionUptime : nil,
+                estimatedConnectionUptime: observedConnectionSession == bridgeCursor.session &&
+                    observedConnectionSequence == bridgeCursor.lastSequence ? estimatedConnectionUptime : nil) : nil
         let automaticCapture = LocalCaptureConsent.canStartAutomatically(
             configured: capture != nil && preauthorizedCallCapture,
             ownedCall: automaticAnswerAcknowledged && !automaticAnswerSession.isEmpty &&

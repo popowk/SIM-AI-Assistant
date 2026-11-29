@@ -18,6 +18,11 @@ final class LocalCallCapture {
     private var firstOutgoingUptime: TimeInterval?
     private var rejectedFrames = 0
     private let identifier = UUID().uuidString
+    private let observedConnectionUptime: TimeInterval?
+    private let estimatedConnectionUptime: TimeInterval?
+    private lazy var checkpoint = CallRecordingCheckpoint(root: Self.directory, identifier: identifier)
+    private var pendingCaller = Data()
+    private var pendingAssistant = Data()
     private var allowed = false
     private var revoked = false
     private var finalized = false
@@ -27,10 +32,13 @@ final class LocalCallCapture {
     // Existing phone audio helper enforces 180 seconds. A little headroom.
     private let limit = 16_000 * 2 * 185
 
-    init(recordAudio: Bool, webhook: FeishuWebhookSettings?, gptMode: Bool = false) {
+    init(recordAudio: Bool, webhook: FeishuWebhookSettings?, gptMode: Bool = false,
+         observedConnectionUptime: TimeInterval? = nil, estimatedConnectionUptime: TimeInterval? = nil) {
         self.recordAudio = recordAudio
         self.gptMode = gptMode
         self.webhook = webhook
+        self.observedConnectionUptime = observedConnectionUptime
+        self.estimatedConnectionUptime = estimatedConnectionUptime
     }
     var isAuthorized: Bool { gate.lock(); defer { gate.unlock() }; return allowed && !finalized }
     @discardableResult
@@ -45,6 +53,8 @@ final class LocalCallCapture {
         gate.lock()
         allowed = false; revoked = true
         incoming.removeAll(); outgoing.removeAll(); turns.removeAll()
+        pendingCaller.removeAll(); pendingAssistant.removeAll()
+        if recordAudio { checkpoint.discard() }
         gate.unlock()
     }
     func append(_ bytes: [UInt8], uplink: Bool) {
@@ -54,12 +64,24 @@ final class LocalCallCapture {
         let now = ProcessInfo.processInfo.systemUptime
         if uplink {
             if firstOutgoingUptime == nil { firstOutgoingUptime = now }
-            if outgoing.count + bytes.count <= limit { outgoing.append(contentsOf: bytes) }
-            else { rejectedFrames += 1 }
+            if outgoing.count + bytes.count <= limit {
+                outgoing.append(contentsOf: bytes)
+                pendingAssistant.append(contentsOf: bytes)
+                if pendingAssistant.count >= 32_000 {
+                    checkpoint.enqueue(pendingAssistant, uplink: true)
+                    pendingAssistant.removeAll(keepingCapacity: true)
+                }
+            } else { rejectedFrames += 1 }
         } else {
             if firstIncomingUptime == nil { firstIncomingUptime = now }
-            if incoming.count + bytes.count <= limit { incoming.append(contentsOf: bytes) }
-            else { rejectedFrames += 1 }
+            if incoming.count + bytes.count <= limit {
+                incoming.append(contentsOf: bytes)
+                pendingCaller.append(contentsOf: bytes)
+                if pendingCaller.count >= 32_000 {
+                    checkpoint.enqueue(pendingCaller, uplink: false)
+                    pendingCaller.removeAll(keepingCapacity: true)
+                }
+            } else { rejectedFrames += 1 }
         }
     }
     func addTurn(_ heard: String, reply: LocalReceptionPolicy.Reply, spokenText: String? = nil) {
@@ -84,6 +106,9 @@ final class LocalCallCapture {
     func finish(reason: String, receivedFrames: Int, sentFrames: Int) async -> String {
         let payload = take()
         guard let payload else { return "未授权或已停止：未保存、未转发" }
+        // Complete the private recovery spool before the potentially slow
+        // second-pass recognizer. Normal archives remain the source of truth.
+        let checkpointOK = recordAudio ? checkpoint.flush() : false
         let callerPCM = payload.0
         let review: [String]? = recordAudio && !callerPCM.isEmpty
             ? await Task.detached(priority: .utility) { Self.reviewCallerPCM(callerPCM) }.value
@@ -116,20 +141,27 @@ final class LocalCallCapture {
                 try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
                 try Self.write(Self.wav(payload.0), to: dir.appendingPathComponent("caller.wav"))
                 try Self.write(Self.wav(payload.1), to: dir.appendingPathComponent("assistant.wav"))
-                try Self.write(Self.wav(Self.mix(payload.0, payload.1)), to: dir.appendingPathComponent("mixed.wav"))
+                let pads = payload.4
+                let alignedCaller = Data(repeating: 0, count: pads.caller * 640) + payload.0
+                let alignedAssistant = Data(repeating: 0, count: pads.assistant * 640) + payload.1
+                try Self.write(Self.wav(Self.mix(alignedCaller, alignedAssistant)), to: dir.appendingPathComponent("mixed.wav"))
                 try Self.write(Data(text.utf8), to: dir.appendingPathComponent("transcript.txt"))
                 var metadata = payload.3
                 metadata["streamReceivedFrames"] = max(0, receivedFrames)
                 metadata["streamSentFrames"] = max(0, sentFrames)
                 metadata["endReason"] = reason
+                metadata["checkpointStatus"] = checkpointOK ? "FLUSHED" : "UNAVAILABLE_OR_FAILED"
                 metadata["reviewStatus"] = review == nil ? "FAILED_OR_UNAVAILABLE" : (reviewed.isEmpty ? "NO_TEXT" : "COMPLETED")
                 try Self.write(try JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys]),
                     to: dir.appendingPathComponent("recording-info.json"))
                 let rx = payload.0.count / 640, tx = payload.1.count / 640
                 let coverage = rx == 0 || tx == 0 || rx != receivedFrames || tx != sentFrames
                     ? "；存在未保存帧（可能含授权前音频），请查看录音详情" : ""
+                checkpoint.discard()
                 statuses.append(String(format: "录音已保存：来电 %.2f 秒 / 助理 %.2f 秒", Double(rx) * 0.02, Double(tx) * 0.02) + coverage)
-            } catch { statuses.append("本地保存失败，请检查存储权限或空间") }
+            } catch {
+                statuses.append(checkpointOK ? "正式存档失败，已保留本地应急录音，请检查存储空间" : "本地保存失败，请检查存储权限或空间")
+            }
         }
         if let webhook {
             let message = payload.2.isEmpty && reviewed.isEmpty ? text + "（未识别到有效文字）" : text
@@ -138,7 +170,7 @@ final class LocalCallCapture {
         }
         return statuses.joined(separator: "；")
     }
-    private func take() -> (Data, Data, [String], [String: Any])? {
+    private func take() -> (Data, Data, [String], [String: Any], (caller: Int, assistant: Int))? {
         gate.lock(); defer { gate.unlock() }
         guard !finalized else { return nil }
         finalized = true
@@ -147,8 +179,18 @@ final class LocalCallCapture {
             guard let stamp else { return NSNull() }
             return Int(max(0, stamp - beganUptime) * 1000)
         }
+        func connectionDelay(_ start: TimeInterval?, _ first: TimeInterval?) -> Any {
+            guard let start, let first, first >= start else { return NSNull() }
+            return Int((first - start) * 1000)
+        }
+        let pads = CallRecordingTiming.leadingFrames(caller: firstIncomingUptime, assistant: firstOutgoingUptime)
+        if recordAudio {
+            if !pendingCaller.isEmpty { checkpoint.enqueue(pendingCaller, uplink: false) }
+            if !pendingAssistant.isEmpty { checkpoint.enqueue(pendingAssistant, uplink: true) }
+            pendingCaller.removeAll(); pendingAssistant.removeAll()
+        }
         let metadata: [String: Any] = [
-            "schema": 1, "sampleRate": 16000, "frameMilliseconds": 20,
+            "schema": 2, "sampleRate": 16000, "frameMilliseconds": 20,
             "callerFrames": incoming.count / 640, "assistantFrames": outgoing.count / 640,
             "callerDurationMs": incoming.count / 32, "assistantDurationMs": outgoing.count / 32,
             "captureWindowMs": Int(max(0, ProcessInfo.processInfo.systemUptime - beganUptime) * 1000),
@@ -156,9 +198,15 @@ final class LocalCallCapture {
             "callerFirstFrameOffsetMs": offset(firstIncomingUptime),
             "assistantFirstFrameOffsetMs": offset(firstOutgoingUptime),
             "bufferLimitRejectedFrames": rejectedFrames,
-            "offsetReference": "captureObjectCreatedNotPhoneConnected"
+            "offsetReference": "captureObjectCreatedNotPhoneConnected",
+            "estimatedConnectToCallerFirstFrameMs": connectionDelay(estimatedConnectionUptime, firstIncomingUptime),
+            "observedOffhookToCallerFirstFrameMs": connectionDelay(observedConnectionUptime, firstIncomingUptime),
+            "estimatedConnectToAssistantFirstFrameMs": connectionDelay(estimatedConnectionUptime, firstOutgoingUptime),
+            "connectionEstimateMethod": "PHONE_EVENT_RELATIVE_TO_SNAPSHOT_AT_MAC_RECEIPT_NOT_RTT_CORRECTED",
+            "mixedCallerLeadingFrames": pads.caller, "mixedAssistantLeadingFrames": pads.assistant,
+            "mixedAlignment": "FIRST_FRAME_ONLY"
         ]
-        let result = (incoming, outgoing, turns, metadata)
+        let result = (incoming, outgoing, turns, metadata, pads)
         incoming.removeAll(); outgoing.removeAll(); turns.removeAll()
         return result
     }
@@ -249,7 +297,7 @@ final class LocalCallCapture {
         }
         return result
     }
-    private static func wav(_ pcm: Data) -> Data {
+    static func wav(_ pcm: Data) -> Data {
         var d = Data()
         func u16(_ v: UInt16) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
         func u32(_ v: UInt32) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
