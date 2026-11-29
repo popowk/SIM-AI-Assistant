@@ -802,7 +802,7 @@ enum ADBInspector {
 
     /// Sets up a distinct ADB forward for raw cellular audio. No phone state,
     /// contact identifier or raw PCM is captured by this method.
-    static func prepareAudioStream(at selected: String?, jar: URL) -> ADBAudioStreamResult {
+    static func prepareAudioStream(at selected: String?, jar: URL, expectedSerial: String? = nil) -> ADBAudioStreamResult {
         func fail(_ code: String) -> ADBAudioStreamResult { .init(setup: nil, errorCode: code) }
         guard let adb = executable(at: selected) else { return fail("ADB_MISSING") }
         guard jar.pathExtension.lowercased() == "jar",
@@ -815,6 +815,7 @@ enum ADBInspector {
         let authorized = devices.filter { $0.state == "device" }
         guard authorized.count == 1 else { return fail("ADB_DEVICE_COUNT") }
         let serial = authorized[0].serial
+        guard expectedSerial == nil || serial == expectedSerial else { return fail("ADB_DEVICE_CHANGED") }
         let remote = "/data/local/tmp/simai-audio-probe.jar"
         var pushed = false
         var pushFailure = "AUDIO_HELPER_PUSH_FAILED"
@@ -844,6 +845,18 @@ enum ADBInspector {
                          errorCode: "OK")
         default: return fail("ADB_FORWARD_FAILED")
         }
+    }
+
+    /// Reuse the bundled helper on the original, explicitly authorized
+    /// device. Never enumerate/select a replacement phone during recovery.
+    static func reopenAudioStream(_ previous: ADBAudioStreamSetup) -> ADBAudioStreamSetup? {
+        guard case .completed(0, let output) = run(previous.executable,
+                args: ["-s", previous.serial, "forward", "tcp:0", "tcp:18765"], timeout: 5),
+              let port = Int(output.trimmingCharacters(in: .whitespacesAndNewlines)),
+              (1024...65535).contains(port) else { return nil }
+        let secret = (0..<32).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+        return ADBAudioStreamSetup(executable: previous.executable, serial: previous.serial,
+                                   localPort: port, secret: secret)
     }
 
     static func closeAudioStream(_ session: ADBAudioStreamSetup) {

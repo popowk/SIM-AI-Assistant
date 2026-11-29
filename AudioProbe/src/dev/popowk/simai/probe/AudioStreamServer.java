@@ -13,6 +13,8 @@ import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.InetSocketAddress;
+import java.util.function.BooleanSupplier;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -45,16 +47,28 @@ public final class AudioStreamServer {
                 InputStream input = client.getInputStream();
                 OutputStream output = client.getOutputStream();
                 String request = readHeader(input);
-                int protocol = ("SIMAI_AUDIO_3 " + secret).equals(request) ? 3 :
+                boolean guarded = ("SIMAI_AUDIO_3_GUARDED " + secret).equals(request);
+                int protocol = guarded || ("SIMAI_AUDIO_3 " + secret).equals(request) ? 3 :
                         ("SIMAI_AUDIO_2 " + secret).equals(request) ? 2 :
                         ("SIMAI_AUDIO_1 " + secret).equals(request) ? 1 : 0;
                 if (protocol == 0) {
                     output.write("ERR AUTH\n".getBytes(StandardCharsets.US_ASCII));
                     return;
                 }
+                BooleanSupplier callGuard = null;
+                if (guarded) {
+                    String[] fields = readHeader(input).split(" ", -1);
+                    if (fields.length != 3 || !fields[0].matches("[a-fA-F0-9-]{36}") ||
+                            !fields[1].matches("[1-9][0-9]{0,9}") ||
+                            !fields[2].matches("[a-f0-9]{64}")) {
+                        output.write("ERR CALL_GUARD_INVALID\n".getBytes(StandardCharsets.US_ASCII));
+                        return;
+                    }
+                    callGuard = () -> verifyOwnedCall(fields[0], fields[1], fields[2]);
+                }
                 serveConnected(input, output, () -> {
                     try { client.close(); } catch (Exception ignored) {}
-                }, protocol);
+                }, protocol, callGuard);
             }
         }
     }
@@ -88,10 +102,15 @@ public final class AudioStreamServer {
     }
 
     public static void serveConnected(InputStream input, OutputStream output, Runnable closeTransport, int protocol) throws Exception {
+        serveConnected(input, output, closeTransport, protocol, null);
+    }
+
+    private static void serveConnected(InputStream input, OutputStream output, Runnable closeTransport,
+                                       int protocol, BooleanSupplier callGuard) throws Exception {
     String phase = "CALL_MODE";
     boolean acknowledged = false;
     try {
-    if (!inRealCall()) {
+    if (!inRealCall() || (callGuard != null && !callGuard.getAsBoolean())) {
         output.write("ERR NOT_IN_CALL\n".getBytes(StandardCharsets.US_ASCII));
         return;
     }
@@ -154,7 +173,11 @@ public final class AudioStreamServer {
             return;
         }
         phase = "HANDSHAKE_ACK";
-        output.write((protocol == 3 ? "OK3\n" : protocol == 2 ? "OK2\n" : "OK\n").getBytes(StandardCharsets.US_ASCII));
+        if (callGuard != null && !callGuard.getAsBoolean()) {
+            output.write("ERR CALL_GUARD_REJECTED\n".getBytes(StandardCharsets.US_ASCII));
+            return;
+        }
+        output.write((callGuard != null ? "OK3G\n" : protocol == 3 ? "OK3\n" : protocol == 2 ? "OK2\n" : "OK\n").getBytes(StandardCharsets.US_ASCII));
         output.flush();
         acknowledged = true;
 
@@ -162,6 +185,23 @@ public final class AudioStreamServer {
         AtomicBoolean running = new AtomicBoolean(true);
         AtomicInteger acceptedUplinkFrames = new AtomicInteger();
         long deadline = SystemClock.elapsedRealtime() + MAX_DURATION_MS;
+        Thread watchdog = null;
+        if (callGuard != null) {
+            watchdog = new Thread(() -> {
+                try {
+                    while (running.get() && SystemClock.elapsedRealtime() < deadline) {
+                        if (!callGuard.getAsBoolean()) break;
+                        Thread.sleep(250);
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    running.set(false);
+                    closeTransport.run();
+                }
+            }, "SIMAI-USB-CallGuard");
+            watchdog.setDaemon(true);
+            watchdog.start();
+        }
         Thread rx = new Thread(() -> {
             byte[] frame = new byte[FRAME_BYTES];
             try {
@@ -173,13 +213,13 @@ public final class AudioStreamServer {
                         offset += n;
                     }
                     int written = 0;
-                    while (written < frame.length) {
+                    while (written < frame.length && running.get()) {
                         int n = injectionTrack.write(frame, written,
                                 frame.length - written, AudioTrack.WRITE_BLOCKING);
                         if (n <= 0) throw new IllegalStateException("UPLINK_WRITE");
                         written += n;
                     }
-                    acceptedUplinkFrames.incrementAndGet();
+                    if (written == frame.length) acceptedUplinkFrames.incrementAndGet();
                 }
             } catch (Exception ignored) {
                 // Socket closure, phone hang-up or Mac stop; never print audio.
@@ -208,7 +248,7 @@ public final class AudioStreamServer {
                     if (n == 0) continue;
                     offset += n;
                 }
-                if (offset == frame.length) {
+                if (offset == frame.length && running.get()) {
                     if (protocol >= 2) {
                         packets.writeInt(sequence++);
                         packets.writeInt((int) (SystemClock.elapsedRealtime() - frameOrigin));
@@ -222,6 +262,7 @@ public final class AudioStreamServer {
         } finally {
             running.set(false);
             closeTransport.run();
+            if (watchdog != null) watchdog.interrupt();
             try { rx.join(1500); } catch (InterruptedException ignored) {}
         }
     } finally {
@@ -257,18 +298,42 @@ public final class AudioStreamServer {
         return "ANDROID_EXCEPTION";
     }
 
+    /** A private loopback request to the Companion; no secret appears in
+     * command arguments, logs, URLs or the response body. */
+    private static boolean verifyOwnedCall(String session, String sequence, String token) {
+        try (Socket check = new Socket()) {
+            check.connect(new InetSocketAddress("127.0.0.1", 18764), 700);
+            check.setSoTimeout(700);
+            String request = "GET /audio/guard HTTP/1.1\r\nHost: 127.0.0.1\r\n" +
+                    "X-SIMAI-Token: " + token + "\r\nX-SIMAI-Expected-Session: " + session +
+                    "\r\nX-SIMAI-Expected-Sequence: " + sequence + "\r\nConnection: close\r\n\r\n";
+            check.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+            InputStream input = check.getInputStream();
+            byte[] line = new byte[64];
+            int count = 0;
+            while (count < line.length) {
+                int next = input.read();
+                if (next < 0) return false;
+                if (next == '\n') {
+                    return "HTTP/1.1 200 OK\r".equals(new String(line, 0, count, StandardCharsets.US_ASCII));
+                }
+                line[count++] = (byte) next;
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
     private static String readHeader(InputStream stream) throws Exception {
-        byte[] data = new byte[90];
+        byte[] data = new byte[160];
         int used = 0;
         while (used < data.length) {
             int c = stream.read();
-            if (c < 0) break;
-            if (c == '\n') break;
+            if (c < 0) return "";
+            if (c == '\n') return new String(data, 0, used, StandardCharsets.US_ASCII);
             if (c < 32 || c > 126) return "";
             data[used++] = (byte) c;
         }
-        return used < data.length
-                ? new String(data, 0, used, StandardCharsets.US_ASCII) : "";
+        return "";
     }
 
     private static boolean inRealCall() throws Exception {

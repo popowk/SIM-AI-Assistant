@@ -2879,10 +2879,10 @@ final class AssistantModel: ObservableObject {
                                       localReception: localEngine, localCapture: capture,
                                       gptCaptureEngine: gptEngine,
                                       capturePreauthorized: automaticCapture,
-                                      allowOwnedLocalReconnect: localEngine != nil && useShizukuWiFi &&
+                                      allowOwnedLocalReconnect: localEngine != nil && (useShizukuWiFi || bridgeLink != nil) &&
                                           automaticAnswerAcknowledged && automaticAnswerSession == bridgeCursor.session &&
                                           automaticOffhookSequence == bridgeCursor.lastSequence,
-                                      allowOwnedGPTReconnect: localEngine == nil && useShizukuWiFi &&
+                                      allowOwnedGPTReconnect: localEngine == nil && (useShizukuWiFi || bridgeLink != nil) &&
                                           autoCallAudioRequested && automaticAnswerAcknowledged &&
                                           automaticAnswerSession == bridgeCursor.session &&
                                           automaticOffhookSequence == bridgeCursor.lastSequence &&
@@ -3137,7 +3137,7 @@ final class AssistantModel: ObservableObject {
             }
         }
         voiceStream = stream
-        stream.start(adb: selectedADBPath, jar: jar, wifi: wifiAudio, callSession: bridgeCursor.session, callSequence: bridgeCursor.lastSequence)
+        stream.start(adb: selectedADBPath, jar: jar, wifi: wifiAudio, usbLink: useShizukuWiFi ? nil : bridgeLink, callSession: bridgeCursor.session, callSequence: bridgeCursor.lastSequence)
     }
 
     /// Local, opt-in PCM routing to BlackHole 2ch, without any ChatGPT API.

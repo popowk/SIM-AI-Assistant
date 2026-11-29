@@ -522,6 +522,17 @@ final class PhoneEventBridge {
             }
             return;
         }
+        // USB helper recovery is authorized only for the original active
+        // OFFHOOK event. This endpoint cannot answer or modify a call.
+        if (!secure && first.startsWith("GET /audio/guard HTTP/1.")) {
+            boolean sameCall;
+            synchronized (this) {
+                sameCall = active && session.equals(expectedSession) &&
+                        sequence == expectedSequence && "OFFHOOK".equals(lastState);
+            }
+            reply(client, sameCall ? 200 : 409, "{}");
+            return;
+        }
         if (secure && first.startsWith("POST /audio/open HTTP/1.")) {
             boolean sameCall;
             synchronized (this) {
