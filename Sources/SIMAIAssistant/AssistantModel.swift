@@ -182,7 +182,7 @@ final class AssistantModel: ObservableObject {
     @Published var localGoodbye = UserDefaults.standard.string(forKey: "SIMAI_LOCAL_GOODBYE") ?? "好的，我会帮你转告王先生，再见。" {
         didSet { UserDefaults.standard.set(localGoodbye, forKey: "SIMAI_LOCAL_GOODBYE") }
     }
-    @Published var silenceHangupSeconds = max(0, min(60, UserDefaults.standard.object(forKey: "SIMAI_SILENCE_HANGUP") as? Int ?? 0)) {
+    @Published var silenceHangupSeconds = SilenceHangupPolicy.normalized(UserDefaults.standard.object(forKey: "SIMAI_SILENCE_HANGUP") as? Int ?? 0) {
         didSet { UserDefaults.standard.set(silenceHangupSeconds, forKey: "SIMAI_SILENCE_HANGUP") }
     }
     @Published private(set) var localModelStatus = LocalModelStore.filesPresent ? "模型已缓存" : "模型未下载"
@@ -300,8 +300,8 @@ final class AssistantModel: ObservableObject {
     @Published var reproductionNotes = ""
     @Published var exportOpen = false
 
-    let version = "0.4.57"
-    let buildNumber = "74"
+    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+    let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
     @Published private(set) var phoneDiagnosticsCollecting = false
     @Published private(set) var phoneDiagnosticsStatus = "导出时自动读取手机日志"
     @Published private(set) var phoneDiagnosticsPreview = ""

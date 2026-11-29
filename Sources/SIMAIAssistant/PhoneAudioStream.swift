@@ -545,7 +545,7 @@ final class PhoneAudioStream {
         self.localReception = localReception
         self.localCapture = localCapture
         self.gptCaptureEngine = gptCaptureEngine
-        self.silenceSeconds = max(0, min(60, silenceSeconds))
+        self.silenceSeconds = SilenceHangupPolicy.normalized(silenceSeconds)
         self.onEvent = onEvent
         self.microphone = LiveMacMicrophone(queue: microphoneQueue)
     }
