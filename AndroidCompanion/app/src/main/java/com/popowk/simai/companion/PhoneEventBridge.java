@@ -454,6 +454,7 @@ final class PhoneEventBridge {
         String accessToken = "";
         String expectedSession = "";
         boolean manualAnswer = false;
+        boolean sequencedAudio = false;
         int expectedSequence = -1;
         int contentLength = -1;
         String contentType = "";
@@ -470,6 +471,8 @@ final class PhoneEventBridge {
                 accessToken = line.substring("x-simai-token:".length()).trim();
             else if (lower.startsWith("x-simai-expected-session:"))
                 expectedSession = line.substring("x-simai-expected-session:".length()).trim();
+            else if (lower.startsWith("x-simai-audio-protocol:"))
+                sequencedAudio = "2".equals(line.substring("x-simai-audio-protocol:".length()).trim());
             else if (lower.startsWith("x-simai-answer-mode:"))
                 manualAnswer = "manual".equals(line.substring("x-simai-answer-mode:".length()).trim());
             else if (lower.startsWith("x-simai-expected-sequence:")) {
@@ -535,7 +538,7 @@ final class PhoneEventBridge {
                             session.equals(guardedSession) && sequence == guardedSequence &&
                             "OFFHOOK".equals(lastState);
                 }
-            });
+            }, sequencedAudio);
             return;
         }
         if (secure && first.startsWith("POST /sms/")) {

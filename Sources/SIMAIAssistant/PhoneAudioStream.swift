@@ -810,6 +810,7 @@ final class PhoneAudioStream {
         var fd: Int32 = -1
         var attempts = 0
         var ready = false
+        var sequenced = false
         if let wifi {
             report(.status("正在通过 Shizuku 安全 Wi-Fi 建立电话音频……"))
             guard !isClosed, let (candidate, header) = wifi.openAudio(session: callSession, sequence: callSequence) else {
@@ -826,7 +827,10 @@ final class PhoneAudioStream {
                 switch Self.readHandshake(candidate, partial: &partial) {
                 case .line(let response):
                     reason = PhoneAudioProtocol.handshakeStatus(response)
-                    if reason == "OK" { fd = candidate; ready = true; reason = "STREAM_DISCONNECTED" }
+                    if reason == "OK" || reason == "OK2" {
+                        sequenced = reason == "OK2"
+                        fd = candidate; ready = true; reason = "STREAM_DISCONNECTED"
+                    }
                     break wifiHandshake
                 case .timeout: continue
                 case .closed, .invalid: reason = "SHIZUKU_AUDIO_HANDSHAKE_FAILED"; break wifiHandshake
@@ -861,7 +865,7 @@ final class PhoneAudioStream {
         gate.unlock()
 
         report(.status("Android 音频进程已启动，正在等待服务就绪……"))
-        let hello = Array("SIMAI_AUDIO_1 \(target.secret)\n".utf8)
+        let hello = Array("SIMAI_AUDIO_2 \(target.secret)\n".utf8)
         let deadline = Date().addingTimeInterval(16)
         reason = "AUDIO_HANDSHAKE_NO_RESPONSE"
 
@@ -895,7 +899,8 @@ final class PhoneAudioStream {
                     switch Self.readHandshake(candidate, partial: &partial) {
                     case .line(let response):
                         let parsed = PhoneAudioProtocol.handshakeStatus(response)
-                        if parsed == "OK" {
+                        if parsed == "OK" || parsed == "OK2" {
+                            sequenced = parsed == "OK2"
                             fd = candidate
                             ready = true
                             reason = "STREAM_DISCONNECTED"
@@ -984,11 +989,26 @@ final class PhoneAudioStream {
         var downlinkWindowRMS = 0.0
         var silence = CallerSilenceTracker(seconds: silenceSeconds)
         var arrivalGaps = PCMGapTracker()
+        var sequenceTracker = PCMSequenceTracker()
+        localCapture?.setDownlinkProtocol(sequenced ? 2 : 1)
         while !isClosed && !CallAudioSessionPolicy.reachedLimit(start: started, now: ProcessInfo.processInfo.systemUptime) {
-            guard let frame = Self.readExact(fd, count: 640, shouldContinue: { !self.isClosed &&
+            guard let packet = Self.readExact(fd, count: sequenced ? PCMSequenceTracker.packetBytes : 640, shouldContinue: { !self.isClosed &&
                 !CallAudioSessionPolicy.reachedLimit(start: started, now: ProcessInfo.processInfo.systemUptime) }) else {
                 reason = "AUDIO_REMOTE_CLOSED"
                 break
+            }
+            let frame: [UInt8]
+            if sequenced {
+                guard let header = PCMSequenceTracker.header(packet),
+                      let gap = sequenceTracker.observe(sequence: header.sequence, elapsedMs: header.elapsedMs) else {
+                    reason = "AUDIO_SEQUENCE_INVALID"
+                    break
+                }
+                if gap > 0 { silence = CallerSilenceTracker(seconds: silenceSeconds) }
+                localCapture?.noteDownlinkSequence(missing: gap, sourceGapMs: sequenceTracker.maxSourceIntervalMs)
+                frame = Array(packet.dropFirst(8))
+            } else {
+                frame = packet
             }
             // Compute a non-content audio level only. No voice or samples
             // are retained in diagnostics or transmitted outside this app.

@@ -7,6 +7,7 @@ import android.media.AudioTrack;
 import android.media.MediaRecorder;
 import android.os.SystemClock;
 import java.io.InputStream;
+import java.io.DataOutputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.net.InetAddress;
@@ -19,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Explicit opt-in, disposable 16 kHz mono PCM16 full-duplex cellular audio bridge.
  * Only binds 127.0.0.1, reached through user's already-authorized ADB forwarding.
  * Phone numbers, caller details, audio samples and session secret are NEVER logged.
- * Duration is hard-capped to three minutes; no automatic call answering.
+ * Duration is bounded; no automatic call answering.
  */
 public final class AudioStreamServer {
     static final int PORT = 18765;
@@ -43,13 +44,14 @@ public final class AudioStreamServer {
                 InputStream input = client.getInputStream();
                 OutputStream output = client.getOutputStream();
                 String request = readHeader(input);
-                if (!("SIMAI_AUDIO_1 " + secret).equals(request)) {
+                boolean sequenced = ("SIMAI_AUDIO_2 " + secret).equals(request);
+                if (!sequenced && !("SIMAI_AUDIO_1 " + secret).equals(request)) {
                     output.write("ERR AUTH\n".getBytes(StandardCharsets.US_ASCII));
                     return;
                 }
                 serveConnected(input, output, () -> {
                     try { client.close(); } catch (Exception ignored) {}
-                });
+                }, sequenced);
             }
         }
     }
@@ -75,6 +77,10 @@ public final class AudioStreamServer {
     /** Reused only through an already authorized Shizuku Binder socket pair.
      * No network listener or credentials are created by this entry point. */
     public static void serveConnected(InputStream input, OutputStream output, Runnable closeTransport) throws Exception {
+        serveConnected(input, output, closeTransport, false);
+    }
+
+    public static void serveConnected(InputStream input, OutputStream output, Runnable closeTransport, boolean sequenced) throws Exception {
     String phase = "CALL_MODE";
     boolean acknowledged = false;
     try {
@@ -141,7 +147,7 @@ public final class AudioStreamServer {
             return;
         }
         phase = "HANDSHAKE_ACK";
-        output.write("OK\n".getBytes(StandardCharsets.US_ASCII));
+        output.write((sequenced ? "OK2\n" : "OK\n").getBytes(StandardCharsets.US_ASCII));
         output.flush();
         acknowledged = true;
 
@@ -177,6 +183,11 @@ public final class AudioStreamServer {
         rx.setDaemon(true);
         rx.start();
         byte[] frame = new byte[FRAME_BYTES];
+        int sequence = 0;
+        // Header is network byte order. Timestamp is elapsed time when a
+        // complete frame has been read, not a hardware sample timestamp.
+        long frameOrigin = SystemClock.elapsedRealtime();
+        DataOutputStream packets = new DataOutputStream(output);
         try {
             while (running.get() && SystemClock.elapsedRealtime() < deadline) {
                 if (!inRealCall()) break;
@@ -188,7 +199,13 @@ public final class AudioStreamServer {
                     if (n == 0) continue;
                     offset += n;
                 }
-                if (offset == frame.length) output.write(frame);
+                if (offset == frame.length) {
+                    if (sequenced) {
+                        packets.writeInt(sequence++);
+                        packets.writeInt((int) (SystemClock.elapsedRealtime() - frameOrigin));
+                        packets.write(frame);
+                    } else output.write(frame);
+                }
             }
         } catch (Exception ignored) {
             // All failures close the socket and release both tracks.

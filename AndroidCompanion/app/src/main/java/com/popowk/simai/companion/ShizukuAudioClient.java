@@ -157,10 +157,10 @@ final class ShizukuAudioClient {
         return enabled && verified && ShizukuTelephonyBridge.isReady() &&
                 current != null && current.asBinder().isBinderAlive();
     }
-    boolean start(ParcelFileDescriptor fd) {
+    boolean start(ParcelFileDescriptor fd, boolean sequenced) {
         IShizukuAudio current = service;
         if (!ready() || current == null) return false;
-        try { return current.startAudio(fd); } catch (Throwable ignored) { return false; }
+        try { return sequenced ? current.startAudioV2(fd) : current.startAudio(fd); } catch (Throwable ignored) { return false; }
     }
     void stop() { reconcile(false); }
 }
