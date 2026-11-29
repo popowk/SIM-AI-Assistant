@@ -20,12 +20,14 @@ import javax.net.ssl.*;
 final class SecurePhoneBridge {
     static final int PORT = 18766;
     private static final String PREFS = "simai_secure_wifi";
-    private static final String ALIAS = "simai_wifi_server_v1";
+    // Independent of the permanent APK signer. Migrate the LAN certificate once.
+    private static final String ALIAS = "simai_wifi_server_ec_v2";
     private static final String BOOTSTRAP = "wifi-trust-private";
     private volatile String serverPin = "";
     private volatile String stage = "WAITING";
     private long nextStatusLog;
     private long nextHandshakeLog;
+    private long nextStartAttempt;
     interface Handler { void handle(Socket socket) throws Exception; }
     private final Context context;
     private final Handler handler;
@@ -51,11 +53,10 @@ final class SecurePhoneBridge {
         KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
         ks.load(null);
         if (!ks.containsAlias(ALIAS)) {
-            KeyPairGenerator g = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore");
+            KeyPairGenerator g = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
             g.initialize(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN | KeyProperties.PURPOSE_VERIFY)
-                .setKeySize(2048)
+                .setAlgorithmParameterSpec(new java.security.spec.ECGenParameterSpec("secp256r1"))
                 .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
-                .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS)
                 .setCertificateSubject(new javax.security.auth.x500.X500Principal("CN=SIM AI Companion"))
                 .setCertificateNotBefore(new Date(System.currentTimeMillis() - 86400000L))
                 .setCertificateNotAfter(new Date(System.currentTimeMillis() + 315360000000L))
@@ -130,7 +131,7 @@ final class SecurePhoneBridge {
             Arrays.copyOf(raw, raw.length, java.security.cert.X509Certificate[].class);
         return new X509ExtendedKeyManager() {
             private boolean supported(String type) {
-                return "RSA".equalsIgnoreCase(type) || "RSASSA-PSS".equalsIgnoreCase(type);
+                return "EC".equalsIgnoreCase(type);
             }
             @Override public String[] getClientAliases(String t, Principal[] i) { return null; }
             @Override public String chooseClientAlias(String[] t, Principal[] i, Socket socket) { return null; }
@@ -150,6 +151,73 @@ final class SecurePhoneBridge {
         };
     }
 
+    // Prove the phone's own provider can present the exact certificate and
+    // complete a real TLS handshake before announcing the LAN endpoint.
+    private static void selfTest(SSLContext serverContext) throws Exception {
+        final Certificate expected = keyStore().getCertificate(ALIAS);
+        final byte[] pin = MessageDigest.getInstance("SHA-256").digest(expected.getEncoded());
+        SSLContext clientContext = SSLContext.getInstance("TLS");
+        clientContext.init(null, new TrustManager[]{new X509TrustManager() {
+            @Override public java.security.cert.X509Certificate[] getAcceptedIssuers() {
+                return new java.security.cert.X509Certificate[0];
+            }
+            @Override public void checkClientTrusted(java.security.cert.X509Certificate[] chain, String auth)
+                throws java.security.cert.CertificateException {
+                throw new java.security.cert.CertificateException("CLIENT_NOT_ALLOWED");
+            }
+            @Override public void checkServerTrusted(java.security.cert.X509Certificate[] chain, String auth)
+                throws java.security.cert.CertificateException {
+                try {
+                    if (chain == null || chain.length == 0 || !MessageDigest.isEqual(pin,
+                            MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded())))
+                        throw new java.security.cert.CertificateException("PIN_MISMATCH");
+                } catch (GeneralSecurityException failure) {
+                    throw new java.security.cert.CertificateException("PIN_CHECK", failure);
+                }
+            }
+        }}, new SecureRandom());
+        java.net.InetAddress loopback = java.net.InetAddress.getByName("127.0.0.1");
+        try (SSLServerSocket listener = (SSLServerSocket) serverContext.getServerSocketFactory()
+                .createServerSocket(0, 1, loopback)) {
+            listener.setEnabledProtocols(new String[]{"TLSv1.2", "TLSv1.3"});
+            listener.setSoTimeout(4000);
+            FutureTask<Boolean> serverTest = new FutureTask<>(() -> {
+                try (SSLSocket accepted = (SSLSocket) listener.accept()) {
+                    accepted.setSoTimeout(4000);
+                    accepted.startHandshake();
+                    return accepted.getInputStream().read() == 42;
+                }
+            });
+            Thread thread = new Thread(serverTest, "SIMAI-TLS-SelfTest");
+            thread.setDaemon(true); thread.start();
+            try (SSLSocket client = (SSLSocket) clientContext.getSocketFactory().createSocket()) {
+                client.setEnabledProtocols(new String[]{"TLSv1.2", "TLSv1.3"});
+                client.connect(new java.net.InetSocketAddress(loopback, listener.getLocalPort()), 3000);
+                client.setSoTimeout(4000);
+                client.startHandshake();
+                client.getOutputStream().write(42); client.getOutputStream().flush();
+                if (!serverTest.get(5, TimeUnit.SECONDS)) throw new SSLException("SELFTEST_FAILED");
+            } finally { serverTest.cancel(true); }
+        }
+    }
+
+    private static String handshakeReason(Throwable error) {
+        String text = "";
+        for (int i = 0; error != null && i < 5; i++, error = error.getCause()) {
+            text += " " + String.valueOf(error.getMessage()).toLowerCase(Locale.US);
+        }
+        if (text.contains("signature algorithm") || text.contains("signature scheme") ||
+                text.contains("no suitable signature")) return "SIGNATURE";
+        if (text.contains("private key") || text.contains("keystore") ||
+                text.contains("key operation") || text.contains("signing failed")) return "KEY";
+        if (text.contains("certificate") || text.contains("unknown ca")) return "CERTIFICATE";
+        if (text.contains("cipher") || text.contains("no shared")) return "CIPHER";
+        if (text.contains("protocol version") || text.contains("unsupported protocol")) return "PROTOCOL";
+        if (text.contains("timed out") || text.contains("timeout")) return "TIMEOUT";
+        if (text.contains("closed") || text.contains("eof") || text.contains("reset")) return "CLOSED";
+        return "OTHER";
+    }
+
     synchronized void reconcile() {
         if (!enabled()) {
             stage = isEnabled(context) ? "WAIT_SHIZUKU" : "DISABLED";
@@ -160,12 +228,18 @@ final class SecurePhoneBridge {
         audio.reconcile(true);
         if (server != null && !server.isClosed()) { reportStatus(); return; }
         if (server != null) stop();
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now < nextStartAttempt) { reportStatus(); return; }
+        nextStartAttempt = now + 10000;
         try {
-            stage = "TRUST";
-            serverPin = prepareTrust(context);
             stage = "KEY_MANAGER";
             SSLContext tls = SSLContext.getInstance("TLS");
             tls.init(new KeyManager[]{serverKeyManager()}, null, new SecureRandom());
+            stage = "SELF_TEST";
+            selfTest(tls);
+            AndroidDiagnostics.event(context, "WIFI_TLS_SELF_TEST", "result=OK");
+            stage = "TRUST";
+            serverPin = prepareTrust(context);
             stage = "BIND";
             SSLServerSocket listener = (SSLServerSocket) tls.getServerSocketFactory().createServerSocket(PORT, 8);
             listener.setEnabledProtocols(new String[]{"TLSv1.2", "TLSv1.3"});
@@ -188,12 +262,13 @@ final class SecurePhoneBridge {
                                     client.startHandshake();
                                     if (enabled() && server == listener) handler.handle(client);
                                 } catch (Exception failure) {
-                                    long now = android.os.SystemClock.elapsedRealtime();
+                                    long failedAt = android.os.SystemClock.elapsedRealtime();
                                     synchronized (SecurePhoneBridge.this) {
-                                        if (now >= nextHandshakeLog) {
-                                            nextHandshakeLog = now + 5000;
+                                        if (failedAt >= nextHandshakeLog) {
+                                            nextHandshakeLog = failedAt + 5000;
                                             AndroidDiagnostics.event(context, "WIFI_TLS_CLIENT_FAILURE",
-                                                "error=" + failure.getClass().getSimpleName());
+                                                "error=" + failure.getClass().getSimpleName() +
+                                                " tlsReason=" + handshakeReason(failure));
                                         }
                                     }
                                 } finally { clients.remove(socket); }
@@ -213,6 +288,9 @@ final class SecurePhoneBridge {
             accept.setDaemon(true); accept.start();
         } catch (Exception failed) {
             String failedStage = stage;
+            AndroidDiagnostics.event(context, "WIFI_TLS_START_FAILURE",
+                "stage=" + failedStage + " error=" + failed.getClass().getSimpleName() +
+                " tlsReason=" + handshakeReason(failed));
             stop();
             stage = failedStage + "_" + failed.getClass().getSimpleName();
             reportStatus();

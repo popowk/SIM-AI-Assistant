@@ -15,8 +15,26 @@ import java.lang.reflect.Field;
  * Inspired by scrcpy and the Apache-2.0/MIT PhoneBridge implementation;
  * see THIRD_PARTY_NOTICES.md. No root, service installation, or privilege escalation.
  */
-final class ProbeRuntime {
+public final class ProbeRuntime {
     private static Context context;
+
+    /** Shizuku owns its process bootstrap. Never replace its ActivityThread. */
+    public static synchronized void initializeUserService() throws Exception {
+        if (context != null) return;
+        Class<?> at = Class.forName("android.app.ActivityThread");
+        java.lang.reflect.Method current = at.getDeclaredMethod("currentActivityThread");
+        current.setAccessible(true);
+        Object existing = current.invoke(null);
+        if (existing == null) {
+            context(); // Bare app_process, identical to the known USB helper.
+            return;
+        }
+        java.lang.reflect.Method systemContext = at.getDeclaredMethod("getSystemContext");
+        systemContext.setAccessible(true);
+        Context system = (Context) systemContext.invoke(existing);
+        if (system == null) throw new IllegalStateException("NO_SYSTEM_CONTEXT");
+        context = new ShellContext(system);
+    }
     static synchronized Context context() throws Exception {
         if (context != null) return context;
         if (Looper.getMainLooper() == null) Looper.prepareMainLooper();

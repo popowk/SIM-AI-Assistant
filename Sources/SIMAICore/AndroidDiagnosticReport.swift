@@ -19,11 +19,16 @@ public struct AndroidDiagnosticEntry: Codable, Equatable {
             "WIFI_LOCK_FAILED", "CALL_STATE", "TASK_REMOVED", "TRIM_MEMORY", "SERVICE_DESTROY",
             "ACTIVITY_CREATE", "ACTIVITY_RESUME", "ACTIVITY_PAUSE", "USER_STOP_MONITOR",
             "PHONE_BROADCAST", "BROADCAST_WAKE_REQUESTED", "BROADCAST_WAKE_DENIED",
-            "BRIDGE_STARTED", "ANSWER_RESULT", "SNAPSHOT_HEARTBEAT", "SNAPSHOT_WRITE_FAILED"
+            "BRIDGE_STARTED", "ANSWER_RESULT", "SNAPSHOT_HEARTBEAT", "SNAPSHOT_WRITE_FAILED",
+            "WIFI_TLS_STATUS", "WIFI_TLS_SELF_TEST", "WIFI_TLS_START_FAILURE", "WIFI_TLS_CLIENT_FAILURE",
+            "WIFI_AUTH_REJECTED", "SHIZUKU_AUDIO_PROBE", "SHIZUKU_AUDIO_BIND_FAILURE",
+            "WIRELESS_WORKER_FAILED", "USB_BRIDGE_LISTENING", "USB_BRIDGE_RETRY",
+            "MONITOR_START_REQUEST_FAILED", "INITIAL_STATE_QUERY_FAILED", "CALL_CALLBACK_REGISTERED"
         ]
         let keys: Set<String> = ["sdk","version","reason","status","importance","exitWallMs","error",
             "interactive","locked","idle","powerSave","ignoreBatteryOpt","backgroundRestricted",
-            "cpuLock","wifiLock","running","flags","startId","state","level","transport","result","active","actual"]
+            "cpuLock","wifiLock","running","flags","startId","state","level","transport","result","active","actual",
+            "enabled","shizuku","listening","audio","trust","authorized","stage","tlsReason"]
         return text.split(whereSeparator: \.isNewline).prefix(2000).compactMap { line in
             guard line.utf8.count < 900,
                   let entry = try? JSONDecoder().decode(Self.self, from: Data(line.utf8)),
@@ -35,14 +40,19 @@ public struct AndroidDiagnosticEntry: Codable, Equatable {
                 guard parts.count == 2, keys.contains(String(parts[0])),
                       parts[1].range(of: "^[A-Za-z0-9_.-]{1,80}$", options: .regularExpression) != nil else { return nil }
                 let k = String(parts[0]), v = String(parts[1])
-                if ["interactive","locked","idle","powerSave","ignoreBatteryOpt","backgroundRestricted","cpuLock","wifiLock","running","active"].contains(k),
+                if ["interactive","locked","idle","powerSave","ignoreBatteryOpt","backgroundRestricted","cpuLock","wifiLock","running","active","enabled","shizuku","listening","audio","trust","authorized"].contains(k),
                    !["true","false"].contains(v) { return nil }
                 if ["sdk","reason","status","importance","exitWallMs","flags","startId","level"].contains(k),
                    Int64(v) == nil { return nil }
                 if ["state","actual"].contains(k), !["IDLE","RINGING","OFFHOOK","UNKNOWN"].contains(v) { return nil }
                 if k == "version", v != "unknown", v.range(of: "^[0-9]+\\.[0-9]+\\.[0-9]+$", options: .regularExpression) == nil { return nil }
                 if k == "error", v.range(of: "^[A-Za-z_]{1,80}$", options: .regularExpression) == nil { return nil }
-                if ["result","transport"].contains(k), v.range(of: "^[A-Z_]{1,60}$", options: .regularExpression) == nil { return nil }
+                if k == "result" && entry.event == "SHIZUKU_AUDIO_PROBE" {
+                    guard let code = Int(v), (-1...8).contains(code) else { return nil }
+                } else if ["result","transport"].contains(k),
+                          v.range(of: "^[A-Z_]{1,60}$", options: .regularExpression) == nil { return nil }
+                if k == "stage", v.range(of: "^[A-Za-z_]{1,80}$", options: .regularExpression) == nil { return nil }
+                if k == "tlsReason", !["SIGNATURE","KEY","CERTIFICATE","CIPHER","PROTOCOL","TIMEOUT","CLOSED","OTHER"].contains(v) { return nil }
             }
             return entry
         }
