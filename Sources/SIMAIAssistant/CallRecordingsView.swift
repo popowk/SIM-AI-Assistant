@@ -2,6 +2,7 @@
 import Foundation
 import SwiftUI
 import AVFoundation
+import Combine
 
 /// Browses completed local archives only. Never auto-uploads or opens
 /// incomplete emergency recordings; those remain in the recording directory.
@@ -106,6 +107,7 @@ struct CallRecordingsView: View {
                   let values = try? folder.resourceValues(forKeys: keys),
                   values.isDirectory == true, values.isSymbolicLink == false,
                   safeFile(folder, name: "mixed.wav") != nil,
+                  safeFile(folder, name: "transcript.txt") != nil,
                   let date = values.creationDate ?? values.contentModificationDate else { return nil }
             var seconds: Double?
             var coverage = "录音完整性未知"
