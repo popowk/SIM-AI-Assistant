@@ -146,6 +146,10 @@ struct CallRecordingsView: View {
                 if let gaps = info["callerArrivalGapCount"] as? Int, gaps > 0 {
                     coverage += "；来电音频到达间隔异常 \(gaps) 次"
                 }
+                if info["downlinkProtocolVersion"] as? Int == 2,
+                   let missing = info["downlinkSequenceMissingFrames"] as? Int {
+                    coverage += missing == 0 ? "；下行协议序号连续" : "；下行协议缺失 \(missing) 帧"
+                }
             }
             return Record(id: folder.lastPathComponent, folder: folder, date: date, seconds: seconds, coverage: coverage)
         }.sorted { $0.date > $1.date }
