@@ -22,8 +22,8 @@ android {
         applicationId = "com.popowk.simai.companion"
         minSdk = 26
         targetSdk = 32
-        versionCode = 38
-        versionName = "0.3.33"
+        versionCode = 39
+        versionName = "0.3.34"
     }
     signingConfigs {
         if (hasStableSigning) {
@@ -43,7 +43,7 @@ android {
         }
         getByName("release") { isMinifyEnabled = false }
     }
-    buildFeatures { aidl = true }
+    buildFeatures { aidl = true; buildConfig = true }
     sourceSets.getByName("main").java.srcDir("../../AudioProbe/src")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
