@@ -130,7 +130,7 @@ final class AssistantModel: ObservableObject {
     private let maxPollFailuresBeforeDisconnect: Int = 3
 
     @Published var answerCallBusy = false
-    @Published var answerCallStatus = "尚未请求接听；需手机授予「接听电话」权限"
+    @Published var answerCallStatus = ""
     @Published var autoCallEnabled =
         UserDefaults.standard.object(forKey: "SIMAI_AUTO_CALL") as? Bool ?? true
     @Published var localReceptionEnabled = UserDefaults.standard.bool(forKey: "SIMAI_LOCAL_RECEPTION")
@@ -300,8 +300,8 @@ final class AssistantModel: ObservableObject {
     @Published var reproductionNotes = ""
     @Published var exportOpen = false
 
-    let version = "0.4.56"
-    let buildNumber = "73"
+    let version = "0.4.57"
+    let buildNumber = "74"
     @Published private(set) var phoneDiagnosticsCollecting = false
     @Published private(set) var phoneDiagnosticsStatus = "导出时自动读取手机日志"
     @Published private(set) var phoneDiagnosticsPreview = ""
@@ -1539,6 +1539,10 @@ final class AssistantModel: ObservableObject {
         guard autoCallEnabled, localSpeechApproved, localReceptionReady, localReceptionEngine?.isReady == true,
               !adbInstalling, !audioProbeBusy else { return }
         if state == "RINGING" {
+            if !phoneAudioTransportReady {
+                autoCallStatus = "音频未就绪，暂不自动接听；可手动接听"
+                return
+            }
             // Require the selected transport, not an unrelated ADB connection.
             guard phoneAudioTransportReady, bridgeCursor.lastSequence > 0,
                   !bridgeCursor.session.isEmpty,
@@ -3174,8 +3178,8 @@ final class AssistantModel: ObservableObject {
     /// Require same Android ring before acknowledging a private-file request.
     private func recordPrivateAutomaticAnswer(expectedSession: String, expectedSequence: Int, viaWiFi: Bool = false) -> Bool {
         guard bridgeCursor.session == expectedSession,
-              (livePhoneState == "RINGING" && bridgeCursor.lastSequence >= expectedSequence) ||
-              (livePhoneState == "OFFHOOK" && bridgeCursor.lastSequence >= expectedSequence)
+              (livePhoneState == "RINGING" && bridgeCursor.lastSequence == expectedSequence) ||
+              (livePhoneState == "OFFHOOK" && bridgeCursor.lastSequence == expectedSequence + 1)
               else { return false }
         automaticAnswerRequested = true
         automaticAnswerAcknowledged = true
@@ -3220,7 +3224,8 @@ final class AssistantModel: ObservableObject {
             autoCallState.markAnswerAttempted()
         }
         answerCallBusy = true
-        answerCallStatus = "正在使用已授权电话桥接请求接听……"
+        answerCallStatus = "正在接听…"
+        log(.info, .call, "已请求接听电话", details: ["mode": automatic ? "AUTO" : "MANUAL", "transport": useShizukuWiFi ? "WIFI" : "USB"])
         let expectedRingSession = bridgeCursor.session
         let expectedRingSequence = bridgeCursor.lastSequence
         let existingLink = bridgeLink
@@ -3233,9 +3238,12 @@ final class AssistantModel: ObservableObject {
                 guard let transport = self.shizukuTransport,
                       self.bridgeCursor.session == expectedRingSession,
                       self.bridgeCursor.lastSequence == expectedRingSequence,
-                      self.livePhoneState == "RINGING" else { return }
+                      self.livePhoneState == "RINGING" else {
+                    self.answerCallStatus = "来电已变化或无线连接不可用"
+                    return
+                }
                 do {
-                    let (http, body) = try await transport.request("/call/answer", method: "POST", session: expectedRingSession, sequence: expectedRingSequence)
+                    let (http, body) = try await transport.request("/call/answer", method: "POST", session: expectedRingSession, sequence: expectedRingSequence, manualAnswer: !automatic)
                     let parsed = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
                     if http == 200 && parsed?["result"] as? String == "answer_requested" {
                         if automatic { _ = self.recordPrivateAutomaticAnswer(expectedSession: expectedRingSession, expectedSequence: expectedRingSequence, viaWiFi: true) }
@@ -3243,11 +3251,22 @@ final class AssistantModel: ObservableObject {
                         self.log(.info, .call, "已通过安全 Wi-Fi 请求接听", details: ["result": "SHIZUKU_ANSWER_REQUESTED"])
                     } else {
                         if automatic { self.automaticAnswerRequested = http == 202 }
-                        self.answerCallStatus = "Shizuku 接听未确认（HTTP \(http)）"
+                        let raw = parsed?["error"] as? String ?? ""
+                        let known = ["shizuku_audio_not_ready", "PERMISSION_REQUIRED", "RING_CHANGED", "RING_EXPIRED", "ANSWER_IN_PROGRESS", "ANSWER_UNAVAILABLE", "SHIZUKU_ANSWER_FAILED", "forbidden", "missing_call_guard"]
+                        let reason = known.contains(raw) ? raw : "UNKNOWN"
+                        switch reason {
+                        case "shizuku_audio_not_ready": self.answerCallStatus = "音频未就绪，暂不自动接听"
+                        case "PERMISSION_REQUIRED": self.answerCallStatus = "手机缺少接听权限"
+                        case "RING_CHANGED", "RING_EXPIRED": self.answerCallStatus = "来电已变化或超时"
+                        case "ANSWER_IN_PROGRESS": self.answerCallStatus = "手机正在接听"
+                        default: self.answerCallStatus = "接听未确认（HTTP \(http)）"
+                        }
+                        self.log(.warn, .call, "无线接听未确认", details: ["httpStatus": "\(http)", "reason": reason])
                     }
                 } catch {
                     if automatic { self.automaticAnswerRequested = false }
-                    self.answerCallStatus = "安全 Wi-Fi 接听请求失败"
+                    self.answerCallStatus = "无线接听请求失败"
+                    self.log(.warn, .call, "无线接听请求失败", details: ["diagnosis": (error as? WiFiControlError)?.rawValue ?? "UNKNOWN"])
                 }
                 return
             }

@@ -108,7 +108,7 @@ struct DashboardView: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("SIM AI Assistant").font(.title2.bold())
-                Text(model.localReceptionEnabled ? "AI 电话自动值守 · 本地离线接待 · v0.4.56" : "AI 电话自动值守 · 全双工音频 · v0.4.56")
+                Text(model.localReceptionEnabled ? "AI 电话自动值守 · 本地离线接待 · v0.4.57" : "AI 电话自动值守 · 全双工音频 · v0.4.57")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
@@ -376,9 +376,13 @@ struct DashboardView: View {
             .background(.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
         } else if model.livePhoneState == "RINGING" {
             HStack {
-                Label("来电响铃中……", systemImage: "phone.arrow.down.left.fill")
-                    .font(.headline)
-                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("来电响铃中", systemImage: "phone.arrow.down.left.fill")
+                        .font(.headline).foregroundStyle(.orange)
+                    if !model.answerCallStatus.isEmpty {
+                        Text(model.answerCallStatus).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Spacer()
                 Button {
                     model.answerIncomingPhoneCall()
@@ -387,6 +391,7 @@ struct DashboardView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.green)
+                .disabled(model.answerCallBusy)
 
                 Button(role: .destructive) {
                     model.hangupCurrentCall()
@@ -629,7 +634,7 @@ struct DashboardView: View {
             Text("SIM AI Assistant · 通话语音与短信桥接")
                 .font(.caption).foregroundStyle(.secondary)
             Spacer()
-            Text("v0.4.56 (Build 73)").font(.caption.monospaced())
+            Text("v0.4.57 (Build 74)").font(.caption.monospaced())
         }
     }
 

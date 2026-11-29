@@ -27,7 +27,7 @@ final class ShizukuAudioClient {
         this.context = context.getApplicationContext();
         args = new Shizuku.UserServiceArgs(new ComponentName(context.getPackageName(),
                 ShizukuAudioUserService.class.getName()))
-                .daemon(false).processNameSuffix("simai_audio").version(2).debuggable(false);
+                .daemon(false).processNameSuffix("simai_audio").version(3).debuggable(false);
     }
 
     private final ServiceConnection connection = new ServiceConnection() {
@@ -37,10 +37,12 @@ final class ShizukuAudioClient {
             IShizukuAudio candidate = IShizukuAudio.Stub.asInterface(binder);
             service = candidate;
             verified = false;
+            AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND", "stage=CONNECTED");
             probe(candidate);
         }
         @Override public void onServiceDisconnected(ComponentName name) {
             service = null; verified = false; binding = false;
+            AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND", "stage=DISCONNECTED");
         }
     };
 
@@ -84,9 +86,18 @@ final class ShizukuAudioClient {
             }
             if (current != null) unbind();
             long now = SystemClock.elapsedRealtime();
-            if (binding && now - lastBind < 12000) return;
+            if (binding) {
+                if (now - lastBind < 12000) return;
+                // No callback: remove the stale registration before binding
+                // again (not repeated binds against an obsolete UserService).
+                AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND", "stage=TIMEOUT");
+                unbind();
+                lastBind = now;
+                return;
+            }
             if (now - lastBind < 3000) return;
             binding = true; lastBind = now;
+            AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND", "stage=REQUESTED");
             try { Shizuku.bindUserService(args, connection); }
             catch (Throwable failure) {
                 binding = false; verified = false;
