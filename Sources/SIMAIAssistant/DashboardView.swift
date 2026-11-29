@@ -9,6 +9,7 @@ struct DashboardView: View {
     @State private var previewExport = false
     @State private var cleanupDays = 0
     @State private var showPhoneDiagnostics = false
+    @State private var showCallRecords = false
     @State private var confirmLogCleanup = false
     @State private var confirmAPKReset = false
     @State private var showFeishuWebhook = false
@@ -95,6 +96,10 @@ struct DashboardView: View {
                     Button("关闭") { showPhoneDiagnostics = false }
                 }
             }.padding(20).frame(width: 680, height: 480)
+        }
+        .sheet(isPresented: $showCallRecords) {
+            CallRecordingsView()
+                .environmentObject(model)
         }
         .sheet(isPresented: $previewExport) {
             ExportPreviewView()
@@ -198,7 +203,8 @@ struct DashboardView: View {
                         Toggle("挂断后推送来电者识别文字", isOn: $model.localSendTranscript)
                             .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
                         HStack {
-                            Button("打开录音目录") { model.openLocalRecordings() }
+                            Button("通话记录") { showCallRecords = true }
+                            .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
                             Text(model.localCaptureStatus).font(.caption)
                         }
                     }
@@ -212,7 +218,8 @@ struct DashboardView: View {
                     Toggle("挂断后通过已配置的飞书 Webhook 推送文字", isOn: $model.localSendTranscript)
                         .disabled(model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK" || model.liveVoiceActive || model.liveVoiceStarting)
                     HStack {
-                        Button("打开录音目录") { model.openLocalRecordings() }
+                        Button("通话记录") { showCallRecords = true }
+                            .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
                         Text(model.localCaptureStatus).font(.caption)
                     }
                     Text("半双工接待。录音与转发须有必要授权。").font(.caption).foregroundStyle(.secondary)

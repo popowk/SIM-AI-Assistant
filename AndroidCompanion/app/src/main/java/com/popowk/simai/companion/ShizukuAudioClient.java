@@ -23,7 +23,10 @@ final class ShizukuAudioClient {
     private boolean binding;
     private long lastBind;
     private long lastProbe;
-    private volatile boolean probing;
+    private boolean probing;
+    private int binderFailures;
+    private ServiceConnection connection;
+    private long probeGeneration;
 
     ShizukuAudioClient(Context context) {
         this.context = context.getApplicationContext();
@@ -33,32 +36,50 @@ final class ShizukuAudioClient {
                 .version(BuildConfig.VERSION_CODE).debuggable(false);
     }
 
-    private final ServiceConnection connection = new ServiceConnection() {
-        @Override public void onServiceConnected(ComponentName name, IBinder binder) {
-            binding = false;
-            if (!enabled) return;
-            IShizukuAudio candidate = IShizukuAudio.Stub.asInterface(binder);
-            service = candidate;
-            verified = false;
-            AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND", "stage=CONNECTED");
-            probe(candidate);
-        }
-        @Override public void onServiceDisconnected(ComponentName name) {
-            service = null; verified = false; binding = false;
-            AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND", "stage=DISCONNECTED");
-        }
-    };
+    // Each bind gets its own callback identity. A delayed callback from an
+    // expired request must not clear or replace the current service.
+    private ServiceConnection newConnection() {
+        return new ServiceConnection() {
+            @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+                main.post(() -> {
+                    if (connection != this || !enabled) return;
+                    binding = false;
+                    IShizukuAudio candidate = IShizukuAudio.Stub.asInterface(binder);
+                    service = candidate;
+                    verified = false;
+                    probing = false;
+                    probeGeneration++;
+                    binderFailures = 0;
+                    AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
+                        "stage=CONNECTED waitedMs=" + Math.max(0, SystemClock.elapsedRealtime() - lastBind));
+                    probe(candidate);
+                });
+            }
+            @Override public void onServiceDisconnected(ComponentName name) {
+                main.post(() -> {
+                    if (connection != this) return;
+                    AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND", "stage=DISCONNECTED");
+                    unbind();
+                    lastBind = 0;
+                });
+            }
+        };
+    }
 
     private void probe(IShizukuAudio candidate) {
         if (candidate == null || probing) return;
         probing = true; lastProbe = SystemClock.elapsedRealtime();
+        long generation = ++probeGeneration;
         new Thread(() -> {
             int result = -1;
             try { result = candidate.probe(); } catch (Throwable ignored) {}
-            if (service == candidate && enabled) {
-                verified = result == 1;
+            final int code = result;
+            main.post(() -> {
+                if (generation != probeGeneration || service != candidate || !enabled) return;
+                probing = false;
+                verified = code == 1;
                 String stage;
-                switch (result) {
+                switch (code) {
                     case 1: stage = "READY"; break;
                     case 2: stage = "ANDROID_VERSION"; break;
                     case 3: stage = "UID"; break;
@@ -69,9 +90,16 @@ final class ShizukuAudioClient {
                     case 8: stage = "UPLINK_REFLECTION"; break;
                     default: stage = "BINDER_OR_LEGACY"; break;
                 }
-                AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_PROBE", "result=" + result + " stage=" + stage);
-            }
-            probing = false;
+                AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_PROBE", "result=" + code + " stage=" + stage);
+                // Only Binder failures trigger a service rebuild. A capability
+                // failure remains visible and is never treated as ready.
+                binderFailures = code == -1 ? binderFailures + 1 : 0;
+                if (binderFailures >= 2) {
+                    AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND", "stage=PROBE_REBIND");
+                    unbind();
+                    lastBind = SystemClock.elapsedRealtime();
+                }
+            });
         }, "SIMAI-Shizuku-AudioProbe").start();
     }
 
@@ -79,7 +107,8 @@ final class ShizukuAudioClient {
         enabled = wanted;
         main.post(() -> {
             if (!enabled || !ShizukuTelephonyBridge.isReady()) {
-                if (service != null || binding) unbind();
+                if (connection != null || service != null || binding) unbind();
+                lastBind = 0;
                 return;
             }
             IShizukuAudio current = service;
@@ -99,20 +128,25 @@ final class ShizukuAudioClient {
                 lastBind = now;
                 return;
             }
-            if (now - lastBind < 3000) return;
+            if (lastBind != 0 && now - lastBind < 3000) return;
             binding = true; lastBind = now;
+            connection = newConnection();
             AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
                 "stage=REQUESTED serviceVersion=" + BuildConfig.VERSION_CODE);
             try { Shizuku.bindUserService(args, connection); }
             catch (Throwable failure) {
-                binding = false; verified = false;
+                unbind();
                 AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND_FAILURE", "error=" + failure.getClass().getSimpleName());
             }
         });
     }
     private void unbind() {
+        ServiceConnection old = connection;
+        connection = null;
         service = null; verified = false; binding = false;
-        try { Shizuku.unbindUserService(args, connection, true); }
+        probing = false; probeGeneration++; binderFailures = 0;
+        if (old == null) return;
+        try { Shizuku.unbindUserService(args, old, true); }
         catch (Throwable failure) {
             AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_UNBIND_FAILURE",
                 "error=" + failure.getClass().getSimpleName());
