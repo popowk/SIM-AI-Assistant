@@ -22,6 +22,10 @@ final class LocalCallCapture {
     private var transportRecoveries = 0
     private var segments = [RecordingAudioSegment(callerStart: 0, assistantStart: 0)]
     private var uplinkWriteFailures = 0
+    private var uplinkAckSegments = 0
+    private var uplinkAckSentFrames = 0
+    private var uplinkAckAcceptedFrames = 0
+    private var uplinkAckInvalidSegments = 0
     private var transportRecoveryGapMs = 0
     private var downlinkMaxSourceIntervalMs = 0
     private var callerGaps = PCMGapTracker()
@@ -78,6 +82,19 @@ final class LocalCallCapture {
         }
         transportRecoveries += 1
         transportRecoveryGapMs += max(0, gapMs)
+    }
+    func noteUplinkAcknowledgment(sent: Int, accepted: Int?) {
+        gate.lock(); defer { gate.unlock() }
+        // Count only authorized sessions; these are transport-wide statistics
+        // and may include frames before recording authorization.
+        guard allowed, !finalized else { return }
+        uplinkAckSegments += 1
+        guard let accepted, accepted >= 0, accepted <= sent else {
+            uplinkAckInvalidSegments += 1
+            return
+        }
+        uplinkAckSentFrames += sent
+        uplinkAckAcceptedFrames += accepted
     }
     func noteUplinkWriteFailure() {
         gate.lock(); defer { gate.unlock() }
@@ -259,7 +276,12 @@ final class LocalCallCapture {
             "assistantFirstFrameOffsetMs": offset(firstOutgoingUptime),
             "bufferLimitRejectedFrames": rejectedFrames,
             "uplinkSocketWriteFailures": uplinkWriteFailures,
-            "uplinkVerificationScope": "MAC_SOCKET_WRITE_ONLY_NOT_PHONE_PLAYBACK_ACK",
+            "uplinkVerificationScope": downlinkProtocol == 3 ? "LAST_ANDROID_AUDIOTRACK_WRITE_ACK_NOT_FAR_END_PLAYBACK" : "MAC_SOCKET_WRITE_ONLY_NOT_PHONE_PLAYBACK_ACK",
+            "uplinkAckSegments": uplinkAckSegments,
+            "uplinkAckUnavailableSegments": uplinkAckInvalidSegments,
+            "uplinkAckComparableSentFrames": uplinkAckSentFrames,
+            "uplinkAckAcceptedFrames": uplinkAckAcceptedFrames,
+            "uplinkAckUnconfirmedFrames": uplinkAckSentFrames - uplinkAckAcceptedFrames,
             "callerArrivalGapCount": callerGaps.count, "callerMaxArrivalGapMs": callerGaps.maxGapMs,
             "assistantArrivalGapCount": assistantGaps.count, "assistantMaxArrivalGapMs": assistantGaps.maxGapMs,
             "arrivalGapInterpretation": "TIMING_ONLY_NOT_PACKET_LOSS",
@@ -268,8 +290,8 @@ final class LocalCallCapture {
             "transportRecoveryGapMs": transportRecoveryGapMs,
             "transportRecoveryGapReference": "MAC_DISCONNECT_DETECTED_TO_NEW_HANDSHAKE",
             "downlinkSequenceScope": "PER_TRANSPORT_SEGMENT",
-            "downlinkSequenceMissingFrames": downlinkProtocol == 2 ? downlinkMissingFrames as Any : NSNull(),
-            "downlinkMaxPhoneReadIntervalMs": downlinkProtocol == 2 ? downlinkMaxSourceIntervalMs as Any : NSNull(),
+            "downlinkSequenceMissingFrames": downlinkProtocol >= 2 ? downlinkMissingFrames as Any : NSNull(),
+            "downlinkMaxPhoneReadIntervalMs": downlinkProtocol >= 2 ? downlinkMaxSourceIntervalMs as Any : NSNull(),
             "downlinkSequenceInterpretation": "FRAMED_STREAM_ONLY_NOT_HARDWARE_SAMPLE_LOSS",
             "offsetReference": "captureObjectCreatedNotPhoneConnected",
             "estimatedConnectToCallerFirstFrameMs": connectionDelay(estimatedConnectionUptime, firstIncomingUptime),

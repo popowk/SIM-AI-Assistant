@@ -15,3 +15,7 @@ Android 13+ 电话音频兼容性检测与双向 PCM 服务，共用于 USB ADB 
 ### PCM 协议兼容性
 
 USB 随 Mac 包更新的 Helper 支持 `SIMAI_AUDIO_2`；Wi-Fi 通过已认证的 HTTP 请求头 `X-SIMAI-Audio-Protocol: 2` 请求新版协议。只有明确返回 `OK2` 才按 648 字节下行帧读取：4 字节大端序号、4 字节大端手机单调时钟相对毫秒数、640 字节 PCM。上行仍为原始 640 字节 PCM。旧版 Wi-Fi APK 忽略请求头并返回 `OK`，新 Mac 继续使用旧协议；旧 Mac 不请求 V2，新 APK 仍使用旧协议。USB 使用 Mac 自带匹配版本的 Helper。序号仅验证 Android 已读出完整帧后的协议连续性，不能证明音频硬件未丢样，也不自动填补缺失音频。
+
+### V3 手机音轨接收确认
+
+USB 使用随 Mac 更新的 `SIMAI_AUDIO_3` Helper；Wi-Fi 继续发送 V2 请求头，并附加 `X-SIMAI-Audio-Uplink-Ack: 1`。只有明确返回 `OK3` 时才使用 652 字节下行帧，V2 的 8 字节头之后增加 4 字节大端累计上行完整帧接收计数，再接 640 字节 PCM。旧 APK 忽略附加请求头并使用原协议。上行格式不变。计数只在 Android AudioTrack.write 完整接收一帧后增加。每个连接段独立计数；最后收到的确认值是下限，可能不包含挂断前最后一批写入，未确认不等于丢失。该指标不证明远端实际听到声音。

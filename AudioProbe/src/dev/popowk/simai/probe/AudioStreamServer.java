@@ -15,6 +15,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Explicit opt-in, disposable 16 kHz mono PCM16 full-duplex cellular audio bridge.
@@ -44,14 +45,16 @@ public final class AudioStreamServer {
                 InputStream input = client.getInputStream();
                 OutputStream output = client.getOutputStream();
                 String request = readHeader(input);
-                boolean sequenced = ("SIMAI_AUDIO_2 " + secret).equals(request);
-                if (!sequenced && !("SIMAI_AUDIO_1 " + secret).equals(request)) {
+                int protocol = ("SIMAI_AUDIO_3 " + secret).equals(request) ? 3 :
+                        ("SIMAI_AUDIO_2 " + secret).equals(request) ? 2 :
+                        ("SIMAI_AUDIO_1 " + secret).equals(request) ? 1 : 0;
+                if (protocol == 0) {
                     output.write("ERR AUTH\n".getBytes(StandardCharsets.US_ASCII));
                     return;
                 }
                 serveConnected(input, output, () -> {
                     try { client.close(); } catch (Exception ignored) {}
-                }, sequenced);
+                }, protocol);
             }
         }
     }
@@ -77,10 +80,14 @@ public final class AudioStreamServer {
     /** Reused only through an already authorized Shizuku Binder socket pair.
      * No network listener or credentials are created by this entry point. */
     public static void serveConnected(InputStream input, OutputStream output, Runnable closeTransport) throws Exception {
-        serveConnected(input, output, closeTransport, false);
+        serveConnected(input, output, closeTransport, 1);
     }
 
     public static void serveConnected(InputStream input, OutputStream output, Runnable closeTransport, boolean sequenced) throws Exception {
+        serveConnected(input, output, closeTransport, sequenced ? 2 : 1);
+    }
+
+    public static void serveConnected(InputStream input, OutputStream output, Runnable closeTransport, int protocol) throws Exception {
     String phase = "CALL_MODE";
     boolean acknowledged = false;
     try {
@@ -147,12 +154,13 @@ public final class AudioStreamServer {
             return;
         }
         phase = "HANDSHAKE_ACK";
-        output.write((sequenced ? "OK2\n" : "OK\n").getBytes(StandardCharsets.US_ASCII));
+        output.write((protocol == 3 ? "OK3\n" : protocol == 2 ? "OK2\n" : "OK\n").getBytes(StandardCharsets.US_ASCII));
         output.flush();
         acknowledged = true;
 
         final AudioTrack injectionTrack = track;
         AtomicBoolean running = new AtomicBoolean(true);
+        AtomicInteger acceptedUplinkFrames = new AtomicInteger();
         long deadline = SystemClock.elapsedRealtime() + MAX_DURATION_MS;
         Thread rx = new Thread(() -> {
             byte[] frame = new byte[FRAME_BYTES];
@@ -171,6 +179,7 @@ public final class AudioStreamServer {
                         if (n <= 0) throw new IllegalStateException("UPLINK_WRITE");
                         written += n;
                     }
+                    acceptedUplinkFrames.incrementAndGet();
                 }
             } catch (Exception ignored) {
                 // Socket closure, phone hang-up or Mac stop; never print audio.
@@ -200,9 +209,10 @@ public final class AudioStreamServer {
                     offset += n;
                 }
                 if (offset == frame.length) {
-                    if (sequenced) {
+                    if (protocol >= 2) {
                         packets.writeInt(sequence++);
                         packets.writeInt((int) (SystemClock.elapsedRealtime() - frameOrigin));
+                        if (protocol >= 3) packets.writeInt(acceptedUplinkFrames.get());
                         packets.write(frame);
                     } else output.write(frame);
                 }

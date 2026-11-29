@@ -274,12 +274,12 @@ final class SecurePhoneBridge {
             out.write(buffer, 0, n); out.flush();
         }
     }
-    void relayAudio(Socket socket, java.util.function.BooleanSupplier sameCall, boolean sequenced) throws Exception {
+    void relayAudio(Socket socket, java.util.function.BooleanSupplier sameCall, int protocol) throws Exception {
         if (!audioReady() || !sameCall.getAsBoolean()) { socket.getOutputStream().write("ERR SHIZUKU_NOT_READY\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII)); return; }
         ParcelFileDescriptor[] pair = ParcelFileDescriptor.createSocketPair();
         ParcelFileDescriptor app = pair[0], shell = pair[1];
         boolean started;
-        try { started = audio.start(shell, sequenced); } finally { try { shell.close(); } catch (Exception ignored) {} }
+        try { started = audio.start(shell, protocol); } finally { try { shell.close(); } catch (Exception ignored) {} }
         if (!started) {
             closePair(app);
             socket.getOutputStream().write("ERR SHIZUKU_AUDIO_BUSY\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));

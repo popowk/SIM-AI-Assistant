@@ -110,7 +110,7 @@ struct ShizukuWiFiTransport {
     func openAudio(session: String, sequence: Int) -> (Int32, [UInt8])? {
         guard UUID(uuidString: session) != nil, sequence > 0 else { return nil }
         guard let fd = ShizukuTLSRelay.connect(host: host, credentials: credentials) else { return nil }
-        let header = "POST /audio/open HTTP/1.1\r\nHost: \(host):\(Self.port)\r\nX-SIMAI-Token: \(credentials.token)\r\nX-SIMAI-Expected-Session: \(session)\r\nX-SIMAI-Expected-Sequence: \(sequence)\r\nX-SIMAI-Audio-Protocol: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        let header = "POST /audio/open HTTP/1.1\r\nHost: \(host):\(Self.port)\r\nX-SIMAI-Token: \(credentials.token)\r\nX-SIMAI-Expected-Session: \(session)\r\nX-SIMAI-Expected-Sequence: \(sequence)\r\nX-SIMAI-Audio-Protocol: 2\r\nX-SIMAI-Audio-Uplink-Ack: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         return (fd, Array(header.utf8))
     }
 }
