@@ -22,6 +22,11 @@ struct DashboardView: View {
     @State private var showReceptionSettings = false
     @State private var confirmPreauthorizedCapture = false
 
+    private var callBusy: Bool {
+        model.liveVoiceActive || model.liveVoiceStarting ||
+        model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK"
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -45,7 +50,6 @@ struct DashboardView: View {
                     .padding(.top, 8)
                 }
                 .font(.subheadline)
-                footer
             }
             .padding(22)
         }
@@ -118,17 +122,17 @@ struct DashboardView: View {
     private var header: some View {
         HStack {
             Text("SIM AI Assistant").font(.title2.bold())
+            Text("v\(model.version)").font(.caption).foregroundStyle(.secondary)
+                .help("Build \(model.buildNumber)")
             Spacer()
-            Button {
-                previewExport = true
-            } label: {
-                Label("导出诊断", systemImage: "square.and.arrow.up")
-            }.disabled(model.phoneDiagnosticsCollecting)
+            Button { showCallRecords = true } label: {
+                Label("通话记录", systemImage: "clock.arrow.circlepath")
+            }.disabled(callBusy)
         }
     }
 
     private var callControlPanel: some View {
-        panel("通话控制与自动值守", symbol: "phone.badge.waveform") {
+        panel("电话接待", symbol: "phone.badge.waveform") {
             // 实时电话操作区
             callStateBanner
 
@@ -144,21 +148,18 @@ struct DashboardView: View {
                     get: { model.localReceptionEnabled },
                     set: { model.setLocalReceptionEnabled($0) }
                 ))
-                .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+                .disabled(callBusy)
                 Picker("静默挂机", selection: $model.silenceHangupSeconds) {
                     Text("关闭").tag(0)
                     ForEach(1...5, id: \.self) { seconds in
                         Text("\(seconds) 秒").tag(seconds)
                     }
                 }.pickerStyle(.segmented)
-                    .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+                    .disabled(callBusy)
                     .help("仅自动接听的通话生效")
-                if model.localReceptionEnabled && !model.localSpeechApproved {
-                    DisclosureGroup("请确认接待话术") {
-                        Text(model.localSpeechReview).font(.caption).textSelection(.enabled)
-                        Button("确认话术") { model.approveLocalSpeech() }
-                            .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                    }
+                if (model.localReceptionEnabled || model.localFallbackEnabled) && !model.localSpeechApproved {
+                    Button("审核接待话术") { showReceptionSettings = true }
+                        .disabled(callBusy)
                 }
                 DisclosureGroup("接待设置", isExpanded: $showReceptionSettings) {
                 if model.localReceptionEnabled || model.localFallbackEnabled || model.gptCaptureEnabled {
@@ -169,19 +170,19 @@ struct DashboardView: View {
                             } else {
                                 model.downloadLocalModel()
                             }
-                        }.disabled(model.localModelDownloading || model.localReceptionPreparing || model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+                        }.disabled(model.localModelDownloading || model.localReceptionPreparing || callBusy)
                         Menu("更多") {
                             Button("重新下载并校验模型") { model.downloadLocalModel() }
-                        }.disabled(model.localModelDownloading || model.localReceptionPreparing || model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+                        }.disabled(model.localModelDownloading || model.localReceptionPreparing || callBusy)
                     }
                     Text(model.localModelDownloading ? model.localModelStatus : model.localReceptionStatus).font(.caption)
                 }
-                if (model.localReceptionEnabled && model.localSpeechApproved) || (!model.localReceptionEnabled && model.localFallbackEnabled) {
+                if model.localReceptionEnabled || model.localFallbackEnabled {
                     DisclosureGroup("审核本地自动播放话术") {
                         Text(model.localSpeechReview).font(.caption).textSelection(.enabled)
                         Button(model.localSpeechApproved ? "撤回全部本地话术授权" : "确认以上全部话术，允许本地自动播报") {
                             if model.localSpeechApproved { model.revokeLocalSpeechApproval() } else { model.approveLocalSpeech() }
-                        }.disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+                        }.disabled(callBusy)
                         Text(model.localSpeechApproved ? "已审核；修改话术后需重新确认" : "未审核；禁止本地接听及自动接管").font(.caption)
                     }
                 }
@@ -193,36 +194,15 @@ struct DashboardView: View {
                     }
                     Toggle("GPT 失败时使用本地备用接待", isOn: Binding(
                         get: { model.localFallbackEnabled }, set: { model.setLocalFallbackEnabled($0) }))
-                        .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+                        .disabled(callBusy)
                     Toggle("GPT 通话使用本地录音 / 来电者转写", isOn: Binding(
                         get: { model.gptCaptureEnabled }, set: { model.setGPTCaptureEnabled($0) }))
-                        .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                    if model.localFallbackEnabled || model.gptCaptureEnabled {
-                        Toggle("保存本地双向录音", isOn: $model.localRecordAudio)
-                            .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                        Toggle("挂断后推送来电者识别文字", isOn: $model.localSendTranscript)
-                            .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                        HStack {
-                            Button("通话记录") { showCallRecords = true }
-                            .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                            Text(model.localCaptureStatus).font(.caption)
-                        }
-                    }
+                        .disabled(callBusy)
                 }
                 if model.localReceptionEnabled {
                     TextField("本地接待开场话术", text: $model.localGreeting)
                     TextField("本地接待结束话术", text: $model.localGoodbye)
                     Text("修改后重新准备并审核话术。").font(.caption).foregroundStyle(.secondary)
-                    Toggle("保存本地双向录音和识别文字", isOn: $model.localRecordAudio)
-                        .disabled(model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK" || model.liveVoiceActive || model.liveVoiceStarting)
-                    Toggle("挂断后通过已配置的飞书 Webhook 推送文字", isOn: $model.localSendTranscript)
-                        .disabled(model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK" || model.liveVoiceActive || model.liveVoiceStarting)
-                    HStack {
-                        Button("通话记录") { showCallRecords = true }
-                            .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                        Text(model.localCaptureStatus).font(.caption)
-                    }
-                    Text("半双工接待。录音与转发须有必要授权。").font(.caption).foregroundStyle(.secondary)
                     if !model.localReceptionText.isEmpty {
                         Text("本次通话识别（仅本机）").font(.caption.bold())
                         Text(model.localReceptionText.joined(separator: "\n"))
@@ -254,6 +234,10 @@ struct DashboardView: View {
                 }
                 }
                 }
+                if model.localReceptionEnabled || model.localFallbackEnabled || model.gptCaptureEnabled {
+                    Toggle("保存本地双向录音", isOn: $model.localRecordAudio).disabled(callBusy)
+                    Toggle("挂断后推送文字", isOn: $model.localSendTranscript).disabled(callBusy)
+                }
                 if (model.localReceptionEnabled || model.localFallbackEnabled || model.gptCaptureEnabled) &&
                     (model.localRecordAudio || model.localSendTranscript) {
                     Toggle("预先授权后自动录音 / 转发", isOn: Binding(
@@ -266,13 +250,16 @@ struct DashboardView: View {
                     .disabled(!model.preauthorizedCallCapture && (model.liveVoiceActive || model.liveVoiceStarting ||
                         model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK"))
                 }
+                }
+
                 if model.liveVoiceActive && model.callCaptureAwaitingApproval {
                     Button(model.callCaptureApproved ? "停止录音 / 转发" : "确认本次录音 / 转写已获授权") {
                         model.setCurrentCallCaptureApproval(!model.callCaptureApproved)
                     }
-                    Text(model.localCaptureStatus).font(.caption)
                 }
-            }
+                if model.localRecordAudio || model.localSendTranscript || model.callCaptureAwaitingApproval {
+                    Text(model.localCaptureStatus).font(.caption).foregroundStyle(.secondary)
+                }
 
             Divider()
 
@@ -300,9 +287,6 @@ struct DashboardView: View {
                 }
             }
 
-            } else if model.liveVoiceActive || model.liveVoiceStarting {
-                Button("停止本地接待（不自动挂断）") { model.stopLiveVoice() }
-                    .buttonStyle(.bordered)
             }
 
             // 状态详情
@@ -311,7 +295,7 @@ struct DashboardView: View {
                     .font(.caption.weight(.medium))
                 Spacer()
                 if model.liveVoiceActive {
-                    Text("通话中 · 下行: \(model.liveVoiceRxFrames) 帧 · 上行: \(model.liveVoiceTxFrames) 帧")
+                    Text("下行 \(model.liveVoiceRxFrames) · 上行 \(model.liveVoiceTxFrames)")
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                 }
@@ -327,8 +311,8 @@ struct DashboardView: View {
                     .font(.headline)
                     .foregroundStyle(.green)
                 Spacer()
-                if model.liveVoiceActive {
-                    Button("停止音频中转") {
+                if model.liveVoiceActive || model.liveVoiceStarting {
+                    Button("停止接待") {
                         model.stopGPTTwoWayPhoneBridge()
                     }
                     .buttonStyle(.bordered)
@@ -568,8 +552,10 @@ struct DashboardView: View {
 
     // MARK: - 诊断中心
     private var diagnosticPanel: some View {
-        panel("诊断中心与日志", symbol: "waveform.path.ecg.rectangle") {
+        panel("诊断中心", symbol: "waveform.path.ecg.rectangle") {
             HStack {
+                Button("导出诊断") { previewExport = true }
+                    .disabled(model.phoneDiagnosticsCollecting)
                 Menu("日志工具") {
                     Button("日志目录") { model.openLogFolder() }
                     Button("手机日志") { showPhoneDiagnostics = true; model.readPhoneDiagnostics() }
@@ -594,14 +580,6 @@ struct DashboardView: View {
                 }.disabled(model.phoneDiagnosticsCollecting)
 
             }
-        }
-    }
-
-    private var footer: some View {
-        HStack {
-            Spacer()
-            Text("v\(model.version) (Build \(model.buildNumber))")
-                .font(.caption.monospaced()).foregroundStyle(.secondary)
         }
     }
 

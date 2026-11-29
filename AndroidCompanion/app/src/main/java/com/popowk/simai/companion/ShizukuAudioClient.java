@@ -9,11 +9,14 @@ import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import rikka.shizuku.Shizuku;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Companion side of the private Binder audio service. No ADB process on Mac. */
 final class ShizukuAudioClient {
     // Give Shizuku time to launch its shell-side UserService after an APK update.
     private static final long BIND_TIMEOUT_MS = 30000;
+    private static final long PROBE_TIMEOUT_MS = 8000;
+    private final AtomicInteger probeWorkers = new AtomicInteger();
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Shizuku.UserServiceArgs args;
@@ -67,12 +70,21 @@ final class ShizukuAudioClient {
     }
 
     private void probe(IShizukuAudio candidate) {
-        if (candidate == null || probing) return;
+        if (candidate == null || probing || probeWorkers.get() >= 2) return;
         probing = true; lastProbe = SystemClock.elapsedRealtime();
         long generation = ++probeGeneration;
-        new Thread(() -> {
+        probeWorkers.incrementAndGet();
+        main.postDelayed(() -> {
+            if (generation != probeGeneration || !probing || service != candidate || !enabled) return;
+            AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
+                "stage=PROBE_TIMEOUT waitedMs=" + Math.max(0, SystemClock.elapsedRealtime() - lastProbe));
+            unbind();
+            lastBind = SystemClock.elapsedRealtime();
+        }, PROBE_TIMEOUT_MS);
+        Thread worker = new Thread(() -> {
             int result = -1;
             try { result = candidate.probe(); } catch (Throwable ignored) {}
+            finally { probeWorkers.decrementAndGet(); }
             final int code = result;
             main.post(() -> {
                 if (generation != probeGeneration || service != candidate || !enabled) return;
@@ -100,7 +112,9 @@ final class ShizukuAudioClient {
                     lastBind = SystemClock.elapsedRealtime();
                 }
             });
-        }, "SIMAI-Shizuku-AudioProbe").start();
+        }, "SIMAI-Shizuku-AudioProbe");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     void reconcile(boolean wanted) {
