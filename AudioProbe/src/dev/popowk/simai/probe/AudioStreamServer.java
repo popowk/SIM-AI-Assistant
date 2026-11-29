@@ -55,12 +55,21 @@ public final class AudioStreamServer {
     }
 
     /** Non-recording idle preflight in the actual shell process. */
-    public static boolean shellAudioAvailable() {
+    public static boolean shellAudioAvailable() { return shellAudioProbeResult() == 1; }
+
+    /** Fixed, non-recording capability checks; no raw exception or call data. */
+    public static int shellAudioProbeResult() {
         try {
-            return ProbeRuntime.context().getSystemService(AudioManager.class) != null &&
-                    AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT) > 0 &&
-                    AudioManager.class.getMethod("getCallUplinkInjectionAudioTrack", AudioFormat.class) != null;
-        } catch (Throwable failure) { return false; }
+            if (ProbeRuntime.context().getSystemService(AudioManager.class) == null) return 5;
+        } catch (Throwable failure) { return 4; }
+        try {
+            if (AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT) <= 0) return 6;
+        } catch (Throwable failure) { return 6; }
+        try {
+            AudioManager.class.getMethod("getCallUplinkInjectionAudioTrack", AudioFormat.class);
+            return 1;
+        } catch (NoSuchMethodException missing) { return 7; }
+        catch (Throwable failure) { return 8; }
     }
 
     /** Reused only through an already authorized Shizuku Binder socket pair.

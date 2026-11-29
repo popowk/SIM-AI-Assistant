@@ -1218,6 +1218,14 @@ enum ADBInspector {
         report.collection["status"] = "ADB_AUTHORIZED"
         let prefix = ["-s", serial]
         let app = "com.popowk.simai.companion"
+        // Only allowlisted manifest version fields leave the device.
+        let versionCommand = "dumpsys package com.popowk.simai.companion | grep -E '^[[:space:]]*(versionName|versionCode)=' | head -n 8"
+        if case .completed(0, let output) = runDiagnostic(adb, args: prefix + ["shell", versionCommand], timeout: 5),
+           let name = output.range(of: #"versionName=[0-9]+\.[0-9]+\.[0-9]+"#, options: .regularExpression),
+           let code = output.range(of: #"versionCode=[0-9]+"#, options: .regularExpression) {
+            report.collection["installedAPK"] = String(output[name].dropFirst("versionName=".count)) +
+                " (" + String(output[code].dropFirst("versionCode=".count)) + ")"
+        } else { report.collection["installedAPK"] = "UNAVAILABLE" }
         for (key, file) in [("previousLog", "phone-diagnostics.previous.jsonl"), ("currentLog", "phone-diagnostics.jsonl")] {
             switch runDiagnostic(adb, args: prefix + ["exec-out", "run-as", app, "cat", "files/" + file], timeout: 4) {
             case .completed(0, let output):

@@ -27,7 +27,7 @@ final class ShizukuAudioClient {
         this.context = context.getApplicationContext();
         args = new Shizuku.UserServiceArgs(new ComponentName(context.getPackageName(),
                 ShizukuAudioUserService.class.getName()))
-                .daemon(false).processNameSuffix("simai_audio").version(1).debuggable(false);
+                .daemon(false).processNameSuffix("simai_audio").version(2).debuggable(false);
     }
 
     private final ServiceConnection connection = new ServiceConnection() {
@@ -52,7 +52,19 @@ final class ShizukuAudioClient {
             try { result = candidate.probe(); } catch (Throwable ignored) {}
             if (service == candidate && enabled) {
                 verified = result == 1;
-                AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_PROBE", "result=" + result);
+                String stage;
+                switch (result) {
+                    case 1: stage = "READY"; break;
+                    case 2: stage = "ANDROID_VERSION"; break;
+                    case 3: stage = "UID"; break;
+                    case 4: stage = "CONTEXT"; break;
+                    case 5: stage = "AUDIO_MANAGER"; break;
+                    case 6: stage = "BUFFER"; break;
+                    case 7: stage = "UPLINK_API"; break;
+                    case 8: stage = "UPLINK_REFLECTION"; break;
+                    default: stage = "BINDER_OR_LEGACY"; break;
+                }
+                AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_PROBE", "result=" + result + " stage=" + stage);
             }
             probing = false;
         }, "SIMAI-Shizuku-AudioProbe").start();

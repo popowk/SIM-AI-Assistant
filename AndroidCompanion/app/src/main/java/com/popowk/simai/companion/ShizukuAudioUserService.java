@@ -19,10 +19,14 @@ public final class ShizukuAudioUserService extends IShizukuAudio.Stub {
     public ShizukuAudioUserService() {}
 
     @Override public int probe() {
-        if (Build.VERSION.SDK_INT < 33 || (Process.myUid() != 2000 && Process.myUid() != 0)) return 0;
+        if (Build.VERSION.SDK_INT < 33) return 2;
+        if (Process.myUid() != 2000 && Process.myUid() != 0) return 3;
+        long identity = android.os.Binder.clearCallingIdentity();
         try {
-            return AudioStreamServer.shellAudioAvailable() ? 1 : 0; // Actual call audio is verified on connect.
-        } catch (Throwable failure) { return 0; }
+            dev.popowk.simai.probe.ProbeRuntime.initializeUserService();
+            return AudioStreamServer.shellAudioProbeResult();
+        } catch (Throwable failure) { return 4; }
+        finally { android.os.Binder.restoreCallingIdentity(identity); }
     }
 
     @Override public synchronized boolean startAudio(ParcelFileDescriptor socket) {
