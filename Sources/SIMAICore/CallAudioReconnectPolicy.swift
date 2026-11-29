@@ -9,9 +9,9 @@ public enum CallAudioReconnectPolicy {
                                     forwarding: Bool, recovering: Bool) -> Bool {
         configured && !localEngineActive && forwarding && !recovering
     }
-    public static func mayRetry(ownedCall: Bool, wireless: Bool, sequenced: Bool,
+    public static func mayRetry(ownedCall: Bool, identityGuarded: Bool, sequenced: Bool,
         reason: String, stopped: Bool, attempts: Int, elapsed: TimeInterval) -> Bool {
-        ownedCall && wireless && sequenced && !stopped &&
+        ownedCall && identityGuarded && sequenced && !stopped &&
             reason == "AUDIO_REMOTE_CLOSED" && attempts >= 0 && attempts < maxAttempts &&
             elapsed.isFinite && elapsed >= 0 && elapsed < Double(CallAudioSessionPolicy.maxSeconds) - 20
     }

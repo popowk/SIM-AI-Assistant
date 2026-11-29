@@ -522,11 +522,24 @@ final class PhoneEventBridge {
             }
             return;
         }
+        // USB helper recovery is authorized only for the original active
+        // OFFHOOK event. This endpoint cannot answer or modify a call.
+        if (!secure && first.startsWith("GET /audio/guard HTTP/1.")) {
+            boolean sameCall;
+            synchronized (this) {
+                sameCall = CallIdentityGuard.matches(active, session, sequence, lastState,
+                        expectedSession, expectedSequence) &&
+                        context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE)
+                                == PackageManager.PERMISSION_GRANTED;
+            }
+            reply(client, sameCall ? 200 : 409, "{}");
+            return;
+        }
         if (secure && first.startsWith("POST /audio/open HTTP/1.")) {
             boolean sameCall;
             synchronized (this) {
-                sameCall = active && session.equals(expectedSession) && sequence == expectedSequence &&
-                        "OFFHOOK".equals(lastState);
+                sameCall = CallIdentityGuard.matches(active, session, sequence, lastState,
+                        expectedSession, expectedSequence);
             }
             if (!sameCall || contentLength != 0 || !secureBridge.audioReady()) {
                 client.getOutputStream().write("ERR SHIZUKU_CALL_NOT_READY\n".getBytes(StandardCharsets.US_ASCII));
@@ -537,9 +550,9 @@ final class PhoneEventBridge {
             final String guardedToken = accessToken;
             secureBridge.relayAudio(client, () -> {
                 synchronized (this) {
-                    return active && secureBridge.authorize(guardedToken) &&
-                            session.equals(guardedSession) && sequence == guardedSequence &&
-                            "OFFHOOK".equals(lastState);
+                    return secureBridge.authorize(guardedToken) &&
+                            CallIdentityGuard.matches(active, session, sequence, lastState,
+                                    guardedSession, guardedSequence);
                 }
             }, sequencedAudio ? (uplinkAck ? 3 : 2) : 1);
             return;

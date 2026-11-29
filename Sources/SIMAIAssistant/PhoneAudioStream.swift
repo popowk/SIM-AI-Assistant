@@ -611,9 +611,9 @@ final class PhoneAudioStream {
         gate.unlock()
     }
 
-    func start(adb: String?, jar: URL, wifi: ShizukuWiFiTransport? = nil, callSession: String = "", callSequence: Int = 0) {
+    func start(adb: String?, jar: URL, wifi: ShizukuWiFiTransport? = nil, usbLink: ADBBridgeLink? = nil, callSession: String = "", callSequence: Int = 0) {
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            run(adb: adb, jar: jar, wifi: wifi, callSession: callSession, callSequence: callSequence)
+            run(adb: adb, jar: jar, wifi: wifi, usbLink: usbLink, callSession: callSession, callSequence: callSequence)
         }
     }
 
@@ -780,9 +780,10 @@ final class PhoneAudioStream {
     func stop() {
         gate.lock()
         closed = true
-        let fd = socketFD
+        // Prevent a reconnect from closing/reusing the descriptor while
+        // another thread still holds an old integer descriptor.
+        if socketFD >= 0 { _ = Darwin.shutdown(socketFD, Int32(SHUT_RDWR)) }
         gate.unlock()
-        if fd >= 0 { _ = Darwin.shutdown(fd, Int32(SHUT_RDWR)) }
     }
 
     private var isClosed: Bool {
@@ -791,7 +792,7 @@ final class PhoneAudioStream {
 
     private func report(_ event: LiveAudioEvent) { onEvent(event) }
 
-    private func run(adb: String?, jar: URL, wifi: ShizukuWiFiTransport?, callSession: String, callSequence: Int) {
+    private func run(adb: String?, jar: URL, wifi: ShizukuWiFiTransport?, usbLink: ADBBridgeLink?, callSession: String, callSequence: Int) {
         var reason = "STREAM_DISCONNECTED"
         defer {
             gate.lock()
@@ -858,7 +859,7 @@ final class PhoneAudioStream {
             }
         } else {
         report(.status("准备独立 ADB 音频通道……"))
-        let prepared = ADBInspector.prepareAudioStream(at: adb, jar: jar)
+        let prepared = ADBInspector.prepareAudioStream(at: adb, jar: jar, expectedSerial: usbLink?.serial)
         guard let target = prepared.setup else {
             reason = prepared.errorCode
             return
@@ -1104,6 +1105,20 @@ final class PhoneAudioStream {
         // Stop the old writer before its descriptor can be reused.
         _ = Darwin.shutdown(fd, Int32(SHUT_RDWR))
         let writerStopped = writerDone.wait(timeout: .now() + 2) == .success
+        if !writerStopped {
+            // Never close/reuse a descriptor still owned by a writer.
+            // Shutdown has already woken the socket; keep it reserved until
+            // the worker actually exits.
+            gate.lock()
+            if socketFD == fd { socketFD = -1 }
+            closed = true
+            gate.unlock()
+            let oldFD = fd
+            writerDone.notify(queue: .global(qos: .utility)) {
+                _ = Darwin.close(oldFD)
+            }
+            reason = "AUDIO_WRITER_STOP_TIMEOUT"
+        }
         if protocolVersion == 3 {
             localCapture?.noteUplinkAcknowledgment(sent: max(0, sentStatistics().sent - segmentSentStart),
                 accepted: writerStopped && reason != "AUDIO_SEQUENCE_INVALID" ? uplinkAck.last : nil)
@@ -1115,15 +1130,22 @@ final class PhoneAudioStream {
             forwarding: aiReplyToPhone, recovering: transportRecovering || awaitingFreshGPTForward)
         gate.unlock()
         let ownedReconnect = (allowOwnedLocalReconnect && reconnectEngine?.isReady == true) || gptCanRecover
-        if writerStopped, let wifi,
+        gate.lock()
+        let originalUSB = setup
+        gate.unlock()
+        let guardedUSB = wifi == nil && protocolVersion == 3 && originalUSB?.serial == usbLink?.serial &&
+            originalUSB != nil && usbLink != nil && UUID(uuidString: callSession) != nil && callSequence > 0
+        let identityGuarded = wifi != nil || guardedUSB
+        if writerStopped,
            CallAudioReconnectPolicy.mayRetry(ownedCall: ownedReconnect,
-               wireless: true, sequenced: sequenced, reason: reason,
+               identityGuarded: identityGuarded, sequenced: sequenced, reason: reason,
                stopped: isClosed, attempts: reconnectAttempts,
                elapsed: ProcessInfo.processInfo.systemUptime - started) {
             gate.lock()
             if socketFD == fd { socketFD = -1 }
             gate.unlock()
             _ = Darwin.close(fd)
+            if guardedUSB { releaseUSBTransport() }
             let interruptedAt = ProcessInfo.processInfo.systemUptime
             if let reconnectEngine {
                 reconnectEngine.suspendForTransportRecovery()
@@ -1133,17 +1155,20 @@ final class PhoneAudioStream {
             }
             var replacement: Int32?
             while CallAudioReconnectPolicy.mayRetry(ownedCall: ownedReconnect,
-                wireless: true, sequenced: sequenced, reason: reason,
+                identityGuarded: identityGuarded, sequenced: sequenced, reason: reason,
                 stopped: isClosed, attempts: reconnectAttempts,
                 elapsed: ProcessInfo.processInfo.systemUptime - started) {
                 reconnectAttempts += 1
                 report(.status("接待音频中断，正在恢复同一通话（\(reconnectAttempts)）"))
                 usleep(500_000)
                 if isClosed { break }
-                if let candidate = reconnectWiFiSequenced(wifi, session: callSession, sequence: callSequence, protocolVersion: protocolVersion) {
-                    replacement = candidate
-                    break
+                if let wifi {
+                    replacement = reconnectWiFiSequenced(wifi, session: callSession, sequence: callSequence, protocolVersion: protocolVersion)
+                } else if guardedUSB, let originalUSB, let usbLink {
+                    replacement = reconnectUSBGuarded(previous: originalUSB, link: usbLink,
+                        session: callSession, sequence: callSequence)
                 }
+                if replacement != nil { break }
             }
             if let replacement, !isClosed,
                reconnectEngine?.resumeAfterTransportRecovery() ?? resumeGPTAfterTransportRecovery() {
@@ -1164,6 +1189,70 @@ final class PhoneAudioStream {
         gate.lock(); closed = true; gate.unlock()
         report(.downlinkSignal(peakRMS: downlinkPeakRMS, recentRMS: downlinkWindowRMS))
         reportMetrics(received: received, speaker: speaker)
+    }
+
+    private func releaseUSBTransport() {
+        gate.lock()
+        let process = helper; helper = nil
+        let previous = setup; setup = nil
+        gate.unlock()
+        if let process, process.isRunning { process.terminate() }
+        if let previous { ADBInspector.closeAudioStream(previous) }
+    }
+
+    private func reconnectUSBGuarded(previous: ADBAudioStreamSetup, link: ADBBridgeLink,
+                                     session: String, sequence: Int) -> Int32? {
+        guard !isClosed, previous.serial == link.serial,
+              UUID(uuidString: session) != nil, sequence > 0,
+              link.token.utf8.count == 64, link.token.utf8.allSatisfy({
+                  (48...57).contains($0) || (97...102).contains($0)
+              }), let target = ADBInspector.reopenAudioStream(previous) else { return nil }
+        gate.lock(); setup = target; gate.unlock()
+        var keep = false
+        defer { if !keep { releaseUSBTransport() } }
+        guard !isClosed else { return nil }
+        let process = Process()
+        process.executableURL = target.executable
+        process.arguments = ["-s", target.serial, "shell",
+            "CLASSPATH=/data/local/tmp/simai-audio-probe.jar app_process / dev.popowk.simai.probe.Main serve \(target.secret)"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return nil }
+        gate.lock(); helper = process; gate.unlock()
+        // Bridge credentials remain in the authenticated socket handshake,
+        // not process arguments, diagnostics or files.
+        let hello = Array("SIMAI_AUDIO_3_GUARDED \(target.secret)\n\(session) \(sequence) \(link.token)\n".utf8)
+        let deadline = ProcessInfo.processInfo.systemUptime + 8
+        while !isClosed && process.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+            let candidate = Self.connectLocal(port: target.localPort)
+            if candidate < 0 { usleep(200_000); continue }
+            gate.lock(); socketFD = candidate; gate.unlock()
+            var partial: [UInt8] = []
+            var explicitRejection = false
+            if !isClosed && Self.sendAll(candidate, hello) {
+                handshake: while !isClosed && ProcessInfo.processInfo.systemUptime < deadline {
+                    switch Self.readHandshake(candidate, partial: &partial) {
+                    case .line(let response):
+                        if response == "OK3G", !isClosed {
+                            keep = true
+                            return candidate
+                        }
+                        explicitRejection = true
+                        break handshake
+                    case .timeout: continue
+                    case .closed, .invalid: break handshake
+                    }
+                }
+            }
+            gate.lock()
+            if socketFD == candidate { socketFD = -1 }
+            gate.unlock()
+            _ = Darwin.shutdown(candidate, Int32(SHUT_RDWR))
+            _ = Darwin.close(candidate)
+            if explicitRejection { return nil }
+            usleep(200_000)
+        }
+        return nil
     }
 
     private func suspendGPTForTransportRecovery() {
@@ -1337,6 +1426,8 @@ final class PhoneAudioStream {
         if result != 0 { _ = Darwin.close(fd); return -1 }
         var timeout = timeval(tv_sec: 5, tv_usec: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                       socklen_t(MemoryLayout<timeval>.size))
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout,
                        socklen_t(MemoryLayout<timeval>.size))
         return fd
     }

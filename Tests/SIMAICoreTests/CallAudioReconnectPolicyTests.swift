@@ -14,16 +14,16 @@ final class CallAudioReconnectPolicyTests: XCTestCase {
         XCTAssertFalse(allowed(forwarding: false))
         XCTAssertFalse(allowed(recovering: true))
     }
-    func testOnlyOwnedSequencedWirelessCallMayRetry() {
-        func allowed(owned: Bool = true, wifi: Bool = true, v2: Bool = true,
+    func testOnlyOwnedIdentityGuardedCallMayRetry() {
+        func allowed(owned: Bool = true, guarded: Bool = true, v2: Bool = true,
                      reason: String = "AUDIO_REMOTE_CLOSED", stopped: Bool = false,
                      attempts: Int = 0, elapsed: TimeInterval = 30) -> Bool {
-            CallAudioReconnectPolicy.mayRetry(ownedCall: owned, wireless: wifi,
+            CallAudioReconnectPolicy.mayRetry(ownedCall: owned, identityGuarded: guarded,
                 sequenced: v2, reason: reason, stopped: stopped, attempts: attempts, elapsed: elapsed)
         }
         XCTAssertTrue(allowed())
         XCTAssertFalse(allowed(owned: false))
-        XCTAssertFalse(allowed(wifi: false))
+        XCTAssertFalse(allowed(guarded: false))
         XCTAssertFalse(allowed(v2: false))
         XCTAssertFalse(allowed(reason: "AUDIO_SEQUENCE_INVALID"))
         XCTAssertFalse(allowed(stopped: true))
