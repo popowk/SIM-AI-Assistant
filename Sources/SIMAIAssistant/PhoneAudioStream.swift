@@ -780,9 +780,10 @@ final class PhoneAudioStream {
     func stop() {
         gate.lock()
         closed = true
-        let fd = socketFD
+        // Prevent a reconnect from closing/reusing the descriptor while
+        // another thread still holds an old integer descriptor.
+        if socketFD >= 0 { _ = Darwin.shutdown(socketFD, Int32(SHUT_RDWR)) }
         gate.unlock()
-        if fd >= 0 { _ = Darwin.shutdown(fd, Int32(SHUT_RDWR)) }
     }
 
     private var isClosed: Bool {
@@ -1104,6 +1105,20 @@ final class PhoneAudioStream {
         // Stop the old writer before its descriptor can be reused.
         _ = Darwin.shutdown(fd, Int32(SHUT_RDWR))
         let writerStopped = writerDone.wait(timeout: .now() + 2) == .success
+        if !writerStopped {
+            // Never close/reuse a descriptor still owned by a writer.
+            // Shutdown has already woken the socket; keep it reserved until
+            // the worker actually exits.
+            gate.lock()
+            if socketFD == fd { socketFD = -1 }
+            closed = true
+            gate.unlock()
+            let oldFD = fd
+            writerDone.notify(queue: .global(qos: .utility)) {
+                _ = Darwin.close(oldFD)
+            }
+            reason = "AUDIO_WRITER_STOP_TIMEOUT"
+        }
         if protocolVersion == 3 {
             localCapture?.noteUplinkAcknowledgment(sent: max(0, sentStatistics().sent - segmentSentStart),
                 accepted: writerStopped && reason != "AUDIO_SEQUENCE_INVALID" ? uplinkAck.last : nil)

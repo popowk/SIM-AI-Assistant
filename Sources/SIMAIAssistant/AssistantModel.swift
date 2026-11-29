@@ -2845,8 +2845,11 @@ final class AssistantModel: ObservableObject {
         liveVoiceUplinkLateFrames = 0
         liveVoiceMicBufferedMs = 0
         liveVoiceHandshakeAttempts = 0
-        log(.info, .audio, "用户确认开始实时电话音频预览",
-            details: ["mode": "manual", "mic": "muted", "maxDurationSeconds": String(CallAudioSessionPolicy.maxSeconds)])
+        let ownedAutomaticCall = automaticAnswerAcknowledged && automaticAnswerSession == bridgeCursor.session &&
+            automaticOffhookSequence > 0 && automaticOffhookSequence == bridgeCursor.lastSequence
+        log(.info, .audio, "开始实时电话音频",
+            details: ["mode": ownedAutomaticCall ? "AUTO_PICKUP" : "MANUAL", "mic": "muted",
+                      "maxDurationSeconds": String(CallAudioSessionPolicy.maxSeconds)])
         let wantsGPTCapture = localEngine == nil && gptCaptureEnabled && autoCallAudioRequested && automaticAnswerAcknowledged && useEmbeddedVoiceBrowser
         let savedWebhook = ((localEngine != nil || wantsGPTCapture) && localSendTranscript) ? FeishuWebhookStore.load() : nil
         let validWebhook = savedWebhook.flatMap { FeishuWebhookSettings.validWebhook($0.webhook) ? $0 : nil }
@@ -2880,12 +2883,9 @@ final class AssistantModel: ObservableObject {
                                       gptCaptureEngine: gptEngine,
                                       capturePreauthorized: automaticCapture,
                                       allowOwnedLocalReconnect: localEngine != nil && (useShizukuWiFi || bridgeLink != nil) &&
-                                          automaticAnswerAcknowledged && automaticAnswerSession == bridgeCursor.session &&
-                                          automaticOffhookSequence == bridgeCursor.lastSequence,
+                                          ownedAutomaticCall,
                                       allowOwnedGPTReconnect: localEngine == nil && (useShizukuWiFi || bridgeLink != nil) &&
-                                          autoCallAudioRequested && automaticAnswerAcknowledged &&
-                                          automaticAnswerSession == bridgeCursor.session &&
-                                          automaticOffhookSequence == bridgeCursor.lastSequence &&
+                                          autoCallAudioRequested && ownedAutomaticCall &&
                                           useEmbeddedVoiceBrowser && isolatedChatGPTOutputEnabled &&
                                           embeddedVoiceBrowser.automaticVoiceButtonEnabled,
                                       silenceSeconds: silenceHangupSeconds) { [weak self] update in
