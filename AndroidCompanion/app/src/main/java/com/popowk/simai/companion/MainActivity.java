@@ -38,6 +38,8 @@ public final class MainActivity extends Activity {
     private TextView shizukuStatus;
     private Button startOrRestartButton;
     private Button shizukuGrant;
+    private Button secureWifi;
+    private Button stopWhilePermissionMissing;
     private TextView smsStatus;
     private TextView log;
 
@@ -63,7 +65,7 @@ public final class MainActivity extends Activity {
         scroller.addView(column);
 
         // 1. Title
-        String packageVersion = "v0.3.15";
+        String packageVersion = "未知版本";
         try {
             android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
             packageVersion = "v" + info.versionName + " (Build " + info.versionCode + ")";
@@ -96,10 +98,19 @@ public final class MainActivity extends Activity {
         startOrRestartButton = new Button(this);
         startOrRestartButton.setText("一键全部授权并启动服务");
         startOrRestartButton.setOnClickListener(v -> {
-            setMonitorDesired(true);
-            requestAllPermissionsAndAutoStart();
+            if (CallMonitorService.running && hasAllPhonePermissions()) {
+                stopMonitor();
+            } else {
+                setMonitorDesired(true);
+                requestAllPermissionsAndAutoStart();
+            }
+            refresh();
         });
         column.addView(startOrRestartButton);
+        stopWhilePermissionMissing = new Button(this);
+        stopWhilePermissionMissing.setText("停止监听");
+        stopWhilePermissionMissing.setOnClickListener(v -> stopMonitor());
+        column.addView(stopWhilePermissionMissing);
 
         shizukuGrant = new Button(this);
         shizukuGrant.setText("授权 Shizuku 特权（免 Root 极速接听／挂断）");
@@ -117,47 +128,29 @@ public final class MainActivity extends Activity {
         });
         column.addView(shizukuGrant);
 
-        Button secureWifi = new Button(this);
-        secureWifi.setText("重新启用 Shizuku Wi-Fi");
+        secureWifi = new Button(this);
         secureWifi.setOnClickListener(v -> {
-            SecurePhoneBridge.enable(this);
-            setMonitorDesired(true);
-            requestAllPermissionsAndAutoStart();
-            refresh();
+            if (SecurePhoneBridge.isEnabled(this)) {
+                new android.app.AlertDialog.Builder(this)
+                    .setTitle("关闭 Wi-Fi 并撤销信任？")
+                    .setMessage("USB ADB 不受影响。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("关闭", (dialog, which) -> {
+                        SecurePhoneBridge.disable(this);
+                        refresh();
+                    }).show();
+            } else {
+                SecurePhoneBridge.enable(this);
+                setMonitorDesired(true);
+                requestAllPermissionsAndAutoStart();
+                refresh();
+            }
         });
         column.addView(secureWifi);
-        Button disableSecureWifi = new Button(this);
-        disableSecureWifi.setText("关闭 Shizuku Wi-Fi 并撤销信任");
-        disableSecureWifi.setOnClickListener(v -> {
-            new android.app.AlertDialog.Builder(this)
-                .setTitle("关闭无线电话连接？")
-                .setMessage("已信任的 Mac 将不能再使用 Wi-Fi 通话。USB ADB 不受影响。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("关闭并撤销", (dialog, which) -> {
-                    SecurePhoneBridge.disable(this);
-                    refresh();
-                }).show();
-        });
-        column.addView(disableSecureWifi);
 
-        LinearLayout row1 = new LinearLayout(this);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.setPadding(0, 8, 0, 8);
-
-        Button stop = new Button(this);
-        stop.setText("停止服务");
-        stop.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
-        stop.setOnClickListener(v -> {
-            setMonitorDesired(false);
-            AndroidDiagnostics.event(this, "USER_STOP_MONITOR", "");
-            stopService(new Intent(this, CallMonitorService.class));
-            refresh();
-        });
-        row1.addView(stop);
-
+        LinearLayout maintenance = collapsible(column, "后台设置");
         Button batterySettings = new Button(this);
         batterySettings.setText("电池无限制/自启动");
-        batterySettings.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f));
         batterySettings.setOnClickListener(v -> {
             try {
                 PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -172,11 +165,10 @@ public final class MainActivity extends Activity {
                     Uri.parse("package:" + getPackageName()));
             startActivity(settings);
         });
-        row1.addView(batterySettings);
-        column.addView(row1);
+        maintenance.addView(batterySettings);
 
         CheckBox stayAwake = new CheckBox(this);
-        stayAwake.setText("锁屏常驻增强（保持 CPU 与 Wi-Fi 后台唤醒）");
+        stayAwake.setText("锁屏保活");
         stayAwake.setChecked(getSharedPreferences(CallMonitorService.PREFS, MODE_PRIVATE)
                 .getBoolean(CallMonitorService.KEEP_AWAKE, true));
         stayAwake.setOnCheckedChangeListener((buttonView, enabled) -> {
@@ -189,35 +181,30 @@ public final class MainActivity extends Activity {
             }
             refresh();
         });
-        column.addView(stayAwake);
+        maintenance.addView(stayAwake);
 
         // 4. SMS Forwarding Section
-        TextView smsTitle = new TextView(this);
-        smsTitle.setText("\n飞书短信转发设置");
-        smsTitle.setTextSize(17f);
-        smsTitle.setTypeface(null, android.graphics.Typeface.BOLD);
-        column.addView(smsTitle);
-
+        LinearLayout smsPanel = collapsible(column, "飞书短信");
         CheckBox smsEnabled = new CheckBox(this);
-        smsEnabled.setText("自动转发新收到短信至飞书群机器人");
+        smsEnabled.setText("转发新短信");
         smsEnabled.setChecked(SmsWebhookForwarder.isEnabled(this));
         smsEnabled.setOnCheckedChangeListener((buttonView, value) -> {
             SmsWebhookForwarder.setEnabled(this, value);
             refresh();
         });
-        column.addView(smsEnabled);
+        smsPanel.addView(smsEnabled);
 
         EditText webhookInput = new EditText(this);
         webhookInput.setHint("飞书 Webhook 地址 (https://open.feishu.cn/...)");
         webhookInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         webhookInput.setSingleLine(true);
-        column.addView(webhookInput);
+        smsPanel.addView(webhookInput);
 
         EditText signatureInput = new EditText(this);
         signatureInput.setHint("飞书签名密钥（可选）");
         signatureInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         signatureInput.setSingleLine(true);
-        column.addView(signatureInput);
+        smsPanel.addView(signatureInput);
 
         LinearLayout smsButtonRow = new LinearLayout(this);
         smsButtonRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -264,29 +251,25 @@ public final class MainActivity extends Activity {
             refresh();
         });
         smsButtonRow.addView(clearWebhook);
-        column.addView(smsButtonRow);
+        smsPanel.addView(smsButtonRow);
 
         smsStatus = new TextView(this);
         smsStatus.setTextSize(13f);
         smsStatus.setPadding(0, 4, 0, 8);
-        column.addView(smsStatus);
+        smsPanel.addView(smsStatus);
 
         // 5. Recent Events
-        TextView logTitle = new TextView(this);
-        logTitle.setText("\n最近事件");
-        logTitle.setTextSize(16f);
-        logTitle.setTypeface(null, android.graphics.Typeface.BOLD);
-        column.addView(logTitle);
+        LinearLayout logsPanel = collapsible(column, "日志与诊断");
 
         Button diagnostics = new Button(this);
-        diagnostics.setText("查看手机持久诊断日志");
+        diagnostics.setText("查看日志");
         diagnostics.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
                 .setTitle("手机诊断（最近100条）")
                 .setMessage(AndroidDiagnostics.recent(this))
                 .setPositiveButton("关闭", null).show());
-        column.addView(diagnostics);
+        logsPanel.addView(diagnostics);
         Button clearLogs = new Button(this);
-        clearLogs.setText("清空全部应用日志");
+        clearLogs.setText("清空日志");
         clearLogs.setOnClickListener(v -> new android.app.AlertDialog.Builder(this)
                 .setTitle("清空全部应用日志？")
                 .setMessage("不会删除录音、短信设置或 Android 系统日志。")
@@ -297,12 +280,12 @@ public final class MainActivity extends Activity {
                             android.widget.Toast.LENGTH_SHORT).show();
                     refresh();
                 }).show());
-        column.addView(clearLogs);
+        logsPanel.addView(clearLogs);
         log = new TextView(this);
         log.setTextIsSelectable(true);
         log.setTextSize(13f);
         log.setTypeface(android.graphics.Typeface.MONOSPACE);
-        column.addView(log);
+        logsPanel.addView(log);
 
         setContentView(scroller);
 
@@ -317,6 +300,35 @@ public final class MainActivity extends Activity {
             }
             offerFirstRunSetup();
         });
+    }
+
+    private LinearLayout collapsible(LinearLayout parent, String label) {
+        Button heading = new Button(this);
+        heading.setText(label + " ▸");
+        parent.addView(heading);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setVisibility(View.GONE);
+        parent.addView(content);
+        heading.setOnClickListener(v -> {
+            boolean open = content.getVisibility() == View.VISIBLE;
+            content.setVisibility(open ? View.GONE : View.VISIBLE);
+            heading.setText(label + (open ? " ▸" : " ▾"));
+        });
+        return content;
+    }
+
+    private boolean hasAllPhonePermissions() {
+        return hasCorePermissions() &&
+            checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED &&
+            checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void stopMonitor() {
+        setMonitorDesired(false);
+        AndroidDiagnostics.event(this, "USER_STOP_MONITOR", "");
+        stopService(new Intent(this, CallMonitorService.class));
+        refresh();
     }
 
     private boolean hasCorePermissions() {
@@ -394,37 +406,39 @@ public final class MainActivity extends Activity {
                 " · 短信权限: " + (hasSms ? "已授权" : "未授权"));
 
         if (!hasPhone || !hasAnswer || !hasSms) {
-            startOrRestartButton.setText("一键全部授权并启动服务");
+            startOrRestartButton.setText("授权并启动");
         } else if (CallMonitorService.running) {
-            startOrRestartButton.setText("监听服务运行中");
+            startOrRestartButton.setText("停止监听");
         } else {
-            startOrRestartButton.setText("启动监听服务");
+            startOrRestartButton.setText("启动监听");
         }
+        stopWhilePermissionMissing.setVisibility(CallMonitorService.running && !hasAllPhonePermissions() ? View.VISIBLE : View.GONE);
+        secureWifi.setText(SecurePhoneBridge.isEnabled(this) ? "关闭 Wi-Fi" : "启用 Wi-Fi");
 
         String ip = getLocalIpAddress();
         if (wifiStatus != null) {
             wifiStatus.setText(!SecurePhoneBridge.isEnabled(this) ? "Wi-Fi 已关闭；可重新启用" :
                 ShizukuTelephonyBridge.isReady() ?
-                "Shizuku Wi-Fi 自动发现 · " + ip + "\n首次在 Mac 选择无线模式并连接已授权 USB；随后无需数据线。" :
-                "Wi-Fi 等待手机 Shizuku 启动并授权");
+                "Wi-Fi 已启用 · " + ip :
+                "Wi-Fi 等待 Shizuku");
         }
 
         if (shizukuStatus != null) {
             if (ShizukuTelephonyBridge.isReady()) {
                 ShizukuTelephonyBridge.autoGrantAppPermissions(this);
-                shizukuStatus.setText("🛡️ Shizuku 引擎: 已连接且已授权（电话音频需实测）");
+                shizukuStatus.setText("Shizuku：已授权");
                 if (shizukuGrant != null) shizukuGrant.setVisibility(View.GONE);
             } else if (ShizukuTelephonyBridge.isShizukuAvailable()) {
-                shizukuStatus.setText("🛡️ Shizuku 引擎: 服务运行中，尚未授权");
+                shizukuStatus.setText("Shizuku：待授权");
                 if (shizukuGrant != null) {
                     shizukuGrant.setVisibility(View.VISIBLE);
                     shizukuGrant.setText("授权 Shizuku 特权");
                 }
             } else {
-                shizukuStatus.setText("🛡️ Shizuku 引擎: 未运行 (点击下方按钮打开应用，或在 Mac 端一键启动)");
+                shizukuStatus.setText("Shizuku：未运行");
                 if (shizukuGrant != null) {
                     shizukuGrant.setVisibility(View.VISIBLE);
-                    shizukuGrant.setText("打开 Shizuku 应用启动服务");
+                    shizukuGrant.setText("打开 Shizuku");
                 }
             }
         }
