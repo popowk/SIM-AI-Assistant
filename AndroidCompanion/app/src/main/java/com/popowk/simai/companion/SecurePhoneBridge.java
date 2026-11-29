@@ -3,8 +3,6 @@ package com.popowk.simai.companion;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.ParcelFileDescriptor;
-import android.security.keystore.KeyGenParameterSpec;
-import android.security.keystore.KeyProperties;
 import android.system.Os;
 import android.system.OsConstants;
 import java.io.*;
@@ -20,8 +18,6 @@ import javax.net.ssl.*;
 final class SecurePhoneBridge {
     static final int PORT = 18766;
     private static final String PREFS = "simai_secure_wifi";
-    // Independent of the permanent APK signer. Migrate the LAN certificate once.
-    private static final String ALIAS = "simai_wifi_server_ec_v2";
     private static final String BOOTSTRAP = "wifi-trust-private";
     private volatile String serverPin = "";
     private volatile String stage = "WAITING";
@@ -49,23 +45,6 @@ final class SecurePhoneBridge {
         for (byte v : bytes) b.append(String.format(Locale.US, "%02x", v & 255));
         return b.toString();
     }
-    private static synchronized KeyStore keyStore() throws Exception {
-        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-        ks.load(null);
-        if (!ks.containsAlias(ALIAS)) {
-            KeyPairGenerator g = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
-            g.initialize(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN | KeyProperties.PURPOSE_VERIFY)
-                .setAlgorithmParameterSpec(new java.security.spec.ECGenParameterSpec("secp256r1"))
-                .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
-                .setCertificateSubject(new javax.security.auth.x500.X500Principal("CN=SIM AI Companion"))
-                .setCertificateNotBefore(new Date(System.currentTimeMillis() - 86400000L))
-                .setCertificateNotAfter(new Date(System.currentTimeMillis() + 315360000000L))
-                .build());
-            g.generateKeyPair();
-            ks.load(null);
-        }
-        return ks;
-    }
     static boolean isEnabled(Context context) {
         return prefs(context).getBoolean("enabled", true);
     }
@@ -76,9 +55,8 @@ final class SecurePhoneBridge {
         prefs(context).edit().putBoolean("enabled", false).remove("token").commit();
         new android.util.AtomicFile(new File(context.getFilesDir(), BOOTSTRAP)).delete();
     }
-    private static synchronized String prepareTrust(Context context) throws Exception {
+    private static synchronized String prepareTrust(Context context, Certificate cert) throws Exception {
         if (!isEnabled(context) || !ShizukuTelephonyBridge.isReady()) throw new IOException("WIFI_NOT_READY");
-        Certificate cert = keyStore().getCertificate(ALIAS);
         String pin = hex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()));
         SharedPreferences p = prefs(context);
         String token = p.getString("token", "");
@@ -119,42 +97,9 @@ final class SecurePhoneBridge {
             " stage=" + stage);
     }
 
-    // Keep the existing AndroidKeyStore certificate and private key. Some
-    // Android TLS providers cannot enumerate AndroidKeyStore with a generic
-    // KeyManagerFactory; select the exact non-exportable key explicitly.
-    private static X509ExtendedKeyManager serverKeyManager() throws Exception {
-        KeyStore ks = keyStore();
-        PrivateKey key = (PrivateKey) ks.getKey(ALIAS, null);
-        Certificate[] raw = ks.getCertificateChain(ALIAS);
-        if (key == null || raw == null || raw.length == 0) throw new KeyStoreException("NO_SERVER_KEY");
-        java.security.cert.X509Certificate[] chain =
-            Arrays.copyOf(raw, raw.length, java.security.cert.X509Certificate[].class);
-        return new X509ExtendedKeyManager() {
-            private boolean supported(String type) {
-                return "EC".equalsIgnoreCase(type);
-            }
-            @Override public String[] getClientAliases(String t, Principal[] i) { return null; }
-            @Override public String chooseClientAlias(String[] t, Principal[] i, Socket socket) { return null; }
-            @Override public String[] getServerAliases(String t, Principal[] i) {
-                return supported(t) ? new String[]{ALIAS} : null;
-            }
-            @Override public String chooseServerAlias(String t, Principal[] i, Socket socket) {
-                return supported(t) ? ALIAS : null;
-            }
-            @Override public String chooseEngineServerAlias(String t, Principal[] i, SSLEngine engine) {
-                return supported(t) ? ALIAS : null;
-            }
-            @Override public java.security.cert.X509Certificate[] getCertificateChain(String alias) {
-                return ALIAS.equals(alias) ? chain.clone() : null;
-            }
-            @Override public PrivateKey getPrivateKey(String alias) { return ALIAS.equals(alias) ? key : null; }
-        };
-    }
-
     // Prove the phone's own provider can present the exact certificate and
     // complete a real TLS handshake before announcing the LAN endpoint.
-    private static void selfTest(SSLContext serverContext) throws Exception {
-        final Certificate expected = keyStore().getCertificate(ALIAS);
+    private void selfTest(SSLContext serverContext, Certificate expected) throws Exception {
         final byte[] pin = MessageDigest.getInstance("SHA-256").digest(expected.getEncoded());
         SSLContext clientContext = SSLContext.getInstance("TLS");
         clientContext.init(null, new TrustManager[]{new X509TrustManager() {
@@ -186,6 +131,10 @@ final class SecurePhoneBridge {
                     accepted.setSoTimeout(4000);
                     accepted.startHandshake();
                     return accepted.getInputStream().read() == 42;
+                } catch (Exception serverFailure) {
+                    AndroidDiagnostics.event(context, "WIFI_TLS_SELF_TEST_SERVER_FAILURE",
+                        "error=" + serverFailure.getClass().getSimpleName() + " tlsReason=" + handshakeReason(serverFailure));
+                    throw serverFailure;
                 }
             });
             Thread thread = new Thread(serverTest, "SIMAI-TLS-SelfTest");
@@ -232,14 +181,16 @@ final class SecurePhoneBridge {
         if (now < nextStartAttempt) { reportStatus(); return; }
         nextStartAttempt = now + 10000;
         try {
+            stage = "IDENTITY";
+            LanTlsIdentity identity = LanTlsIdentityStore.loadOrCreate(context);
+            Certificate certificate = identity.certificate();
             stage = "KEY_MANAGER";
-            SSLContext tls = SSLContext.getInstance("TLS");
-            tls.init(new KeyManager[]{serverKeyManager()}, null, new SecureRandom());
+            SSLContext tls = identity.serverContext();
             stage = "SELF_TEST";
-            selfTest(tls);
+            selfTest(tls, certificate);
             AndroidDiagnostics.event(context, "WIFI_TLS_SELF_TEST", "result=OK");
             stage = "TRUST";
-            serverPin = prepareTrust(context);
+            serverPin = prepareTrust(context, certificate);
             stage = "BIND";
             SSLServerSocket listener = (SSLServerSocket) tls.getServerSocketFactory().createServerSocket(PORT, 8);
             listener.setEnabledProtocols(new String[]{"TLSv1.2", "TLSv1.3"});
@@ -291,20 +242,25 @@ final class SecurePhoneBridge {
             AndroidDiagnostics.event(context, "WIFI_TLS_START_FAILURE",
                 "stage=" + failedStage + " error=" + failed.getClass().getSimpleName() +
                 " tlsReason=" + handshakeReason(failed));
-            stop();
+            // TLS failure must not stop a healthy independent Shizuku audio service.
+            closeListener();
             stage = failedStage + "_" + failed.getClass().getSimpleName();
             reportStatus();
         }
     }
 
     synchronized void stop() {
+        closeListener();
+        audio.stop();
+    }
+
+    private void closeListener() {
         SSLServerSocket old = server; server = null; serverPin = "";
         if (old != null) try { old.close(); } catch (IOException ignored) {}
         for (Socket socket : clients) try { socket.close(); } catch (IOException ignored) {}
         clients.clear();
         ThreadPoolExecutor executor = pool; pool = null;
         if (executor != null) executor.shutdownNow();
-        audio.stop();
     }
 
     private static void closePair(ParcelFileDescriptor fd) {
