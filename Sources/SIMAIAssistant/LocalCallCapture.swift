@@ -17,10 +17,10 @@ final class LocalCallCapture {
     private var firstIncomingUptime: TimeInterval?
     private var firstOutgoingUptime: TimeInterval?
     private var rejectedFrames = 0
-    private let identifier = UUID().uuidString
+    private let identifier: String
     private let observedConnectionUptime: TimeInterval?
     private let estimatedConnectionUptime: TimeInterval?
-    private lazy var checkpoint = CallRecordingCheckpoint(root: Self.directory, identifier: identifier)
+    private let checkpoint: CallRecordingCheckpoint
     private var pendingCaller = Data()
     private var pendingAssistant = Data()
     private var allowed = false
@@ -34,6 +34,9 @@ final class LocalCallCapture {
 
     init(recordAudio: Bool, webhook: FeishuWebhookSettings?, gptMode: Bool = false,
          observedConnectionUptime: TimeInterval? = nil, estimatedConnectionUptime: TimeInterval? = nil) {
+        let id = UUID().uuidString
+        self.identifier = id
+        self.checkpoint = CallRecordingCheckpoint(root: Self.directory, identifier: id)
         self.recordAudio = recordAudio
         self.gptMode = gptMode
         self.webhook = webhook
