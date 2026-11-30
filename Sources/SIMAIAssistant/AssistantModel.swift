@@ -22,7 +22,7 @@ final class AssistantModel: ObservableObject {
 
     private var canInstallAppUpdate: Bool {
         !adbInstalling && !answerCallBusy && !liveVoiceActive && !liveVoiceStarting &&
-        !localModelDownloading && !phoneDiagnosticsCollecting &&
+        !localModelDownloading && !phoneDiagnosticsCollecting && !feishuSyncBusy &&
         localCaptureStatus != "正在完成本地存档 / 文字推送" &&
         livePhoneState != "RINGING" && livePhoneState != "OFFHOOK"
     }
@@ -97,7 +97,8 @@ final class AssistantModel: ObservableObject {
         PhoneTransportReadiness.ready(wifi: useShizukuWiFi, adbAuthorized: adbWasAuthorized, authenticatedWiFi: wifiDirectActive, shizukuAuthorized: isShizukuReady, shizukuAudioReady: shizukuAudioReady)
     }
     func selectPhoneTransport(_ wifi: Bool) {
-        guard wifi != useShizukuWiFi, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
+        guard wifi != useShizukuWiFi, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy, !feishuSyncBusy,
+              !adbInstalling, !wifiTrustImporting,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         closeLiveBridge()
         bridgeCursor = PhoneBridgeCursor()
@@ -117,7 +118,8 @@ final class AssistantModel: ObservableObject {
     }
     func reestablishWiFiTrust() {
         guard useShizukuWiFi, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
-              !wifiTrustImporting, livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
+              !wifiTrustImporting, !feishuSyncBusy, !adbInstalling,
+              livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         ShizukuWiFiCredentials.clear()
         wifiCredentials = nil
         wifiTrustGeneration += 1
@@ -399,6 +401,9 @@ final class AssistantModel: ObservableObject {
     @Published var feishuSavedOnMac = false
     @Published var feishuSyncBusy = false
     @Published var feishuSyncStatus = "尚未配置飞书 Webhook"
+    // A one-shot restore after an explicitly requested APK installation.
+    // Do not transfer old credentials to a newly paired phone.
+    private var pendingFeishuRestore: (trustGeneration: Int, expires: Date)?
     @Published var selectedADBPath = UserDefaults.standard.string(forKey: "SIMAI_ADB_PATH") ?? ""
     @Published var cleanupPreviewText = ""
     @Published var isAudioTestRunning = false
@@ -576,7 +581,7 @@ final class AssistantModel: ObservableObject {
     private var orderedAnswerReplyAvailable = false
     private var lastAndroidAnswerDiagnostic = ""
     private var stateMismatch = CallStateMismatchTracker()
-    private var pendingAudioClose: (session: String, sequence: Int, at: TimeInterval)?
+    private var pendingAudioClose: (session: String, sequence: Int, at: TimeInterval, rx: Int, tx: Int)?
     private var nextHTTPRecoveryAttempt = Date.distantPast
     private var bridgeRetryAfter = Date.distantPast
     private var bridgeConsecutiveFailures = 0
@@ -2024,6 +2029,7 @@ final class AssistantModel: ObservableObject {
                 self?.checkEmbeddedVoiceHealth()
                 self?.checkIsolatedReturnSafety()
                 self?.drainCallWebhookIfNeeded()
+                self?.expirePendingFeishuRestore()
                 self?.maintainRecordingsIfNeeded()
             }
         }
@@ -2153,6 +2159,7 @@ final class AssistantModel: ObservableObject {
     }
 
     func saveFeishuSettings() {
+        guard !feishuSyncBusy, !appUpdating else { return }
         let value = FeishuWebhookSettings(
             webhook: feishuWebhookDraft.trimmingCharacters(in: .whitespacesAndNewlines),
             signingSecret: feishuSigningSecretDraft,
@@ -2180,13 +2187,57 @@ final class AssistantModel: ObservableObject {
     }
 
     func syncFeishuSettings() {
-        guard !feishuSyncBusy, !adbInstalling,
-              !liveVoiceActive, !liveVoiceStarting else {
-            feishuSyncStatus = "电话音频或安装任务正在使用 ADB，请结束后重试同步"
+        guard !feishuSyncBusy, !adbInstalling, !appUpdating,
+              !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
+              livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else {
+            feishuSyncStatus = "正在接待或安装更新，请空闲后重试同步"
             return
         }
         guard let saved = FeishuWebhookStore.load() else {
             feishuSyncStatus = "Mac 尚无已保存的 Webhook，请先保存"
+            return
+        }
+        pendingFeishuRestore = nil
+        if useShizukuWiFi {
+            guard wifiDirectActive, let transport = shizukuTransport,
+                  livePhoneState == "IDLE" else {
+                feishuSyncStatus = "Mac 已保存；请连接已信任手机的 Shizuku Wi-Fi，空闲后同步"
+                return
+            }
+            let generation = wifiTrustGeneration
+            feishuSyncBusy = true
+            feishuSyncStatus = "正在通过加密 Shizuku Wi-Fi 同步设置……"
+            Task { [weak self] in
+                let outcome = await transport.syncFeishuSettings(saved)
+                guard let self else { return }
+                self.feishuSyncBusy = false
+                guard self.useShizukuWiFi, self.wifiTrustGeneration == generation else {
+                    self.feishuSyncStatus = "连接信任已变化，请确认目标手机后重新同步"
+                    return
+                }
+                switch outcome {
+                case .saved(let smsPermissionGranted):
+                    self.feishuSyncStatus = saved.enabled && !smsPermissionGranted
+                        ? "已通过 Wi-Fi 同步；请在手机授予短信权限"
+                        : "已通过 Wi-Fi 同步手机配置" + (saved.enabled ? "（短信转发已开启）" : "（短信转发已关闭）")
+                    self.log(.info, .system, "飞书设置已通过已信任的 Wi-Fi 手机同步",
+                             details: ["syncStage": "WIFI_CONFIG_CONFIRMED",
+                                       "smsPermissionGranted": String(smsPermissionGranted)])
+                default:
+                    let guidance: String
+                    switch outcome {
+                    case .trustMismatch, .unauthorized: guidance = "手机信任或授权失效，请检查连接后重试"
+                    case .unsupported: guidance = "手机版本不支持无线配置，请使用 USB ADB 同步或更新 Companion"
+                    case .invalidSettings: guidance = "配置格式无效，请检查 Webhook 地址与签名密钥"
+                    case .busy: guidance = "手机正在处理通话，请空闲后重试"
+                    case .saveFailed: guidance = "手机未能确认保存，请检查手机存储或重试"
+                    case .invalidResponse: guidance = "手机未返回一致的配置确认，请重试"
+                    default: guidance = "无线连接失败，请检查 Shizuku Wi-Fi 后重试"
+                    }
+                    self.feishuSyncStatus = "Mac 已保存；手机未确认同步：" + guidance
+                    self.log(.warn, .system, "飞书无线同步未确认", details: ["reason": outcome.code])
+                }
+            }
             return
         }
         feishuSyncBusy = true
@@ -2234,6 +2285,36 @@ final class AssistantModel: ObservableObject {
                          details: ["reason": result.code])
             }
         }
+    }
+
+    private func restoreFeishuAfterAPKInstall() {
+        guard FeishuWebhookStore.load() != nil else { return }
+        if !useShizukuWiFi {
+            syncFeishuSettings()
+        } else if wifiCredentials != nil {
+            pendingFeishuRestore = (wifiTrustGeneration, Date().addingTimeInterval(120))
+            feishuSyncStatus = "等待已信任手机恢复 Wi-Fi，随后同步飞书配置"
+        } else {
+            feishuSyncStatus = "Mac 已保存；请先重新建立手机信任，再手动同步飞书配置"
+        }
+    }
+
+    private func expirePendingFeishuRestore() {
+        guard let pending = pendingFeishuRestore else { return }
+        if !useShizukuWiFi || pending.trustGeneration != wifiTrustGeneration || Date() >= pending.expires {
+            pendingFeishuRestore = nil
+            feishuSyncStatus = "未自动恢复飞书配置；请确认手机连接后手动同步"
+        }
+    }
+
+    private func tryPendingFeishuRestore() {
+        expirePendingFeishuRestore()
+        guard pendingFeishuRestore != nil else { return }
+        guard wifiDirectActive, livePhoneState == "IDLE", !adbInstalling,
+              !appUpdating, !feishuSyncBusy, !answerCallBusy,
+              !liveVoiceActive, !liveVoiceStarting else { return }
+        pendingFeishuRestore = nil
+        syncFeishuSettings()
     }
 
     func reconnectLiveBridge() {
@@ -2469,10 +2550,21 @@ final class AssistantModel: ObservableObject {
                 snapshot: snapshot, elapsed: ProcessInfo.processInfo.systemUptime - close.at)
             if resolution != .pending {
                 pendingAudioClose = nil
+                var fields = ["stage": resolution.rawValue]
+                if resolution == .normalEnd,
+                   let duration = CallQualityDiagnostics.phoneConnectedDurationMs(originalSession: close.session,
+                       originalSequence: close.sequence, snapshot: snapshot) {
+                    fields["phoneEventConnectedMs"] = String(duration)
+                    fields["streamReceivedFrames"] = String(close.rx)
+                    fields["streamSentFrames"] = String(close.tx)
+                    fields["phoneEventMinusReceivedPCMMs"] = String(duration - close.rx * 20)
+                    fields["phoneEventMinusSentPCMMs"] = String(duration - close.tx * 20)
+                    fields["timingScope"] = "PHONE_STATE_EVENT_INTERVAL_VS_STREAM_PCM_NOT_PROOF_OF_AUDIO_LOSS"
+                }
                 log(resolution == .stillConnected ? .warn : .info, .audio,
                     resolution == .normalEnd ? "已确认原通话正常结束" :
                     resolution == .stillConnected ? "音频已断开，但原通话仍接通" : "音频结束原因未能确认",
-                    details: ["stage": resolution.rawValue])
+                    details: fields)
             }
         }
         if source == "WIFI_DIRECT" {
@@ -2496,6 +2588,7 @@ final class AssistantModel: ObservableObject {
             }
         }
         reactToAutomaticCallState(snapshot.state)
+        if source == "WIFI_DIRECT" { tryPendingFeishuRestore() }
         adbTransportHealth = source == "WIFI_DIRECT" ? "Shizuku Wi-Fi 模式不使用 ADB" : "ADB 已授权"
         adbShellHealth = source == "WIFI_DIRECT" ? "手机端 Shizuku" : "命令正常"
         adbForwardHealth = source == "WIFI_DIRECT" ? "TLS 局域网通道" : (source == "ADB_FILE" ? "HTTP 备用路径" : "工作正常")
@@ -3074,7 +3167,7 @@ final class AssistantModel: ObservableObject {
                     self.liveVoiceRxFrames = received
                     self.liveVoiceTxFrames = sent
                     if reason == "AUDIO_REMOTE_CLOSED", !audioCallSession.isEmpty, audioCallSequence > 0 {
-                        self.pendingAudioClose = (audioCallSession, audioCallSequence, endedAt)
+                        self.pendingAudioClose = (audioCallSession, audioCallSequence, endedAt, received, sent)
                         Task { @MainActor [weak self] in
                             try? await Task.sleep(nanoseconds: 8_000_000_000)
                             guard let self, let close = self.pendingAudioClose,
@@ -3966,13 +4059,15 @@ final class AssistantModel: ObservableObject {
     }
 
     func installAndroidCompanion() {
-        guard !adbInstalling, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
+        guard !adbInstalling, !appUpdating, !feishuSyncBusy, !wifiTrustImporting,
+              !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         guard let resource = Bundle.main.resourceURL?.appendingPathComponent("SIMAI-Companion.apk"),
               FileManager.default.fileExists(atPath: resource.path) else {
             alertText = "当前 App 未包含 Android 伴侣 APK；请下载 GitHub 最新完整测试包。"
             return
         }
+        pendingFeishuRestore = nil
         closeLiveBridge()
         // An explicit one-click user action grants only Android phone
         // state + answer/hangup via the already authorized single ADB phone.
@@ -3998,8 +4093,7 @@ final class AssistantModel: ObservableObject {
                 self.alertText = outcome.status
                 self.inspectADB()
                 if outcome.succeeded && FeishuWebhookStore.load() != nil {
-                    self.feishuSyncStatus = "手机 APK 已安装，正在自动恢复飞书配置……"
-                    self.syncFeishuSettings()
+                    self.restoreFeishuAfterAPKInstall()
                 }
                 self.pollLiveBridge()
             }
@@ -4009,12 +4103,14 @@ final class AssistantModel: ObservableObject {
 
     /// Separate opt-in action because uninstall permanently removes companion app data.
     func reinstallAndroidCompanionAfterConfirmation() {
-        guard !adbInstalling else { return }
+        guard !adbInstalling, !appUpdating, !feishuSyncBusy, !wifiTrustImporting, !liveVoiceActive, !liveVoiceStarting,
+              !answerCallBusy, livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         guard let apk = Bundle.main.resourceURL?.appendingPathComponent("SIMAI-Companion.apk"),
               FileManager.default.fileExists(atPath: apk.path) else {
             alertText = "未找到内置 APK"
             return
         }
+        pendingFeishuRestore = nil
         closeLiveBridge()
         adbInstalling = true
         apkInstallStatus = "已确认清空旧版数据，正在重装；如有系统提示请在手机上确认……"
@@ -4031,8 +4127,13 @@ final class AssistantModel: ObservableObject {
                          details: ["success": "\(outcome.succeeded)"])
                 self.inspectADB()
                 if outcome.succeeded && FeishuWebhookStore.load() != nil {
-                    self.feishuSyncStatus = "手机应用清理重装完成，正在从 Mac 钥匙串恢复飞书配置……"
-                    self.syncFeishuSettings()
+                    // A reinstall may replace phone trust. Never silently
+                    // transfer credentials to a newly paired phone.
+                    if self.useShizukuWiFi {
+                        self.feishuSyncStatus = "Mac 已保存；重装后请确认手机信任，再手动同步飞书配置"
+                    } else {
+                        self.restoreFeishuAfterAPKInstall()
+                    }
                 }
                 self.pollLiveBridge()
             }

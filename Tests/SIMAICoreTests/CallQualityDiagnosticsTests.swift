@@ -27,6 +27,17 @@ final class CallQualityDiagnosticsTests: XCTestCase {
         XCTAssertFalse(observe(16, "IDLE", 5))
         XCTAssertTrue(observe(18, "IDLE", 5))
     }
+    func testPhoneEventDurationRequiresAdjacentStatesInSameSession() throws {
+        let data = Data(#"{"schema":1,"session":"s","running":true,"seq":5,"state":"IDLE","events":[{"seq":4,"state":"OFFHOOK","at":10000},{"seq":5,"state":"IDLE","at":42669}]}"#.utf8)
+        let snapshot = try JSONDecoder().decode(PhoneBridgeSnapshot.self, from: data)
+        XCTAssertEqual(CallQualityDiagnostics.phoneConnectedDurationMs(originalSession: "s", originalSequence: 4,
+            snapshot: snapshot), 32669)
+        XCTAssertNil(CallQualityDiagnostics.phoneConnectedDurationMs(originalSession: "other", originalSequence: 4,
+            snapshot: snapshot))
+        XCTAssertNil(CallQualityDiagnostics.phoneConnectedDurationMs(originalSession: "s", originalSequence: 3,
+            snapshot: snapshot))
+    }
+
     func testCloseConfirmationRequiresOriginalEvent() throws {
         func snapshot(_ session: String, _ seq: Int, _ state: String) throws -> PhoneBridgeSnapshot {
             let data = try JSONSerialization.data(withJSONObject: [
