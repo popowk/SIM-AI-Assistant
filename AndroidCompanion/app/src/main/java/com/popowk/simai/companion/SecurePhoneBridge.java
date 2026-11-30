@@ -85,6 +85,10 @@ final class SecurePhoneBridge {
                 presented.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
     }
     boolean audioReady() { return enabled() && server != null && audio.ready(); }
+    String audioStartupStage() { return audio.startupStage(); }
+    void retryAudioAfterManager(java.util.function.BooleanSupplier idle) {
+        if (enabled()) audio.retryAfterManager(idle);
+    }
     boolean listening() { return server != null && enabled(); }
 
     private void reportStatus() {

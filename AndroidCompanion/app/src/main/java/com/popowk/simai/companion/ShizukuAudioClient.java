@@ -24,6 +24,8 @@ final class ShizukuAudioClient {
     private volatile IShizukuAudio service;
     private volatile boolean verified;
     private volatile boolean enabled;
+    private volatile String startupStage = "WAITING";
+    private long lastForegroundRecovery;
     private boolean binding;
     private long lastBind;
     private long lastProbe;
@@ -51,6 +53,7 @@ final class ShizukuAudioClient {
                     if (current != null && current.asBinder().equals(binder) &&
                             current.asBinder().isBinderAlive()) return;
                     binding = false;
+                    startupStage = "PROBING";
                     bindingRecovery.reset();
                     IShizukuAudio candidate = IShizukuAudio.Stub.asInterface(binder);
                     service = candidate;
@@ -95,6 +98,7 @@ final class ShizukuAudioClient {
                 if (generation != probeGeneration || service != candidate || !enabled) return;
                 probing = false;
                 verified = code == 1;
+                startupStage = verified ? "READY" : "PROBE_FAILED";
                 String stage;
                 switch (code) {
                     case 1: stage = "READY"; break;
@@ -128,6 +132,7 @@ final class ShizukuAudioClient {
             if (!enabled || !ShizukuTelephonyBridge.isReady()) {
                 if (connection != null || service != null || binding) unbind();
                 lastBind = 0;
+                startupStage = enabled ? "WAIT_PERMISSION" : "WAITING";
                 return;
             }
             IShizukuAudio current = service;
@@ -143,6 +148,7 @@ final class ShizukuAudioClient {
                 if (action == AudioBindingRecoveryPolicy.Action.PEEK) {
                     try {
                         int version = Shizuku.peekUserService(args, connection);
+                        if (version < 0) startupStage = "MANAGER_REQUIRED";
                         AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
                             "stage=" + (version >= 0 ? "PEEK_RUNNING" : "PEEK_MISSING") +
                             " serviceVersion=" + BuildConfig.VERSION_CODE + " waitedMs=" + waited);
@@ -166,19 +172,27 @@ final class ShizukuAudioClient {
                     AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
                         "stage=TIMEOUT_REBUILD serviceVersion=" + BuildConfig.VERSION_CODE + " waitedMs=" + waited);
                     unbind();
+                    startupStage = "MANAGER_REQUIRED";
                     lastBind = now;
                 }
                 return;
             }
             if (lastBind != 0 && now - lastBind < 3000) return;
             binding = true; lastBind = now;
+            if (!"MANAGER_REQUIRED".equals(startupStage)) startupStage = "BINDING";
             bindingRecovery.reset();
             connection = newConnection();
             AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
                 "stage=REQUESTED serviceVersion=" + BuildConfig.VERSION_CODE);
-            try { Shizuku.bindUserService(args, connection); }
+            try {
+                // Reuse an already-running, matching service first. Do not
+                // destroy a healthy instance when the foreground UI opens.
+                int existing = Shizuku.peekUserService(args, connection);
+                if (existing != BuildConfig.VERSION_CODE) Shizuku.bindUserService(args, connection);
+            }
             catch (Throwable failure) {
                 unbind();
+                startupStage = "MANAGER_REQUIRED";
                 AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND_FAILURE", "error=" + failure.getClass().getSimpleName());
             }
         });
@@ -204,6 +218,43 @@ final class ShizukuAudioClient {
                 "stage=DETACH_FAILED error=" + failure.getClass().getSimpleName());
         }
     }
+    String startupStage() { return startupStage; }
+
+    /** Called only after the user explicitly opened the official manager and
+     * returned while the phone is idle. Never revoke or grant authorization. */
+    void retryAfterManager(java.util.function.BooleanSupplier idle) {
+        main.post(() -> {
+            long now = SystemClock.elapsedRealtime();
+            if (!enabled || !idle.getAsBoolean() || !ShizukuTelephonyBridge.isReady() ||
+                    ready() || (lastForegroundRecovery != 0 && now - lastForegroundRecovery < 5000)) return;
+            lastForegroundRecovery = now;
+            IShizukuAudio current = service;
+            if (current != null && current.asBinder().isBinderAlive()) {
+                if (!probing) probe(current);
+                return;
+            }
+            startupStage = "BINDING";
+            if (binding && connection != null) {
+                // Keep the existing callback registration and ask the
+                // official server again after its manager was foregrounded.
+                try {
+                    Shizuku.bindUserService(args, connection);
+                    lastBind = now;
+                    bindingRecovery.reset();
+                    AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
+                        "stage=MANAGER_RETURN_RETRY serviceVersion=" + BuildConfig.VERSION_CODE);
+                } catch (Throwable failure) {
+                    startupStage = "MANAGER_REQUIRED";
+                    AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND_FAILURE",
+                        "stage=MANAGER_RETURN_FAILED error=" + failure.getClass().getSimpleName());
+                }
+            } else {
+                lastBind = 0;
+                reconcile(true);
+            }
+        });
+    }
+
     boolean ready() {
         IShizukuAudio current = service;
         return enabled && verified && ShizukuTelephonyBridge.isReady() &&

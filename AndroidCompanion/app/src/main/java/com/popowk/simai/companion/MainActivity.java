@@ -38,6 +38,7 @@ public final class MainActivity extends Activity {
     private TextView shizukuStatus;
     private Button startOrRestartButton;
     private Button shizukuGrant;
+    private boolean returningFromShizukuManager;
     private Button secureWifi;
     private Button stopWhilePermissionMissing;
     private TextView smsStatus;
@@ -115,14 +116,19 @@ public final class MainActivity extends Activity {
         shizukuGrant = new Button(this);
         shizukuGrant.setText("授权 Shizuku 特权（免 Root 极速接听／挂断）");
         shizukuGrant.setOnClickListener(v -> {
-            if (ShizukuTelephonyBridge.isShizukuAvailable()) {
+            if (ShizukuTelephonyBridge.isShizukuAvailable() && !ShizukuTelephonyBridge.hasPermission()) {
                 ShizukuTelephonyBridge.requestPermission(1030);
             } else {
                 Intent launch = getPackageManager().getLaunchIntentForPackage("moe.shizuku.privileged.api");
                 if (launch != null) {
-                    startActivity(launch);
+                    returningFromShizukuManager = true;
+                    try { startActivity(launch); }
+                    catch (Exception unavailable) {
+                        returningFromShizukuManager = false;
+                        android.widget.Toast.makeText(this, "请手动打开官方 Shizuku", android.widget.Toast.LENGTH_SHORT).show();
+                    }
                 } else {
-                    android.widget.Toast.makeText(this, "手机尚未安装 Shizuku 应用", android.widget.Toast.LENGTH_SHORT).show();
+                    android.widget.Toast.makeText(this, "请安装或手动打开官方 Shizuku", android.widget.Toast.LENGTH_SHORT).show();
                 }
             }
         });
@@ -426,15 +432,26 @@ public final class MainActivity extends Activity {
         if (shizukuStatus != null) {
             if (ShizukuTelephonyBridge.isReady()) {
                 ShizukuTelephonyBridge.autoGrantAppPermissions(this);
-                shizukuStatus.setText("Shizuku：已授权");
-                if (shizukuGrant != null) shizukuGrant.setVisibility(View.GONE);
+                boolean needsAudio = SecurePhoneBridge.isEnabled(this) && !CallMonitorService.isWirelessAudioReady();
+                boolean managerNeeded = "MANAGER_REQUIRED".equals(CallMonitorService.wirelessAudioStartupStage());
+                shizukuStatus.setText(!needsAudio ? "Shizuku：已授权" :
+                    managerNeeded ? "Shizuku：已授权，音频服务启动失败。打开 Shizuku 后返回；仍失败可手动重新授权。" :
+                    "Shizuku：已授权，音频服务准备中");
+                if (shizukuGrant != null) {
+                    shizukuGrant.setVisibility(needsAudio ? View.VISIBLE : View.GONE);
+                    shizukuGrant.setText("打开 Shizuku 恢复音频");
+                    shizukuGrant.setEnabled(!"RINGING".equals(CallMonitorService.lastState) &&
+                        !"OFFHOOK".equals(CallMonitorService.lastState));
+                }
             } else if (ShizukuTelephonyBridge.isShizukuAvailable()) {
+                if (shizukuGrant != null) shizukuGrant.setEnabled(true);
                 shizukuStatus.setText("Shizuku：待授权");
                 if (shizukuGrant != null) {
                     shizukuGrant.setVisibility(View.VISIBLE);
                     shizukuGrant.setText("授权 Shizuku 特权");
                 }
             } else {
+                if (shizukuGrant != null) shizukuGrant.setEnabled(true);
                 shizukuStatus.setText("Shizuku：未运行");
                 if (shizukuGrant != null) {
                     shizukuGrant.setVisibility(View.VISIBLE);
@@ -496,6 +513,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (returningFromShizukuManager) {
+            returningFromShizukuManager = false;
+            CallMonitorService.retryAudioAfterManager();
+        }
         AndroidDiagnostics.event(this, "ACTIVITY_RESUME", "");
         handler.removeCallbacks(update);
         handler.post(update);

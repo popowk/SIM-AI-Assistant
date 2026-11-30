@@ -2416,7 +2416,15 @@ final class AssistantModel: ObservableObject {
                 log(.info, .call, "无线音频就绪状态变化", details: [
                     "shizuku": String(isShizukuReady), "audio": String(shizukuAudioReady)])
             }
-            wifiPairStatus = shizukuAudioReady ? "安全 Wi-Fi 与 Shizuku 音频已就绪" : "安全 Wi-Fi 已连接；等待手机 Shizuku 音频服务"
+            if shizukuAudioReady {
+                wifiPairStatus = "安全 Wi-Fi 与 Shizuku 音频已就绪"
+            } else if snapshot.shizukuAudioStartupStage == "MANAGER_REQUIRED" {
+                wifiPairStatus = "Shizuku 音频启动失败；打开手机 Shizuku 后返回 Companion，必要时手动重新授权"
+            } else if snapshot.shizukuAudioStartupStage == "PROBE_FAILED" {
+                wifiPairStatus = "Shizuku 已绑定；音频能力检测未通过，请导出诊断"
+            } else {
+                wifiPairStatus = "安全 Wi-Fi 已连接；等待手机 Shizuku 音频服务"
+            }
         }
         reactToAutomaticCallState(snapshot.state)
         adbTransportHealth = source == "WIFI_DIRECT" ? "Shizuku Wi-Fi 模式不使用 ADB" : "ADB 已授权"
@@ -2692,16 +2700,15 @@ final class AssistantModel: ObservableObject {
     }
 
     func launchShizukuOnPhone() {
-        guard let link = bridgeLink else {
-            shizukuStatusMessage = "需通过 USB 数据线连接手机"
-            return
-        }
+        guard !shizukuLaunching, !liveVoiceActive, !liveVoiceStarting,
+              livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         shizukuLaunching = true
-        shizukuStatusMessage = "正在通过 ADB 启动 Shizuku……"
+        shizukuStatusMessage = "正在打开官方 Shizuku……"
         let path = selectedADBPath
-        let serial = link.serial
+        let serial = useShizukuWiFi ? nil : bridgeLink?.serial
+        let credentials = useShizukuWiFi ? wifiCredentials : nil
         Task.detached(priority: .userInitiated) { [weak self] in
-            let res = ADBInspector.launchShizuku(at: path, serial: serial)
+            let res = ADBInspector.openShizukuManager(at: path, serial: serial, trustedWiFi: credentials)
             await MainActor.run {
                 guard let self else { return }
                 self.shizukuLaunching = false

@@ -304,6 +304,19 @@ public final class CallMonitorService extends Service {
         @Override public void onCallStateChanged(int state) { handleState(state); }
     }
 
+    static boolean isWirelessAudioReady() {
+        PhoneEventBridge current = activeAnswerBridge;
+        return current != null && current.isAudioReady();
+    }
+    static String wirelessAudioStartupStage() {
+        PhoneEventBridge current = activeAnswerBridge;
+        return current == null ? "WAITING" : current.audioStartupStage();
+    }
+    static void retryAudioAfterManager() {
+        PhoneEventBridge current = activeAnswerBridge;
+        if (current != null && running) current.retryAudioAfterManager();
+    }
+
     static String requestGuardedAnswerFromADB(String session, int sequence) {
         PhoneEventBridge bridge = activeAnswerBridge;
         if (bridge == null || !running) return "MONITOR_INACTIVE";
