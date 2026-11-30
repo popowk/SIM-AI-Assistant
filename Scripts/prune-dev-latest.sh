@@ -15,6 +15,16 @@ for name in "${files[@]}"; do
   test -s "dist/$name"
   upload+=("dist/$name")
 done
+manifest=SIMAI-update-manifest.json
+if [[ -s "dist/$manifest" ]]; then
+  for path in dist/SIMAI-file-*.bin; do
+    test -s "$path" || [[ -f "$path" ]]
+    name="$(basename "$path")"
+    [[ "$name" =~ ^SIMAI-file-[0-9a-f]{64}\.bin$ ]]
+    files+=("$name")
+    upload+=("$path")
+  done
+fi
 notes="Mac v$MAC_VERSION · Android v${ANDROID_VERSION}。支持 USB ADB 与 Shizuku Wi-Fi 两种连接方式。Apple Silicon 测试包，未经 Apple Developer ID 签名与公证。"
 if ! gh release view dev-latest >/dev/null 2>&1; then
   gh release create dev-latest --target "$sha" --title "SIM AI Assistant v$MAC_VERSION" --prerelease --notes "$notes"
@@ -28,6 +38,15 @@ for name in "${files[@]}"; do
     echo "::error::Latest upload missing or invalid: $name"; exit 1
   fi
 done
+# Publish the manifest only after every referenced payload is uploaded.
+if [[ -s "dist/$manifest" ]]; then
+  current_main || { echo "Skip stale manifest"; exit 0; }
+  gh release upload dev-latest "dist/$manifest" --clobber
+  files+=("$manifest")
+  assets="$(gh api --paginate "repos/$repo/releases/$release_id/assets?per_page=100" --jq '.[] | [.id,.name,.size,.state] | @tsv')"
+  size="$(wc -c < "dist/$manifest" | tr -d '[:space:]')"
+  printf '%s\n' "$assets" | awk -F '\t' -v n="$manifest" -v s="$size" '$2==n && $3==s && $4=="uploaded" { found=1 } END { exit !found }'
+fi
 current_main || { echo "Skip stale cleanup"; exit 0; }
 old_tag="$(git ls-remote --refs origin refs/tags/dev-latest | awk '{print $1}')"
 if [[ "$old_tag" != "$sha" ]]; then

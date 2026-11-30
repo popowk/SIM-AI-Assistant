@@ -1,0 +1,25 @@
+import Foundation
+import XCTest
+@testable import SIMAICore
+
+final class IncrementalUpdateManifestTests: XCTestCase {
+    private func manifest(extra: [[String: Any]] = []) throws -> IncrementalUpdateManifest {
+        let hash = String(repeating: "a", count: 64)
+        let paths = ["Contents/Info.plist", "Contents/MacOS/SIMAIAssistant", "Contents/_CodeSignature/CodeResources"]
+        let files: [[String: Any]] = paths.map { ["path": $0, "kind": "file",
+            "sha256": hash, "size": 12, "mode": 493] }
+        let data = try JSONSerialization.data(withJSONObject: ["schema": 1, "bundleIdentifier": "com.simai.assistant",
+            "architecture": "arm64", "build": 95, "version": "0.4.78", "entries": files + extra])
+        return try JSONDecoder().decode(IncrementalUpdateManifest.self, from: data)
+    }
+    func testRejectTraversalAndCaseCollision() throws {
+        XCTAssertTrue(try manifest().isValid)
+        for path in ["Contents/../secret", "Contents//bad", "Contents/Info.PLIST", "/tmp/file"] {
+            XCTAssertFalse(try manifest(extra: [["path": path, "kind": "file", "sha256": String(repeating: "a", count: 64), "size": 1, "mode": 420]]).isValid)
+        }
+    }
+    func testRejectEscapingLinkAndFileParent() throws {
+        XCTAssertFalse(try manifest(extra: [["path": "Contents/link", "kind": "symlink", "target": "../outside"]]).isValid)
+        XCTAssertFalse(try manifest(extra: [["path": "Contents/Info.plist/child", "kind": "file", "sha256": String(repeating: "a", count: 64), "size": 1, "mode": 420]]).isValid)
+    }
+}
