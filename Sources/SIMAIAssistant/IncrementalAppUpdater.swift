@@ -1,0 +1,173 @@
+#if os(macOS)
+import Foundation
+import CryptoKit
+import AppKit
+import SIMAICore
+
+enum AppUpdateFailure: Error {
+    case invalidManifest, invalidFile, invalidInstall, invalidSignature, network
+    var message: String {
+        switch self {
+        case .invalidManifest: return "发行清单无效或不兼容"
+        case .invalidFile: return "更新文件校验失败"
+        case .invalidInstall: return "请先将 App 放到可写的应用程序目录"
+        case .invalidSignature: return "完整 App 代码签名验证失败"
+        case .network: return "无法从官方 GitHub 发行页下载更新"
+        }
+    }
+}
+
+enum IncrementalAppUpdater {
+    private static let release = URL(string: "https://github.com/popowk/SIM-AI-Assistant/releases/download/dev-latest/")!
+
+    struct Prepared {
+        let original: URL
+        let workspace: URL
+        let candidate: URL
+        let downloadedFiles: Int
+        let downloadedBytes: Int
+
+        func discard() { try? FileManager.default.removeItem(at: workspace) }
+
+        func scheduleReplacement() throws -> Process {
+            let helper = Process()
+            helper.executableURL = URL(fileURLWithPath: "/bin/bash")
+            // Fixed script and separate argument values, no shell interpolation.
+            // Keep the previous bundle for manual rollback. Restore it if the
+            // replacement or initial open fails; never modify app data.
+            helper.arguments = ["-c", """
+            set -eu
+            pid="$1"; app="$2"; fresh="$3"; backup="$4"
+            n=0
+            while kill -0 "$pid" 2>/dev/null; do
+              sleep 1
+              n=$((n+1))
+              if [ "$n" -ge 60 ]; then exit 1; fi
+            done
+            [ -d "$app" ] && [ -d "$fresh" ] && [ ! -e "$backup" ]
+            /bin/mv "$app" "$backup"
+            if ! /bin/mv "$fresh" "$app"; then
+              /bin/mv "$backup" "$app"
+              /usr/bin/open -n "$app" || true
+              exit 1
+            fi
+            if ! /usr/bin/open -n "$app"; then
+              /bin/mv "$app" "$fresh"
+              /bin/mv "$backup" "$app"
+              /usr/bin/open -n "$app" || true
+              exit 1
+            fi
+            """, "simai-update", String(ProcessInfo.processInfo.processIdentifier),
+                original.path, candidate.path, workspace.appendingPathComponent("Previous.app").path]
+            helper.standardInput = FileHandle.nullDevice
+            helper.standardOutput = FileHandle.nullDevice
+            helper.standardError = FileHandle.nullDevice
+            do { try helper.run(); return helper }
+            catch { discard(); throw error }
+        }
+    }
+
+    private static func digest(_ file: URL) throws -> String {
+        let input = try FileHandle(forReadingFrom: file)
+        defer { try? input.close() }
+        var hasher = SHA256()
+        while let chunk = try input.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func sameFile(_ url: URL, size: Int, hash: String) -> Bool {
+        guard let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              v.isRegularFile == true, v.isSymbolicLink == false, v.fileSize == size else { return false }
+        return (try? digest(url)) == hash
+    }
+
+    private static func responseOK(_ response: URLResponse) -> Bool {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.url?.scheme == "https", let host = http.url?.host?.lowercased() else { return false }
+        return ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+                "github-releases.githubusercontent.com"].contains(host)
+    }
+
+    private static func fetch(_ name: String) async throws -> URL {
+        var request = URLRequest(url: release.appendingPathComponent(name),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
+        request.httpMethod = "GET"
+        let (file, response) = try await URLSession.shared.download(for: request)
+        guard responseOK(response) else {
+            try? FileManager.default.removeItem(at: file)
+            throw AppUpdateFailure.network
+        }
+        return file
+    }
+
+    static func prepare() async throws -> Prepared? {
+        let fm = FileManager.default
+        let manifestFile = try await fetch("SIMAI-update-manifest.json")
+        defer { try? fm.removeItem(at: manifestFile) }
+        guard let size = try? manifestFile.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size > 0, size <= 256 * 1024,
+              let manifest = try? JSONDecoder().decode(IncrementalUpdateManifest.self, from: Data(contentsOf: manifestFile)),
+              manifest.isValid else { throw AppUpdateFailure.invalidManifest }
+        let original = Bundle.main.bundleURL.standardizedFileURL
+        guard Bundle.main.bundleIdentifier == manifest.bundleIdentifier,
+              let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+              let current = Int(build), current > 0 else { throw AppUpdateFailure.invalidInstall }
+        guard manifest.build > current else { return nil }
+        guard original.pathExtension == "app",
+              original.resolvingSymlinksInPath().path == original.path,
+              !original.path.contains("/AppTranslocation/"),
+              fm.isWritableFile(atPath: original.deletingLastPathComponent().path),
+              fm.isWritableFile(atPath: original.path) else { throw AppUpdateFailure.invalidInstall }
+
+        let workspace = original.deletingLastPathComponent().appendingPathComponent(".SIMAI-update-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: workspace, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let candidate = workspace.appendingPathComponent("New.app", isDirectory: true)
+        var keep = false
+        defer { if !keep { try? fm.removeItem(at: workspace) } }
+        try fm.createDirectory(at: candidate, withIntermediateDirectories: false)
+        var count = 0, bytes = 0
+        for entry in manifest.entries where entry.kind == "file" {
+            guard let hash = entry.sha256, let length = entry.size, let mode = entry.mode else {
+                throw AppUpdateFailure.invalidManifest
+            }
+            let destination = candidate.appendingPathComponent(entry.path)
+            try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let currentFile = original.appendingPathComponent(entry.path)
+            // Never follow old-bundle symlinks to copy data outside the app.
+            if currentFile.resolvingSymlinksInPath().path == currentFile.path && sameFile(currentFile, size: length, hash: hash) {
+                try fm.copyItem(at: currentFile, to: destination)
+            } else {
+                let downloaded = try await fetch("SIMAI-file-" + hash + ".bin")
+                defer { try? fm.removeItem(at: downloaded) }
+                guard sameFile(downloaded, size: length, hash: hash) else { throw AppUpdateFailure.invalidFile }
+                try fm.copyItem(at: downloaded, to: destination)
+                count += 1; bytes += length
+            }
+            try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: destination.path)
+            guard sameFile(destination, size: length, hash: hash) else { throw AppUpdateFailure.invalidFile }
+        }
+        for entry in manifest.entries where entry.kind == "symlink" {
+            guard let target = entry.target else { throw AppUpdateFailure.invalidManifest }
+            let destination = candidate.appendingPathComponent(entry.path)
+            try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.createSymbolicLink(atPath: destination.path, withDestinationPath: target)
+        }
+        guard let plist = NSDictionary(contentsOf: candidate.appendingPathComponent("Contents/Info.plist")),
+              plist["CFBundleIdentifier"] as? String == manifest.bundleIdentifier,
+              plist["CFBundleShortVersionString"] as? String == manifest.version,
+              plist["CFBundleVersion"] as? String == String(manifest.build),
+              plist["CFBundleExecutable"] as? String == "SIMAIAssistant" else { throw AppUpdateFailure.invalidManifest }
+        let verify = Process()
+        verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        verify.arguments = ["--verify", "--deep", "--strict", candidate.path]
+        verify.standardOutput = FileHandle.nullDevice; verify.standardError = FileHandle.nullDevice
+        try verify.run(); verify.waitUntilExit()
+        guard verify.terminationStatus == 0 else { throw AppUpdateFailure.invalidSignature }
+        keep = true
+        return Prepared(original: original, workspace: workspace, candidate: candidate,
+                        downloadedFiles: count, downloadedBytes: bytes)
+    }
+}
+#endif

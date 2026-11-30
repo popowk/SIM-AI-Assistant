@@ -125,6 +125,8 @@ struct DashboardView: View {
             Text("v\(model.version)").font(.caption).foregroundStyle(.secondary)
                 .help("Build \(model.buildNumber)")
             Spacer()
+            Button(model.appUpdating ? "更新中…" : "检查更新") { model.updateApplication() }
+                .disabled(callBusy || model.appUpdating || model.adbInstalling)
             Button { showCallRecords = true } label: {
                 Label("通话记录", systemImage: "clock.arrow.circlepath")
             }.disabled(callBusy)

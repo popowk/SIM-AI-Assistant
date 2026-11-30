@@ -19,7 +19,7 @@ enum LiveAudioEvent {
     case downlinkSignal(peakRMS: Double, recentRMS: Double)
     case replyWindowSignal(recentRMS: Double)
     case callerSilenceLimit
-    case finished(String)
+    case finished(reason: String, received: Int, sent: Int, endedAt: TimeInterval)
 }
 
 private enum LiveAudioFailure: Error {
@@ -794,7 +794,10 @@ final class PhoneAudioStream {
 
     private func run(adb: String?, jar: URL, wifi: ShizukuWiFiTransport?, usbLink: ADBBridgeLink?, callSession: String, callSequence: Int) {
         var reason = "STREAM_DISCONNECTED"
+        var received = 0
         defer {
+            let endedAt = ProcessInfo.processInfo.systemUptime
+            let finalSent = sentStatistics().sent
             gate.lock()
             closed = true
             active = false
@@ -823,7 +826,7 @@ final class PhoneAudioStream {
             if let process, process.isRunning { process.terminate() }
             if let session { ADBInspector.closeAudioStream(session) }
             DispatchQueue.main.async { [weak self] in self?.microphone.stop() }
-            report(.finished(reason))
+            report(.finished(reason: reason, received: received, sent: finalSent, endedAt: endedAt))
         }
 
         var fd: Int32 = -1
@@ -1000,7 +1003,6 @@ final class PhoneAudioStream {
 
 
         let started = ProcessInfo.processInfo.systemUptime
-        var received = 0
         var reconnectAttempts = 0
         var downlinkPeakRMS = 0.0
         var downlinkWindowRMS = 0.0
@@ -1087,7 +1089,7 @@ final class PhoneAudioStream {
             }
             if let currentLocal {
                 if !currentLocal.isReady { reason = "LOCAL_ASR_FAILED"; break }
-                currentLocal.feed(frame)
+                currentLocal.feed(frame, rms: rms)
             } else if !switching {
                 if callerMonitor { speaker?.feed(frame) }
                 virtualMic?.feed(frame)
@@ -1396,6 +1398,7 @@ final class PhoneAudioStream {
             let hasAudio = stride(from: 0, to: data.count - data.count % 2, by: 2).contains { offset in
                 abs(Int(Int16(bitPattern: UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)))) >= 300
             }
+            if hasAudio && !switching { currentLocal?.noteAudibleReplySent() }
             gate.lock()
             if hasAudio { lastAudibleUplink = Date() }
             sent += 1

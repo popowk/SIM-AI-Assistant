@@ -133,6 +133,9 @@ ARCHIVE="$DIST/SIM-AI-Assistant-v${VERSION}-macos-$ARCH.zip"
 rm -f "$ARCHIVE"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ARCHIVE"
 shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
+if [[ "${CI:-}" == true && "$ARCH" == arm64 ]]; then
+  python3 "$ROOT/Scripts/prepare-incremental-update.py" "$APP" "$DIST"
+fi
 echo "构建完成：$APP"
 echo "发行包：$ARCHIVE"
 echo "打开 App：open \"$APP\""
