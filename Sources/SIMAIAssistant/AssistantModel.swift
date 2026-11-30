@@ -98,6 +98,7 @@ final class AssistantModel: ObservableObject {
     }
     func selectPhoneTransport(_ wifi: Bool) {
         guard wifi != useShizukuWiFi, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy, !feishuSyncBusy,
+              !adbInstalling, !wifiTrustImporting,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         closeLiveBridge()
         bridgeCursor = PhoneBridgeCursor()
@@ -117,7 +118,8 @@ final class AssistantModel: ObservableObject {
     }
     func reestablishWiFiTrust() {
         guard useShizukuWiFi, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
-              !wifiTrustImporting, !feishuSyncBusy, livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
+              !wifiTrustImporting, !feishuSyncBusy, !adbInstalling,
+              livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         ShizukuWiFiCredentials.clear()
         wifiCredentials = nil
         wifiTrustGeneration += 1
@@ -579,7 +581,7 @@ final class AssistantModel: ObservableObject {
     private var orderedAnswerReplyAvailable = false
     private var lastAndroidAnswerDiagnostic = ""
     private var stateMismatch = CallStateMismatchTracker()
-    private var pendingAudioClose: (session: String, sequence: Int, at: TimeInterval)?
+    private var pendingAudioClose: (session: String, sequence: Int, at: TimeInterval, rx: Int, tx: Int)?
     private var nextHTTPRecoveryAttempt = Date.distantPast
     private var bridgeRetryAfter = Date.distantPast
     private var bridgeConsecutiveFailures = 0
@@ -2027,6 +2029,7 @@ final class AssistantModel: ObservableObject {
                 self?.checkEmbeddedVoiceHealth()
                 self?.checkIsolatedReturnSafety()
                 self?.drainCallWebhookIfNeeded()
+                self?.expirePendingFeishuRestore()
                 self?.maintainRecordingsIfNeeded()
             }
         }
@@ -2296,14 +2299,17 @@ final class AssistantModel: ObservableObject {
         }
     }
 
-    private func tryPendingFeishuRestore() {
+    private func expirePendingFeishuRestore() {
         guard let pending = pendingFeishuRestore else { return }
-        guard useShizukuWiFi, pending.trustGeneration == wifiTrustGeneration,
-              Date() < pending.expires else {
+        if !useShizukuWiFi || pending.trustGeneration != wifiTrustGeneration || Date() >= pending.expires {
             pendingFeishuRestore = nil
             feishuSyncStatus = "未自动恢复飞书配置；请确认手机连接后手动同步"
-            return
         }
+    }
+
+    private func tryPendingFeishuRestore() {
+        expirePendingFeishuRestore()
+        guard pendingFeishuRestore != nil else { return }
         guard wifiDirectActive, livePhoneState == "IDLE", !adbInstalling,
               !appUpdating, !feishuSyncBusy, !answerCallBusy,
               !liveVoiceActive, !liveVoiceStarting else { return }
@@ -2544,10 +2550,21 @@ final class AssistantModel: ObservableObject {
                 snapshot: snapshot, elapsed: ProcessInfo.processInfo.systemUptime - close.at)
             if resolution != .pending {
                 pendingAudioClose = nil
+                var fields = ["stage": resolution.rawValue]
+                if resolution == .normalEnd,
+                   let duration = CallQualityDiagnostics.phoneConnectedDurationMs(originalSession: close.session,
+                       originalSequence: close.sequence, snapshot: snapshot) {
+                    fields["phoneEventConnectedMs"] = String(duration)
+                    fields["streamReceivedFrames"] = String(close.rx)
+                    fields["streamSentFrames"] = String(close.tx)
+                    fields["phoneEventMinusReceivedPCMMs"] = String(duration - close.rx * 20)
+                    fields["phoneEventMinusSentPCMMs"] = String(duration - close.tx * 20)
+                    fields["timingScope"] = "PHONE_STATE_EVENT_INTERVAL_VS_STREAM_PCM_NOT_PROOF_OF_AUDIO_LOSS"
+                }
                 log(resolution == .stillConnected ? .warn : .info, .audio,
                     resolution == .normalEnd ? "已确认原通话正常结束" :
                     resolution == .stillConnected ? "音频已断开，但原通话仍接通" : "音频结束原因未能确认",
-                    details: ["stage": resolution.rawValue])
+                    details: fields)
             }
         }
         if source == "WIFI_DIRECT" {
@@ -3150,7 +3167,7 @@ final class AssistantModel: ObservableObject {
                     self.liveVoiceRxFrames = received
                     self.liveVoiceTxFrames = sent
                     if reason == "AUDIO_REMOTE_CLOSED", !audioCallSession.isEmpty, audioCallSequence > 0 {
-                        self.pendingAudioClose = (audioCallSession, audioCallSequence, endedAt)
+                        self.pendingAudioClose = (audioCallSession, audioCallSequence, endedAt, received, sent)
                         Task { @MainActor [weak self] in
                             try? await Task.sleep(nanoseconds: 8_000_000_000)
                             guard let self, let close = self.pendingAudioClose,
@@ -4042,13 +4059,15 @@ final class AssistantModel: ObservableObject {
     }
 
     func installAndroidCompanion() {
-        guard !adbInstalling, !appUpdating, !feishuSyncBusy, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
+        guard !adbInstalling, !appUpdating, !feishuSyncBusy, !wifiTrustImporting,
+              !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         guard let resource = Bundle.main.resourceURL?.appendingPathComponent("SIMAI-Companion.apk"),
               FileManager.default.fileExists(atPath: resource.path) else {
             alertText = "当前 App 未包含 Android 伴侣 APK；请下载 GitHub 最新完整测试包。"
             return
         }
+        pendingFeishuRestore = nil
         closeLiveBridge()
         // An explicit one-click user action grants only Android phone
         // state + answer/hangup via the already authorized single ADB phone.
@@ -4084,13 +4103,14 @@ final class AssistantModel: ObservableObject {
 
     /// Separate opt-in action because uninstall permanently removes companion app data.
     func reinstallAndroidCompanionAfterConfirmation() {
-        guard !adbInstalling, !appUpdating, !feishuSyncBusy, !liveVoiceActive, !liveVoiceStarting,
+        guard !adbInstalling, !appUpdating, !feishuSyncBusy, !wifiTrustImporting, !liveVoiceActive, !liveVoiceStarting,
               !answerCallBusy, livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         guard let apk = Bundle.main.resourceURL?.appendingPathComponent("SIMAI-Companion.apk"),
               FileManager.default.fileExists(atPath: apk.path) else {
             alertText = "未找到内置 APK"
             return
         }
+        pendingFeishuRestore = nil
         closeLiveBridge()
         adbInstalling = true
         apkInstallStatus = "已确认清空旧版数据，正在重装；如有系统提示请在手机上确认……"

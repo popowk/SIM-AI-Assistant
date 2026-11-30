@@ -59,3 +59,5 @@
 - 仅当 HTTP 200、ok/configured=true、enabled 与请求一致且短信权限字段有效时报告成功；不代表实际飞书消息已送达。无权限显示提示，不自动授予权限。
 - 覆盖安装后若仍是原信任手机，最多等待 120 秒内的下一次空闲 Wi-Fi 状态快照，执行一次恢复。重新配对或清除数据后需用户确认再同步。测试启用、关闭、修改地址与密钥、无短信权限、未授权、断网和恢复；确保日志没有凭证。
 - 真机验证待完成；不改变短信转发内容或录音授权规则。
+
+- Also log adjacent OFFHOOK → IDLE phone event duration and its difference from final PCM stream frame durations, only when the original session and both sequence-stamped phone events are available. This is a timing comparison, not a measured missing-audio count. Deferred Feishu restore expiry is enforced even if the phone stays disconnected.

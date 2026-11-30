@@ -30,6 +30,20 @@ public enum CallQualityDiagnostics {
         return result
     }
 
+    /// Compare state event timestamps from the same phone/session only.
+    /// This is not hardware audio timing and must not be called missing audio.
+    public static func phoneConnectedDurationMs(originalSession: String, originalSequence: Int,
+                                                 snapshot: PhoneBridgeSnapshot) -> Int? {
+        guard snapshot.schema == 1, snapshot.running, !originalSession.isEmpty,
+              snapshot.session == originalSession, originalSequence > 0,
+              originalSequence < Int.max, snapshot.seq > originalSequence,
+              let connected = snapshot.events.first(where: { $0.seq == originalSequence && $0.state == "OFFHOOK" }),
+              let ended = snapshot.events.first(where: { $0.seq == originalSequence + 1 && $0.state == "IDLE" }),
+              connected.at > 0, ended.at >= connected.at,
+              ended.at - connected.at <= 86_400_000 else { return nil }
+        return Int(ended.at - connected.at)
+    }
+
     public enum CloseResolution: String {
         case pending = "AUDIO_END_PENDING"
         case normalEnd = "AUDIO_END_PHONE_IDLE_CONFIRMED"
