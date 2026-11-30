@@ -36,3 +36,11 @@
 
 - 已检查 Mac 应用 Swift 源文件中的废弃诊断入口、旧启动预热、监听设置和测试音按钮引用；删除确认不可达的 Mac 包装层及其状态变量，不改变 Android Helper 独立诊断命令、常用诊断中心、录音授权、恢复系统音频和现有偏好。
 - 编译及单元测试通过后再发布；真实电话的语音质量、Shizuku 启动耗时、USB/Wi-Fi 断线恢复仍需设备实测。
+
+## v0.4.77 音频质量诊断
+
+- Shizuku 绑定、自动接听和 PCM 帧协议保持原样。手机 APK 保持 0.3.43。
+- 诊断日志 CALL_RECORDING_QUALITY 仅包含授权录音/转写流程的匿名数字统计；录音 metadata schema 3 加入最后保存帧与本机音频结束的间隔，不能将该值视作实际漏录量。原始 WAV 不补造未采集的语音。
+- LOCAL_REPLY_TIMING 记录最后进入 ASR 的明显电平帧到识别端点，以及识别端点到首个可听电平回复帧成功写入 Mac 套接字的时间；不是精确的语义 VAD，也不证明对方听见。LOCAL_TTS_PREPARED 是固定话术预生成耗时。
+- AUDIO_END_PHONE_IDLE_CONFIRMED 表示原 OFFHOOK 后确实收到紧邻的 IDLE 事件；AUDIO_END_PHONE_STILL_CONNECTED 表示结束后仍观察到同一 OFFHOOK 状态；无法确认时 AUDIO_END_UNVERIFIED。仅影响日志，不改变挂机策略。
+- 新版需要真机复测，尤其是录音首尾和连续通话。所有计时以观测事件为准，不等于硬件实际时刻。

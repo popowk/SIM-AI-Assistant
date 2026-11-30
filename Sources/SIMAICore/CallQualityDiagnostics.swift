@@ -39,7 +39,8 @@ public enum CallQualityDiagnostics {
     public static func closeResolution(originalSession: String, originalSequence: Int,
                                        snapshot: PhoneBridgeSnapshot, elapsed: TimeInterval) -> CloseResolution {
         guard snapshot.running, snapshot.session == originalSession, originalSequence > 0,
-              snapshot.seq >= originalSequence, elapsed.isFinite, elapsed >= 0 else { return .unknown }
+              originalSequence < Int.max, snapshot.seq >= originalSequence,
+              elapsed.isFinite, elapsed >= 0 else { return .unknown }
         if snapshot.events.contains(where: { $0.seq == originalSequence + 1 && $0.state == "IDLE" }) ||
             (snapshot.seq == originalSequence + 1 && snapshot.state == "IDLE") {
             return .normalEnd

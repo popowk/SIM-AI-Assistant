@@ -3028,6 +3028,15 @@ final class AssistantModel: ObservableObject {
                     self.liveVoiceTxFrames = sent
                     if reason == "AUDIO_REMOTE_CLOSED", !audioCallSession.isEmpty, audioCallSequence > 0 {
                         self.pendingAudioClose = (audioCallSession, audioCallSequence, endedAt)
+                        Task { @MainActor [weak self] in
+                            try? await Task.sleep(nanoseconds: 8_000_000_000)
+                            guard let self, let close = self.pendingAudioClose,
+                                  close.at == endedAt, close.session == audioCallSession,
+                                  close.sequence == audioCallSequence else { return }
+                            self.pendingAudioClose = nil
+                            self.log(.info, .audio, "音频结束后未及时获得通话状态确认",
+                                     details: ["stage": "AUDIO_END_UNVERIFIED"])
+                        }
                     }
                     self.gptTransportRecovering = false
                     self.callCaptureAwaitingApproval = false

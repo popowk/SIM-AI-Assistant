@@ -283,7 +283,7 @@ final class LocalCallCapture {
             "schema": 3, "sampleRate": 16000, "frameMilliseconds": 20,
             "callerFrames": incoming.count / 640, "assistantFrames": outgoing.count / 640,
             "callerDurationMs": incoming.count / 32, "assistantDurationMs": outgoing.count / 32,
-            "captureWindowMs": Int(max(0, ProcessInfo.processInfo.systemUptime - beganUptime) * 1000),
+            "captureWindowMs": Int(max(0, endedAt - beganUptime) * 1000),
             "authorizedOffsetMs": offset(authorizedUptime),
             "callerFirstFrameOffsetMs": offset(firstIncomingUptime),
             "assistantFirstFrameOffsetMs": offset(firstOutgoingUptime),
