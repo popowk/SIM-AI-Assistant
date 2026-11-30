@@ -513,7 +513,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (returningFromShizukuManager) {
+        // Also handle the user opening the official manager from the Mac
+        // or independently, then bringing this Activity to the foreground.
+        if (returningFromShizukuManager ||
+                "MANAGER_REQUIRED".equals(CallMonitorService.wirelessAudioStartupStage())) {
             returningFromShizukuManager = false;
             CallMonitorService.retryAudioAfterManager();
         }

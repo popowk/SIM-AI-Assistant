@@ -87,6 +87,7 @@ final class ShizukuAudioClient {
             AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
                 "stage=PROBE_TIMEOUT waitedMs=" + Math.max(0, SystemClock.elapsedRealtime() - lastProbe));
             unbind();
+            startupStage = "PROBE_FAILED";
             lastBind = SystemClock.elapsedRealtime();
         }, PROBE_TIMEOUT_MS);
         Thread worker = new Thread(() -> {
