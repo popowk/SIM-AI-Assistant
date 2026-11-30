@@ -999,6 +999,39 @@ enum ADBInspector {
         return nil
     }
 
+    /// Explicit UI action only. Wi-Fi mode can use an already authorized ADB
+    /// connection, but only if its existing trust credentials match the phone.
+    /// Never change Shizuku permissions or automatically reauthorize an app.
+    static func openShizukuManager(at selected: String?, serial: String?,
+                                   trustedWiFi: ShizukuWiFiCredentials?) -> (success: Bool, message: String) {
+        let manual = "请在手机打开官方 Shizuku，返回 Companion；仍失败请手动重新授权"
+        guard let adb = executable(at: selected) else { return (false, manual) }
+        var target = serial
+        if target == nil, let trustedWiFi,
+           case .completed(0, let output) = run(adb, args: ["devices"], timeout: 5) {
+            let ready = parseDevices(output).filter { $0.state == "device" }
+            if ready.count == 1,
+               case .completed(0, let code) = run(adb, args: ["-s", ready[0].serial, "exec-out", "run-as",
+                   "com.popowk.simai.companion", "cat", "files/wifi-trust-private"], timeout: 4),
+               let found = ShizukuWiFiCredentials(code: code),
+               found.pin == trustedWiFi.pin, found.token == trustedWiFi.token {
+                target = ready[0].serial
+            }
+        }
+        guard let target else { return (false, manual) }
+        // Do not open the manager over an active call.
+        guard let state = readPrivateStateSnapshot(at: selected, authorizedSerial: target).snapshot,
+              state.state == "IDLE" else { return (false, "请在手机空闲时手动打开 Shizuku") }
+        let opened = run(adb, args: ["-s", target, "shell", "am", "start",
+            "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
+            "-p", "moe.shizuku.privileged.api"], timeout: 6)
+        if case .completed(0, let output) = opened,
+           !output.localizedCaseInsensitiveContains("error") {
+            return (true, "已请求打开官方 Shizuku；返回 Companion 后检查音频就绪状态")
+        }
+        return (false, manual)
+    }
+
     /// Automatically starts Shizuku on the phone via ADB starter binary.
     static func launchShizuku(at selected: String?, serial: String) -> (success: Bool, message: String) {
         guard let adb = executable(at: selected) else {

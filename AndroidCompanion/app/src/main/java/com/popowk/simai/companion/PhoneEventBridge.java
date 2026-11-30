@@ -50,6 +50,7 @@ final class PhoneEventBridge {
     private volatile boolean cachedShizukuReady;
     private volatile boolean cachedWiFiListening;
     private volatile boolean cachedShizukuAudioReady;
+    private volatile String cachedAudioStartupStage = "WAITING";
     private final String token;
     private final SecurePhoneBridge secureBridge;
     private final List<CallEvent> events = new ArrayList<>();
@@ -165,6 +166,7 @@ final class PhoneEventBridge {
                 cachedShizukuReady = ShizukuTelephonyBridge.isReady();
                 cachedWiFiListening = secureBridge.listening();
                 cachedShizukuAudioReady = secureBridge.audioReady();
+                cachedAudioStartupStage = secureBridge.audioStartupStage();
                 if (cachedWiFiListening) {
                     nsdHelper.register(context, SecurePhoneBridge.PORT, secureBridge.discoveryPin());
                 } else {
@@ -174,6 +176,7 @@ final class PhoneEventBridge {
                 cachedShizukuReady = false;
                 cachedWiFiListening = false;
                 cachedShizukuAudioReady = false;
+                cachedAudioStartupStage = "WAITING";
                 AndroidDiagnostics.event(context, "WIRELESS_WORKER_FAILED", "error=" + failure.getClass().getSimpleName());
             } finally {
                 if (!active) {
@@ -732,6 +735,14 @@ final class PhoneEventBridge {
         return null;
     }
 
+    boolean isAudioReady() { return active && cachedShizukuAudioReady; }
+    String audioStartupStage() { return active ? cachedAudioStartupStage : "WAITING"; }
+    void retryAudioAfterManager() {
+        if (active && "IDLE".equals(lastState)) {
+            secureBridge.retryAudioAfterManager(() -> active && "IDLE".equals(lastState));
+        }
+    }
+
     private JSONObject snapshot(long since) throws Exception {
         JSONObject body = new JSONObject();
         body.put("schema", 1);
@@ -741,6 +752,7 @@ final class PhoneEventBridge {
         body.put("shizukuReady", cachedShizukuReady);
         body.put("wifiListening", cachedWiFiListening);
         body.put("shizukuAudioReady", cachedShizukuAudioReady);
+        body.put("shizukuAudioStartupStage", cachedAudioStartupStage);
         body.put("answerPermissionGranted",
                 context.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS)
                     == PackageManager.PERMISSION_GRANTED);

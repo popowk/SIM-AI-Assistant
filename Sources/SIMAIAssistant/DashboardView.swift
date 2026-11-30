@@ -517,8 +517,9 @@ struct DashboardView: View {
                                 .disabled(model.adbBridgeHealthChecking || model.adbInstalling)
                         }
                         Button("手机权限") { model.openPhonePermissionSettings() }
-                        Button(model.shizukuLaunching ? "启动中…" : "启动 Shizuku") { model.launchShizukuOnPhone() }
-                            .disabled(model.shizukuLaunching)
+                        Button(model.shizukuLaunching ? "打开中…" : "打开 Shizuku") { model.launchShizukuOnPhone() }
+                            .disabled(model.shizukuLaunching || model.liveVoiceActive || model.liveVoiceStarting ||
+                                      model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
                         if model.useShizukuWiFi {
                             Button("重新建立信任") { model.reestablishWiFiTrust() }
                                 .disabled(model.wifiTrustImporting || model.liveVoiceActive || model.liveVoiceStarting ||
