@@ -116,7 +116,7 @@ enum IncrementalAppUpdater {
               let current = Int(build), current > 0 else { throw AppUpdateFailure.invalidInstall }
         guard manifest.build > current else { return nil }
         guard original.pathExtension == "app",
-              original.resolvingSymlinksInPath() == original,
+              original.resolvingSymlinksInPath().path == original.path,
               !original.path.contains("/AppTranslocation/"),
               fm.isWritableFile(atPath: original.deletingLastPathComponent().path),
               fm.isWritableFile(atPath: original.path) else { throw AppUpdateFailure.invalidInstall }
@@ -136,7 +136,7 @@ enum IncrementalAppUpdater {
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             let currentFile = original.appendingPathComponent(entry.path)
             // Never follow old-bundle symlinks to copy data outside the app.
-            if currentFile.resolvingSymlinksInPath() == currentFile && sameFile(currentFile, size: length, hash: hash) {
+            if currentFile.resolvingSymlinksInPath().path == currentFile.path && sameFile(currentFile, size: length, hash: hash) {
                 try fm.copyItem(at: currentFile, to: destination)
             } else {
                 let downloaded = try await fetch("SIMAI-file-" + hash + ".bin")

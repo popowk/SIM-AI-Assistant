@@ -49,10 +49,16 @@ public struct IncrementalUpdateManifest: Decodable {
                 guard !paths.contains(components.prefix(i).joined(separator: "/").lowercased()) else { return false }
             }
             if entry.kind == "symlink", let target = entry.target {
-                let destination = components.dropLast().joined(separator: "/") + "/" + target
-                // Reject chains and cycles; the link must resolve to a file
-                // explicitly included in the same directory.
-                guard entries.contains(where: { $0.path == destination && $0.kind == "file" }) else { return false }
+                let parent = components.dropLast().joined(separator: "/") + "/"
+                var next = parent + target
+                var visited: Set<String> = [entry.path]
+                while true {
+                    guard visited.insert(next).inserted,
+                          let item = entries.first(where: { $0.path == next }) else { return false }
+                    if item.kind == "file" { break }
+                    guard let link = item.target else { return false }
+                    next = parent + link
+                }
             }
         }
         return entries.contains { $0.path == "Contents/Info.plist" && $0.kind == "file" } &&

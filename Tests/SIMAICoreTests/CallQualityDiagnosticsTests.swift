@@ -44,7 +44,7 @@ final class CallQualityDiagnosticsTests: XCTestCase {
             snapshot: try snapshot("s", 4, "OFFHOOK"), elapsed: 1), .pending)
         XCTAssertEqual(CallQualityDiagnostics.closeResolution(originalSession: "s", originalSequence: 4,
             snapshot: try snapshot("s", 4, "OFFHOOK"), elapsed: 4), .stillConnected)
-        XCTAssertEqual(CallQualityDiagnostics.closeResolution(originalSession: "new", originalSequence: 4,
+        XCTAssertEqual(CallQualityDiagnostics.closeResolution(originalSession: "s", originalSequence: 4,
             snapshot: try snapshot("new", 5, "IDLE"), elapsed: 1), .unknown)
     }
 }

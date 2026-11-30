@@ -18,6 +18,12 @@ final class IncrementalUpdateManifestTests: XCTestCase {
             XCTAssertFalse(try manifest(extra: [["path": path, "kind": "file", "sha256": String(repeating: "a", count: 64), "size": 1, "mode": 420]]).isValid)
         }
     }
+    func testRejectLinkCycle() throws {
+        XCTAssertFalse(try manifest(extra: [
+            ["path": "Contents/a", "kind": "symlink", "target": "b"],
+            ["path": "Contents/b", "kind": "symlink", "target": "a"]
+        ]).isValid)
+    }
     func testRejectEscapingLinkAndFileParent() throws {
         XCTAssertFalse(try manifest(extra: [["path": "Contents/link", "kind": "symlink", "target": "../outside"]]).isValid)
         XCTAssertFalse(try manifest(extra: [["path": "Contents/Info.plist/child", "kind": "file", "sha256": String(repeating: "a", count: 64), "size": 1, "mode": 420]]).isValid)

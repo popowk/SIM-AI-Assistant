@@ -9,6 +9,8 @@ import re
 import shutil
 import stat
 import sys
+import subprocess
+import tempfile
 
 app, dist = map(pathlib.Path, sys.argv[1:3])
 info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
@@ -31,7 +33,10 @@ for item in sorted(app.rglob("*")):
         continue
     elif stat.S_ISREG(mode):
         with item.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            hasher = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                hasher.update(chunk)
+            digest = hasher.hexdigest()
         size = item.stat().st_size
         assert size <= 256 * 1024 * 1024, relative
         asset = dist / ("SIMAI-file-" + digest + ".bin")
@@ -47,4 +52,22 @@ manifest = {"schema": 1, "bundleIdentifier": info["CFBundleIdentifier"],
             "version": info["CFBundleShortVersionString"],
             "build": int(info["CFBundleVersion"]), "architecture": "arm64", "entries": entries}
 (dist / "SIMAI-update-manifest.json").write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
-print("Incremental update manifest:", len(entries), "entries")
+# Reassemble from the actual publication payloads on the runner and
+# verify the original code signature before releasing an update.
+with tempfile.TemporaryDirectory(prefix="simai-update-verify-") as scratch:
+    reconstructed = pathlib.Path(scratch) / "Reconstructed.app"
+    reconstructed.mkdir()
+    for entry in entries:
+        if entry["kind"] != "file":
+            continue
+        destination = reconstructed / entry["path"]
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(dist / ("SIMAI-file-" + entry["sha256"] + ".bin"), destination)
+        destination.chmod(entry["mode"])
+    for entry in entries:
+        if entry["kind"] == "symlink":
+            destination = reconstructed / entry["path"]
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.symlink_to(entry["target"])
+    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(reconstructed)], check=True)
+print("Incremental update manifest and reconstructed bundle verified:", len(entries), "entries")
