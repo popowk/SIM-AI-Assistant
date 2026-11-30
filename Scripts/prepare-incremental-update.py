@@ -20,10 +20,14 @@ for old in dist.glob("SIMAI-file-*.bin"):
     old.unlink()
 for item in sorted(app.rglob("*")):
     relative = item.relative_to(app).as_posix()
-    assert relative.startswith("Contents/")
+    mode = item.lstat().st_mode
+    # rglob includes the Contents directory itself, not just its children.
+    # Only accept it as a real directory; all file/link entries must be inside.
+    if relative == "Contents" and stat.S_ISDIR(mode):
+        continue
+    assert relative.startswith("Contents/"), relative
     assert all(re.fullmatch(r"[A-Za-z0-9_.+-]+", part) and part not in (".", "..")
                for part in relative.split("/")), relative
-    mode = item.lstat().st_mode
     if stat.S_ISLNK(mode):
         target = os.readlink(item)
         assert re.fullmatch(r"[A-Za-z0-9_.+-]+", target) and target not in (".", ".."), relative
