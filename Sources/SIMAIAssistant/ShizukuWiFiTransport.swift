@@ -72,24 +72,48 @@ struct ShizukuWiFiTransport {
         self.host = ip; self.credentials = credentials
     }
 
-    func request(_ path: String, method: String = "GET", session: String = "", sequence: Int = 0, manualAnswer: Bool = false) async throws -> (Int, Data) {
+    func request(_ path: String, method: String = "GET", session: String = "", sequence: Int = 0, manualAnswer: Bool = false, jsonBody: Data? = nil) async throws -> (Int, Data) {
         // Direct TLS, the same pinned connection policy as the PCM stream.
         // Avoid URLSession/ATS/proxy handling of an IP-address self-signed server.
         guard (method == "GET" || method == "POST"), path.hasPrefix("/"),
               path.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 }),
-              !session.contains("\r"), !session.contains("\n") else { throw WiFiControlError.invalidRequest }
+              !session.contains("\r"), !session.contains("\n"),
+              jsonBody == nil || (method == "POST" && path == "/sms/config" &&
+                                  (2...4096).contains(jsonBody?.count ?? 0)) else { throw WiFiControlError.invalidRequest }
         var header = "\(method) \(path) HTTP/1.1\r\nHost: \(host):\(Self.port)\r\nX-SIMAI-Token: \(credentials.token)\r\nConnection: close\r\nCache-Control: no-store\r\n"
         if method == "POST" {
-            header += "X-SIMAI-Expected-Session: \(session)\r\nX-SIMAI-Expected-Sequence: \(sequence)\r\nContent-Length: 0\r\n"
+            header += "X-SIMAI-Expected-Session: \(session)\r\nX-SIMAI-Expected-Sequence: \(sequence)\r\nContent-Length: \(jsonBody?.count ?? 0)\r\n"
+            if jsonBody != nil { header += "Content-Type: application/json\r\n" }
         }
         if manualAnswer && method == "POST" && path == "/call/answer" {
             header += "X-SIMAI-Answer-Mode: manual\r\n"
         }
         header += "\r\n"
-        let bytes = Data(header.utf8)
+        var requestBytes = Data(header.utf8)
+        if let jsonBody { requestBytes.append(jsonBody) }
+        let bytes = requestBytes
         return try await Task.detached(priority: .userInitiated) {
             try ShizukuTLSRelay.controlRequest(host: host, credentials: credentials, request: bytes)
         }.value
+    }
+
+    /// Send only the user's saved configuration over pinned TLS to the
+    /// already trusted Companion. Never use URL parameters, logs or argv.
+    func syncFeishuSettings(_ settings: FeishuWebhookSettings) async -> FeishuWiFiSyncOutcome {
+        guard FeishuWebhookSettings.validWebhook(settings.webhook),
+              settings.signingSecret.utf8.count <= 256,
+              let body = FeishuWiFiConfiguration(webhook: settings.webhook,
+                  secret: settings.signingSecret, enabled: settings.enabled).encoded() else {
+            return .invalidSettings
+        }
+        do {
+            let (status, data) = try await request("/sms/config", method: "POST", jsonBody: body)
+            return FeishuWiFiSyncOutcome.parse(status: status, body: data, expectedEnabled: settings.enabled)
+        } catch let error as WiFiControlError {
+            return error == .certificateMismatch ? .trustMismatch : .connectionFailed
+        } catch {
+            return .connectionFailed
+        }
     }
 
     func collectPhoneDiagnostics() async -> AndroidDiagnosticReport {

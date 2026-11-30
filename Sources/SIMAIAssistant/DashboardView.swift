@@ -456,19 +456,21 @@ struct DashboardView: View {
             HStack {
                 Button("保存并同步") { model.saveFeishuSettings() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.feishuSyncBusy)
+                    .disabled(model.feishuSyncBusy || model.appUpdating)
                 if model.feishuSavedOnMac {
                     Menu("更多") {
                         Button("同步已保存配置") { model.syncFeishuSettings() }
-                    }.disabled(model.feishuSyncBusy)
+                    }.disabled(model.feishuSyncBusy || model.appUpdating || callBusy)
                 }
             }
 
             if model.feishuSyncBusy {
-                ProgressView("正在通过 ADB 同步设置……").controlSize(.small)
+                ProgressView("正在安全同步手机配置……").controlSize(.small)
             }
             Text(model.feishuSyncStatus)
                 .font(.caption.weight(.medium))
+            Text(model.useShizukuWiFi ? "使用已信任手机的加密 Wi-Fi，无需 USB。" : "使用唯一已授权的 ADB 手机。")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
