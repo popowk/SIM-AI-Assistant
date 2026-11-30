@@ -528,6 +528,8 @@ final class AssistantModel: ObservableObject {
     private var lastAndroidAnswerPermission: Bool?
     private var orderedAnswerReplyAvailable = false
     private var lastAndroidAnswerDiagnostic = ""
+    private var stateMismatch = CallStateMismatchTracker()
+    private var pendingAudioClose: (session: String, sequence: Int, at: TimeInterval)?
     private var nextHTTPRecoveryAttempt = Date.distantPast
     private var bridgeRetryAfter = Date.distantPast
     private var bridgeConsecutiveFailures = 0
@@ -1572,6 +1574,13 @@ final class AssistantModel: ObservableObject {
                     self.localReceptionText.append(text)
                     self.localReceptionText = Array(self.localReceptionText.suffix(16))
                     self.log(.info, .audio, "本地接待识别到一句来电者语音", details: ["stage": "LOCAL_ASR_ENDPOINT"])
+                case .replyTiming(let lastAudible, let endpointToSocket):
+                    var fields = ["stage": "LOCAL_REPLY_TIMING", "endpointToSocketMs": String(endpointToSocket)]
+                    if let lastAudible { fields["lastAudibleToEndpointMs"] = String(lastAudible) }
+                    self.log(.info, .audio, "本地回复首个可听电平帧已写入音频通道", details: fields)
+                case .phrasePreparation(let milliseconds):
+                    self.log(.info, .audio, "固定话术语音预生成完成",
+                             details: ["stage": "LOCAL_TTS_PREPARED", "ttsPreparationMs": String(milliseconds)])
                 case .failed(let code):
                     self.localReceptionReady = false
                     self.localReceptionPreparing = false
@@ -2396,15 +2405,28 @@ final class AssistantModel: ObservableObject {
                     details: ["result": result, "transport": transport, "sequence": "\(seq)"])
             }
         }
-        if let real = snapshot.realPhoneState, real != "UNKNOWN",
-           real != snapshot.state,
-           snapshot.realPhoneStateAt.map({ stamp in
-               guard let updated = snapshot.updatedAt else { return false }
-               return stamp > 0 && updated >= stamp && updated - stamp < 4000
-           }) ?? true {
-            log(.warn, .call, "手机实际通话状态与缓存事件不一致",
+        let realStateFresh = snapshot.realPhoneStateAt.map { stamp in
+            guard let updated = snapshot.updatedAt else { return false }
+            return stamp > 0 && updated >= stamp && updated - stamp < 4000
+        } ?? false
+        if stateMismatch.observe(session: snapshot.session, sequence: snapshot.seq, cached: snapshot.state,
+                actual: snapshot.realPhoneState, fresh: realStateFresh,
+                now: ProcessInfo.processInfo.systemUptime) {
+            log(.warn, .call, "手机实际通话状态与缓存事件持续不一致",
                 details: ["diagnosis": "TELEPHONY_CALLBACK_DELAYED",
-                          "actual": real, "cache": snapshot.state])
+                          "actual": snapshot.realPhoneState ?? "UNKNOWN", "cache": snapshot.state])
+        }
+        if let close = pendingAudioClose {
+            let resolution = CallQualityDiagnostics.closeResolution(
+                originalSession: close.session, originalSequence: close.sequence,
+                snapshot: snapshot, elapsed: ProcessInfo.processInfo.systemUptime - close.at)
+            if resolution != .pending {
+                pendingAudioClose = nil
+                log(resolution == .stillConnected ? .warn : .info, .audio,
+                    resolution == .normalEnd ? "已确认原通话正常结束" :
+                    resolution == .stillConnected ? "音频已断开，但原通话仍接通" : "音频结束原因未能确认",
+                    details: ["stage": resolution.rawValue])
+            }
         }
         if source == "WIFI_DIRECT" {
             wifiDirectActive = true
@@ -2768,6 +2790,9 @@ final class AssistantModel: ObservableObject {
             return
         }
         let id = UUID().uuidString
+        let audioCallSession = bridgeCursor.session
+        let audioCallSequence = bridgeCursor.lastSequence
+        pendingAudioClose = nil
         voiceSessionID = id
         liveVoiceStatus = "准备建立 16 kHz 双向 PCM 通道……"
         liveVoiceStarting = true
@@ -2996,7 +3021,14 @@ final class AssistantModel: ObservableObject {
                             }
                         }
                     }
-                case .finished(let reason):
+                case .finished(let reason, let received, let sent, let endedAt):
+                    // The final event carries exact counters; periodic UI
+                    // metrics can still be queued on the main actor.
+                    self.liveVoiceRxFrames = received
+                    self.liveVoiceTxFrames = sent
+                    if reason == "AUDIO_REMOTE_CLOSED", !audioCallSession.isEmpty, audioCallSequence > 0 {
+                        self.pendingAudioClose = (audioCallSession, audioCallSequence, endedAt)
+                    }
                     self.gptTransportRecovering = false
                     self.callCaptureAwaitingApproval = false
                     self.callCaptureApproved = false
@@ -3017,13 +3049,16 @@ final class AssistantModel: ObservableObject {
                     }
                     if let capture {
                             self.localCaptureStatus = "正在完成本地存档 / 文字推送"
-                            let received = self.liveVoiceRxFrames
-                            let sent = self.liveVoiceTxFrames
                             Task { [weak self] in
-                                let result = await capture.finish(reason: reason, receivedFrames: received, sentFrames: sent)
+                                let result = await capture.finish(reason: reason, receivedFrames: received, sentFrames: sent, endedAt: endedAt)
                                 guard let self else { return }
-                                if self.voiceSessionID == id { self.localCaptureStatus = result }
-                                self.log(.info, .audio, "本地接待存档与推送流程结束", details: ["stage": "LOCAL_CAPTURE_FINISHED", "result": result])
+                                if self.voiceSessionID == id { self.localCaptureStatus = result.status }
+                                self.log(.info, .audio, "本地接待存档与推送流程结束", details: ["stage": "LOCAL_CAPTURE_FINISHED", "result": result.status])
+                                if !result.metrics.isEmpty {
+                                    var fields = result.metrics
+                                    fields["stage"] = "CALL_RECORDING_QUALITY"
+                                    self.log(.info, .audio, "匿名录音完整性统计", details: fields)
+                                }
                             }
                     }
                     if CallAudioSessionPolicy.isLimitReason(reason) &&
@@ -3066,7 +3101,7 @@ final class AssistantModel: ObservableObject {
                         self.log(.warn, .audio, "GPT 回复采集帧存在但未检测到明显输出声音",
                                  details: ["reason": "GPT_OUTPUT_SILENT_OR_NOT_ROUTED"])
                     }
-                    self.log(reason == "USER_STOPPED" ? .info : .warn, .audio,
+                    self.log(["USER_STOPPED", "AUDIO_REMOTE_CLOSED"].contains(reason) ? .info : .warn, .audio,
                         "实时电话音频会话结束", details: [
                             "reason": reason, "rxFrames": "\(self.liveVoiceRxFrames)",
                             "phoneDownlinkPeakRMS": String(format: "%.5f", self.liveDownlinkPeakRMS),

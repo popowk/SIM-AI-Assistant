@@ -148,7 +148,11 @@ struct CallRecordingsView: View {
                 }
                 if let version = info["downlinkProtocolVersion"] as? Int, version >= 2,
                    let missing = info["downlinkSequenceMissingFrames"] as? Int {
-                    coverage += missing == 0 ? "；各连接段下行序号连续" : "；下行协议缺失 \(missing) 帧"
+                    if info["endReason"] as? String == "AUDIO_SEQUENCE_INVALID" {
+                        coverage += "；协议校验异常，完整性未知"
+                    } else {
+                        coverage += missing == 0 ? "；各连接段下行序号连续" : "；下行协议缺失 \(missing) 帧"
+                    }
                 }
                 if let recovered = info["transportRecoveryCount"] as? Int, recovered > 0 {
                     coverage += "；音频恢复 \(recovered) 次，中断期间可能缺失"
@@ -162,6 +166,12 @@ struct CallRecordingsView: View {
                    let unavailable = info["uplinkAckUnavailableSegments"] as? Int {
                     coverage += "；手机音轨确认 \(accepted) 帧，未确认 \(pending) 帧"
                     if unavailable > 0 { coverage += "；\(unavailable) 段确认不可用" }
+                }
+                if let lead = info["estimatedConnectToCallerFirstFrameMs"] as? Int {
+                    coverage += "；估算接通至来电首帧 \(lead) ms"
+                }
+                if let tail = info["callerLastFrameToStreamEndMs"] as? Int {
+                    coverage += "；来电末帧至本机结束 \(tail) ms（非实际漏录量）"
                 }
                 if let mixedMs = info["mixedDurationMs"] as? Double {
                     seconds = mixedMs / 1000

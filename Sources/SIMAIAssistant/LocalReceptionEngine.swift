@@ -8,7 +8,11 @@ import SIMAICore
 /// fixed system-voice replies. The phone audio stays in bounded RAM buffers.
 /// Only fixed status codes go to diagnostic logs. Transcripts are in-memory UI.
 final class LocalReceptionEngine {
-    enum Event { case ready, status(String), heard(String), failed(String) }
+    enum Event {
+        case ready, status(String), heard(String), failed(String)
+        case replyTiming(lastAudibleToEndpointMs: Int?, endpointToSocketMs: Int)
+        case phrasePreparation(milliseconds: Int)
+    }
     private let gate = NSLock()
     private let writeQueue = DispatchQueue(label: "simai.local.asr.write")
     private let prepareQueue = DispatchQueue(label: "simai.local.prepare", qos: .userInitiated)
@@ -32,6 +36,9 @@ final class LocalReceptionEngine {
     private var ignoreAfterGoodbye = false
     private var capture: LocalCallCapture?
     private var transcriptOnly = false
+    private var lastAudibleCaller: TimeInterval?
+    private var replyEndpoint: TimeInterval?
+    private var replyLastAudible: TimeInterval?
     /// Promote the same call's recognizer without resetting its capture authorization.
     func promoteToLocalReception() -> Bool {
         gate.lock()
@@ -59,6 +66,7 @@ final class LocalReceptionEngine {
         }
         guard LocalModelStore.validate() else { fail("LOCAL_MODEL_MISSING_OR_INVALID"); return }
         onEvent(.status("正在准备系统中文语音及本地识别模型…"))
+        let preparationStarted = ProcessInfo.processInfo.systemUptime
         var rendered: [LocalReceptionPolicy.Reply: [UInt8]] = [:]
         for phrase in LocalReceptionPolicy.Reply.allCases {
             gate.lock(); let canceled = disposed; gate.unlock()
@@ -68,6 +76,10 @@ final class LocalReceptionEngine {
                 fail("LOCAL_CHINESE_VOICE_UNAVAILABLE"); return
             }
             rendered[phrase] = bytes
+        }
+        if let elapsed = CallQualityDiagnostics.milliseconds(from: preparationStarted,
+                to: ProcessInfo.processInfo.systemUptime) {
+            onEvent(.phrasePreparation(milliseconds: elapsed))
         }
         let child = Process(), stdin = Pipe(), stdout = Pipe()
         child.executableURL = root.appendingPathComponent("simai-local-asr")
@@ -141,6 +153,9 @@ final class LocalReceptionEngine {
                 let reply = policy.reply(to: text)
                 capture?.addTurn(text, reply: reply, spokenText: customPhrases[reply])
                 speaking = replyPCM[reply] ?? []
+                replyEndpoint = speaking.isEmpty ? nil : ProcessInfo.processInfo.systemUptime
+                replyLastAudible = lastAudibleCaller
+                lastAudibleCaller = nil
                 cursor = 0
                 if reply == .goodbye { ignoreAfterGoodbye = true }
                 gate.unlock()
@@ -158,6 +173,7 @@ final class LocalReceptionEngine {
         transcriptOnly = true
         generation += 1; let epoch = generation
         active = true; transportSuspended = false; policy = LocalReceptionPolicy(); ignoreAfterGoodbye = false
+        resetReplyTiming()
         speaking.removeAll(); cursor = 0; quietUntil = .distantPast
         gate.unlock()
         enqueueReset(epoch)
@@ -170,6 +186,7 @@ final class LocalReceptionEngine {
         transcriptOnly = false
         generation += 1; let epoch = generation
         active = true; transportSuspended = false; policy = LocalReceptionPolicy(); ignoreAfterGoodbye = false
+        resetReplyTiming()
         speaking = greeting; cursor = 0; quietUntil = .distantPast
         gate.unlock()
         enqueueReset(epoch)
@@ -180,6 +197,7 @@ final class LocalReceptionEngine {
         gate.lock()
         guard active, !disposed else { gate.unlock(); return }
         transportSuspended = true
+        resetReplyTiming()
         generation += 1; let epoch = generation
         speaking.removeAll(); cursor = 0; quietUntil = .distantPast
         gate.unlock()
@@ -195,7 +213,7 @@ final class LocalReceptionEngine {
     func endCall() {
         gate.lock()
         if !active { gate.unlock(); return }
-        active = false; generation += 1; let epoch = generation
+        active = false; resetReplyTiming(); generation += 1; let epoch = generation
         capture = nil
         transcriptOnly = false
         speaking.removeAll(); cursor = 0
@@ -215,13 +233,16 @@ final class LocalReceptionEngine {
             }
         }
     }
-    func feed(_ pcm: [UInt8]) {
+    func feed(_ pcm: [UInt8], rms: Double? = nil) {
         guard pcm.count == 640 else { return }
         gate.lock()
         // First release uses half-duplex; no microphone and no echo path.
         guard active, ready, !disposed, !transportSuspended, !ignoreAfterGoodbye,
               (!transcriptOnly || capture?.isAuthorized == true), cursor >= speaking.count,
               Date() >= quietUntil, pending < 30 else { gate.unlock(); return }
+        if !transcriptOnly, let rms, rms.isFinite, rms >= 0.012 {
+            lastAudibleCaller = ProcessInfo.processInfo.systemUptime
+        }
         pending += 1; let epoch = generation
         gate.unlock()
         writeQueue.async { [weak self] in
@@ -238,6 +259,28 @@ final class LocalReceptionEngine {
             } catch { self.fail("LOCAL_ASR_WRITE_FAILED") }
         }
     }
+    // Socket write is not evidence that the far end heard the reply.
+    func noteAudibleReplySent() {
+        gate.lock()
+        guard active, !disposed, !transportSuspended, let endpoint = replyEndpoint else {
+            gate.unlock(); return
+        }
+        let caller = replyLastAudible
+        replyEndpoint = nil
+        replyLastAudible = nil
+        gate.unlock()
+        if let elapsed = CallQualityDiagnostics.milliseconds(from: endpoint, to: ProcessInfo.processInfo.systemUptime) {
+            onEvent(.replyTiming(lastAudibleToEndpointMs: CallQualityDiagnostics.milliseconds(from: caller, to: endpoint),
+                                 endpointToSocketMs: elapsed))
+        }
+    }
+
+    private func resetReplyTiming() {
+        lastAudibleCaller = nil
+        replyEndpoint = nil
+        replyLastAudible = nil
+    }
+
     /// Called by the existing 20ms PSTN uplink pacer.
     func nextFrame() -> [UInt8] {
         gate.lock(); defer { gate.unlock() }

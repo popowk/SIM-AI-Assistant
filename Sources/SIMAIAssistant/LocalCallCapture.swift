@@ -16,6 +16,8 @@ final class LocalCallCapture {
     private var authorizedUptime: TimeInterval?
     private var firstIncomingUptime: TimeInterval?
     private var firstOutgoingUptime: TimeInterval?
+    private var lastIncomingUptime: TimeInterval?
+    private var lastOutgoingUptime: TimeInterval?
     private var rejectedFrames = 0
     private var downlinkProtocol = 1
     private var downlinkMissingFrames = 0
@@ -122,6 +124,7 @@ final class LocalCallCapture {
             if outgoing.count + bytes.count <= limit {
                 if segments[segments.count - 1].assistantFirst == nil { segments[segments.count - 1].assistantFirst = now }
                 outgoing.append(contentsOf: bytes)
+                lastOutgoingUptime = now
                 pendingAssistant.append(contentsOf: bytes)
                 if pendingAssistant.count >= 32_000 {
                     checkpoint.enqueue(pendingAssistant, uplink: true)
@@ -134,6 +137,7 @@ final class LocalCallCapture {
             if incoming.count + bytes.count <= limit {
                 if recordAudio && segments[segments.count - 1].callerFirst == nil { segments[segments.count - 1].callerFirst = now }
                 incoming.append(contentsOf: bytes)
+                lastIncomingUptime = now
                 if recordAudio {
                     pendingCaller.append(contentsOf: bytes)
                     if pendingCaller.count >= 32_000 {
@@ -163,9 +167,9 @@ final class LocalCallCapture {
             ?? FileManager.default.temporaryDirectory).appendingPathComponent("SIM-AI-Assistant/CallRecordings", isDirectory: true)
     }
     /// Returns a fixed, non-content status. No audio/text/URL is logged.
-    func finish(reason: String, receivedFrames: Int, sentFrames: Int) async -> String {
-        let payload = take()
-        guard let payload else { return "未授权或已停止：未保存、未转发" }
+    func finish(reason: String, receivedFrames: Int, sentFrames: Int, endedAt: TimeInterval) async -> (status: String, metrics: [String: String]) {
+        let payload = take(endedAt: endedAt)
+        guard let payload else { return ("未授权或已停止：未保存、未转发", [:]) }
         // Complete the private recovery spool before the potentially slow
         // second-pass recognizer. Normal archives remain the source of truth.
         let checkpointOK = recordAudio ? checkpoint.flush() : false
@@ -177,12 +181,12 @@ final class LocalCallCapture {
         // storage and forwarding. Never reauthorize an already revoked call.
         if review?.contains(where: LocalCaptureConsent.revokes) == true {
             revoke()
-            return "检测到停止录音或转发意愿：未保存、未转发"
+            return ("检测到停止录音或转发意愿：未保存、未转发", [:])
         }
         gate.lock()
         let mayPersist = allowed && !revoked
         gate.unlock()
-        guard mayPersist else { return "未授权或已停止：未保存、未转发" }
+        guard mayPersist else { return ("未授权或已停止：未保存、未转发", [:]) }
         let reviewed: [String] = (review ?? []).map { (line: String) -> String in
             let sensitive = ["验证码", "密码", "转账", "银行卡", "支付密码"].contains { line.contains($0) }
             return sensitive ? "（涉及敏感信息，已省略）" : String(line.prefix(600))
@@ -190,6 +194,12 @@ final class LocalCallCapture {
         let reviewText = reviewed.isEmpty ? "" : "\n\n挂机后复核来电者文字（可能有误）：\n" + reviewed.joined(separator: "\n")
         let text = (gptMode ? "【SIM AI GPT 电话接待 · 本地识别来电者】" : "【SIM AI 本地电话接待】") + "\n记录编号：" + identifier + "\n时间：" + began.formatted() + "\n实时接待记录（可能有误）：\n" + payload.2.joined(separator: "\n\n") + reviewText
         var statuses: [String] = []
+        // Only fixed numeric fields are copied to the diagnostic log. No
+        // file names, record IDs, raw PCM, recognized speech or webhook URLs.
+        var diagnosticMetrics = CallQualityDiagnostics.numericFields(payload.3)
+        diagnosticMetrics["streamReceivedFrames"] = String(max(0, receivedFrames))
+        diagnosticMetrics["streamSentFrames"] = String(max(0, sentFrames))
+        diagnosticMetrics["recordAudioEnabled"] = recordAudio ? "true" : "false"
         if recordAudio || webhook != nil {
             statuses.append(review == nil ? "复核未完成，保留实时文字" : (reviewed.isEmpty ? "复核未识别到文字" : "挂机后复核完成"))
         }
@@ -216,6 +226,7 @@ final class LocalCallCapture {
                 var metadata = payload.3
                 metadata["mixedAlignment"] = placements == nil ? "FIRST_FRAME_ONLY_FALLBACK" : "PER_TRANSPORT_SEGMENT_MAC_TIMING_ESTIMATE"
                 metadata["mixedDurationMs"] = mixed.count / 32
+                diagnosticMetrics["mixedDurationMs"] = String(mixed.count / 32)
                 metadata["mixedSegmentPlacements"] = placements?.map { placement in
                     ["callerRawStartFrame": placement.callerRange.lowerBound,
                      "callerRawFrameCount": placement.callerRange.count,
@@ -235,8 +246,10 @@ final class LocalCallCapture {
                 let coverage = rx == 0 || tx == 0 || rx != receivedFrames || tx != sentFrames
                     ? "；存在未保存帧（可能含授权前音频），请查看录音详情" : ""
                 checkpoint.discard()
+                diagnosticMetrics["archiveSaved"] = "true"
                 statuses.append(String(format: "录音已保存：来电 %.2f 秒 / 助理 %.2f 秒", Double(rx) * 0.02, Double(tx) * 0.02) + coverage)
             } catch {
+                diagnosticMetrics["archiveSaved"] = "false"
                 statuses.append(checkpointOK ? "正式存档失败，已保留本地应急录音，请检查存储空间" : "本地保存失败，请检查存储权限或空间")
             }
         }
@@ -245,9 +258,9 @@ final class LocalCallCapture {
             let outcome = await CallWebhookOutbox.shared.enqueue(id: identifier, text: message, settings: webhook)
             statuses.append(outcome)
         }
-        return statuses.joined(separator: "；")
+        return (statuses.joined(separator: "；"), diagnosticMetrics)
     }
-    private func take() -> (Data, Data, [String], [String: Any], (caller: Int, assistant: Int), [RecordingAudioSegment])? {
+    private func take(endedAt: TimeInterval) -> (Data, Data, [String], [String: Any], (caller: Int, assistant: Int), [RecordingAudioSegment])? {
         gate.lock(); defer { gate.unlock() }
         guard !finalized else { return nil }
         finalized = true
@@ -267,13 +280,19 @@ final class LocalCallCapture {
             pendingCaller.removeAll(); pendingAssistant.removeAll()
         }
         let metadata: [String: Any] = [
-            "schema": 2, "sampleRate": 16000, "frameMilliseconds": 20,
+            "schema": 3, "sampleRate": 16000, "frameMilliseconds": 20,
             "callerFrames": incoming.count / 640, "assistantFrames": outgoing.count / 640,
             "callerDurationMs": incoming.count / 32, "assistantDurationMs": outgoing.count / 32,
             "captureWindowMs": Int(max(0, ProcessInfo.processInfo.systemUptime - beganUptime) * 1000),
             "authorizedOffsetMs": offset(authorizedUptime),
             "callerFirstFrameOffsetMs": offset(firstIncomingUptime),
             "assistantFirstFrameOffsetMs": offset(firstOutgoingUptime),
+            "callerLastFrameOffsetMs": offset(lastIncomingUptime),
+            "assistantLastFrameOffsetMs": offset(lastOutgoingUptime),
+            "streamEndOffsetMs": offset(endedAt),
+            "callerLastFrameToStreamEndMs": CallQualityDiagnostics.milliseconds(from: lastIncomingUptime, to: endedAt).map { $0 as Any } ?? NSNull(),
+            "assistantLastFrameToStreamEndMs": CallQualityDiagnostics.milliseconds(from: lastOutgoingUptime, to: endedAt).map { $0 as Any } ?? NSNull(),
+            "tailTimingReference": "MAC_LAST_STORED_FRAME_TO_STREAM_TEARDOWN_NOT_PHONE_HANGUP",
             "bufferLimitRejectedFrames": rejectedFrames,
             "uplinkSocketWriteFailures": uplinkWriteFailures,
             "uplinkVerificationScope": downlinkProtocol == 3 ? "LAST_ANDROID_AUDIOTRACK_WRITE_ACK_NOT_FAR_END_PLAYBACK" : "MAC_SOCKET_WRITE_ONLY_NOT_PHONE_PLAYBACK_ACK",
