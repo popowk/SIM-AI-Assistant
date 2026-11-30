@@ -38,7 +38,10 @@ public enum CallQualityDiagnostics {
     }
     public static func closeResolution(originalSession: String, originalSequence: Int,
                                        snapshot: PhoneBridgeSnapshot, elapsed: TimeInterval) -> CloseResolution {
-        guard snapshot.running, snapshot.session == originalSession, originalSequence > 0,
+        // A different monitor session can never confirm the old call, even if
+        // its sequence and state happen to match.
+        if originalSession.isEmpty || snapshot.session != originalSession { return .unknown }
+        guard snapshot.running, originalSequence > 0,
               originalSequence < Int.max, snapshot.seq >= originalSequence,
               elapsed.isFinite, elapsed >= 0 else { return .unknown }
         if snapshot.events.contains(where: { $0.seq == originalSequence + 1 && $0.state == "IDLE" }) ||

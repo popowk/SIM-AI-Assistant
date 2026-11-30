@@ -29,10 +29,14 @@ final class CallQualityDiagnosticsTests: XCTestCase {
     }
     func testCloseConfirmationRequiresOriginalEvent() throws {
         func snapshot(_ session: String, _ seq: Int, _ state: String) throws -> PhoneBridgeSnapshot {
-            let json = """
-            {"schema":1,"session":"\(session)","running":true,"seq":\(seq),"state":"\(state)","events":[]}
-            """
-            return try JSONDecoder().decode(PhoneBridgeSnapshot.self, from: Data(json.utf8))
+            let data = try JSONSerialization.data(withJSONObject: [
+                "schema": 1, "session": session, "running": true,
+                "seq": seq, "state": state, "events": []
+            ] as [String: Any])
+            let decoded = try JSONDecoder().decode(PhoneBridgeSnapshot.self, from: data)
+            XCTAssertEqual(decoded.session, session)
+            XCTAssertEqual(decoded.seq, seq)
+            return decoded
         }
         XCTAssertEqual(CallQualityDiagnostics.closeResolution(originalSession: "s", originalSequence: 4,
             snapshot: try snapshot("s", 5, "IDLE"), elapsed: 1), .normalEnd)
