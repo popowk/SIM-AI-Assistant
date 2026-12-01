@@ -108,3 +108,10 @@
 - 删除无调用的手动重连包装、旧启动时音频设备快照及恢复包装、已无调用的旧版 guarded hangup 包装；保留活跃通话状态恢复、路由器恢复入口、手动挂断、旧配置兼容与权限控制。
 - 移除仅对历史提交生效的一次性发布恢复 CI 任务和已不存在的两个旧分支例外。保留构建、增量发布、校验和合并分支安全清理。
 - 回归验收：USB/Wi-Fi 自动重连、手动挂断、恢复系统声音、两平台机器人测试、检查更新；未取得设备数据不标记通过。
+
+## v0.4.91 内部命名及控制器拆分
+
+- 将 Webhook 设置模型移入 SIMAICore，供桌面 UI、Keychain、USB ADB 和 Shizuku Wi-Fi 共用；将 225 行 Webhook 队列与配置编排从 AssistantModel 拆到 AssistantModel+Webhook.swift。
+- 将旧 Feishu 专属类型替换为通用 WebhookSettings、WebhookStore、WebhookWiFiConfiguration、WebhookWiFiSyncOutcome 和 ADBWebhookConfigResult。旧 Swift 类型别名保留以便源码兼容。
+- 不迁移 Keychain：仍读取 `com.simai.assistant.feishu-sms` / `desktop-webhook-settings`；不修改 Codable 字段 `webhook`、`signingSecret`、`enabled`；不修改无线 `/sms/config` 字段 `webhook`、`secret`、`enabled`；不修改手机私有暂存文件名 `simai-feishu-sync.json` 或历史 `FEISHU_*` 诊断代码。
+- 验收：旧 Keychain JSON 可被新模型解码；新模型编码字段与旧版一致；旧 Wi-Fi 类型别名与新类型编码字节一致；USB ADB 与 Shizuku Wi-Fi 两种同步均可确认；通话队列和短信授权不变。
