@@ -730,12 +730,14 @@ final class PhoneEventBridge {
             return;
         }
 
-        if (first.startsWith("POST /call/hangup HTTP/1.")) {
-            // Only a previously accepted, tracked call can be terminated.
-            // The Mac must supply the current Android bridge session and
-            // exact OFFHOOK sequence from its authenticated status snapshot.
-            // This prevents a delayed Voice-ended request from hanging up
-            // a newer/unrelated call after a bridge or phone-state change.
+        if (first.startsWith("POST /call/hangup HTTP/1.") ||
+                first.startsWith("POST /call/reject HTTP/1.")) {
+            // Automatic and manual hangup require an exact OFFHOOK identity.
+            // Explicit rejection uses a separate endpoint and exact RINGING identity.
+            final boolean rejecting = first.startsWith("POST /call/reject HTTP/1.");
+            final String requiredState = rejecting ? "RINGING" : "OFFHOOK";
+            final int requiredPhoneState = rejecting ? TelephonyManager.CALL_STATE_RINGING :
+                    TelephonyManager.CALL_STATE_OFFHOOK;
             if (contentLength > 0 || expectedSequence <= 0 ||
                     expectedSession.isEmpty()) {
                 reply(client, 400, "{\"error\":\"missing_call_guard\"}");
@@ -754,9 +756,9 @@ final class PhoneEventBridge {
                 boolean canHangup = false;
                 synchronized (this) {
                     if (active && session.equals(expectedSession) &&
-                            sequence == expectedSequence && "OFFHOOK".equals(lastState) &&
+                            sequence == expectedSequence && requiredState.equals(lastState) &&
                             phone != null && telecom != null &&
-                            phone.getCallState() == TelephonyManager.CALL_STATE_OFFHOOK) {
+                            phone.getCallState() == requiredPhoneState) {
                         canHangup = true;
                     }
                 }
@@ -769,6 +771,16 @@ final class PhoneEventBridge {
                     String shizukuRes = ShizukuTelephonyBridge.endCall(context);
                     if ("HANGUP_SUCCESS".equals(shizukuRes)) {
                         reply(client, 200, "{\"ok\":true,\"result\":\"hangup_requested\"}");
+                        return;
+                    }
+                }
+                // A privileged request may have changed the actual call even
+                // without a success reply. Recheck before trying another API.
+                synchronized (this) {
+                    if (!active || !session.equals(expectedSession) ||
+                            sequence != expectedSequence || !requiredState.equals(lastState) ||
+                            phone.getCallState() != requiredPhoneState) {
+                        reply(client, 409, "{\"error\":\"call_changed_or_not_active\"}");
                         return;
                     }
                 }
