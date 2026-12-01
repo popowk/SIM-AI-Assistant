@@ -16,6 +16,17 @@ extension AssistantModel {
         return text
     }
 
+    var embeddedAPKVersionCode: Int? {
+        guard let path = Bundle.main.resourceURL?
+                .appendingPathComponent("SIMAI-Companion-version.txt"),
+              let text = try? String(contentsOf: path, encoding: .utf8),
+              let range = text.range(of: #"versionCode\s+([0-9]+)"#, options: .regularExpression) else {
+            return nil
+        }
+        let value = String(text[range]).split(whereSeparator: { !$0.isNumber }).last
+        return value.flatMap { Int($0) }
+    }
+
     var embeddedAPKSigningStatus: String {
         guard let resource = Bundle.main.resourceURL?
                 .appendingPathComponent("SIMAI-Android-Signing.txt"),
@@ -152,14 +163,56 @@ extension AssistantModel {
             alertText = "当前 App 未包含 Android 伴侣 APK；请下载 GitHub 最新完整测试包。"
             return
         }
+
+        if useShizukuWiFi {
+            guard wifiDirectActive, livePhoneState == "IDLE", let transport = shizukuTransport else {
+                apkInstallStatus = "请先连接已信任的 Shizuku Wi-Fi 手机，并确认通话状态为空闲"
+                return
+            }
+            guard let expectedVersionCode = embeddedAPKVersionCode else {
+                apkInstallStatus = "无法读取内置 APK 版本号，已取消更新"
+                return
+            }
+            adbInstalling = true
+            apkInstallStatus = "正在通过 Shizuku Wi-Fi 上传 APK；手机将校验包名、版本、签名和 SHA-256……"
+            log(.info, .system, "用户确认通过 Shizuku Wi-Fi 更新 Android Companion",
+                details: ["bundleVersion": embeddedAPKVersionLabel,
+                          "transport": "PINNED_TLS_SHIZUKU",
+                          "scope": "SAME_PACKAGE_SAME_SIGNER_REPLACE"])
+            Task { [weak self] in
+                let outcome = await transport.installCompanionAPK(
+                    at: resource, expectedVersionCode: expectedVersionCode)
+                guard let self else { return }
+                self.adbInstalling = false
+                self.apkInstallStatus = outcome.status
+                if let version = outcome.installedVersion {
+                    self.installedCompanionVersion = version
+                }
+                self.log(outcome.succeeded ? .info : .warn, .system,
+                    outcome.succeeded ? "Shizuku Wi-Fi APK 更新已确认" : "Shizuku Wi-Fi APK 更新未确认",
+                    details: ["success": String(outcome.succeeded),
+                              "transport": "PINNED_TLS_SHIZUKU"])
+                if outcome.succeeded {
+                    // App replacement may restart the Android listener. Keep
+                    // the paired TLS credentials; only re-discover the same phone.
+                    self.wifiDirectActive = false
+                    self.shizukuAudioReady = false
+                    self.isShizukuReady = false
+                    self.connectionTransport = "DISCONNECTED"
+                    self.liveBridgeStatus = "APK 已更新，正在重新连接手机……"
+                    self.resetBridgeRetry()
+                    self.pollLiveBridge()
+                }
+            }
+            return
+        }
+
         pendingWebhookRestore = nil
         closeLiveBridge()
-        // An explicit one-click user action grants only Android phone
-        // state + answer/hangup via the already authorized single ADB phone.
-        // If the OEM blocks this, the Companion offers Android's own consent
-        // dialog. Never request SMS or erase existing app data.
+        // USB / wireless ADB remains the compatibility installer. The
+        // Shizuku Wi-Fi route above never falls back to ADB silently.
         adbInstalling = true
-        apkInstallStatus = "正在通过已授权 USB 或无线 ADB 更新 APK；如 vivo 要求系统确认，请在手机上确认……"
+        apkInstallStatus = "正在通过已授权 USB 或无线 ADB 更新 APK……"
         let adb = selectedADBPath
         log(.info, .system, "用户确认开始安装或覆盖 Android 伴侣 APK",
             details: ["bundleVersion": embeddedAPKVersionLabel,
