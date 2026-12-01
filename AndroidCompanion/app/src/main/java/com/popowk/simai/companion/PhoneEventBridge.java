@@ -21,6 +21,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -55,6 +56,7 @@ final class PhoneEventBridge {
     private final SecurePhoneBridge secureBridge;
     private final List<CallEvent> events = new ArrayList<>();
     private volatile boolean active;
+    private volatile boolean apkInstallInProgress;
     private volatile String lastState = "UNKNOWN";
     private int sequence = 0;
     private volatile ServerSocket listener;
@@ -462,6 +464,8 @@ final class PhoneEventBridge {
         int expectedSequence = -1;
         int contentLength = -1;
         String contentType = "";
+        String apkSha256 = "";
+        long apkVersionCode = -1;
         boolean headersEnded = false;
         for (int i = 0; i < 32; i++) {
             String line = readHeaderLine(in, 512);
@@ -491,6 +495,11 @@ final class PhoneEventBridge {
                 catch (NumberFormatException invalid) { return; }
             } else if (lower.startsWith("content-type:")) {
                 contentType = line.substring(13).trim().toLowerCase(Locale.US);
+            } else if (lower.startsWith("x-simai-apk-sha256:")) {
+                apkSha256 = line.substring("x-simai-apk-sha256:".length()).trim();
+            } else if (lower.startsWith("x-simai-apk-version-code:")) {
+                try { apkVersionCode = Long.parseLong(line.substring("x-simai-apk-version-code:".length()).trim()); }
+                catch (NumberFormatException invalid) { return; }
             }
         }
         if (!headersEnded) return;
@@ -512,6 +521,109 @@ final class PhoneEventBridge {
             reply(client, 200, "{\"ok\":true,\"status\":\"pong\"}");
             return;
         }
+        // The version endpoint is read-only and remains available over the
+        // authenticated, certificate-pinned Shizuku TLS channel.
+        if (secure && first.startsWith("GET /app/version HTTP/1.")) {
+            try {
+                int flags = android.os.Build.VERSION.SDK_INT >= 28
+                        ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+                android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(
+                        "com.popowk.simai.companion", flags);
+                JSONObject version = new JSONObject();
+                version.put("ok", true);
+                version.put("packageName", info.packageName);
+                version.put("versionName", info.versionName == null ? "" : info.versionName);
+                version.put("versionCode", ShizukuApkInstaller.versionCode(info));
+                version.put("installInProgress", apkInstallInProgress);
+                version.put("shizukuReady", ShizukuTelephonyBridge.isReady());
+                reply(client, 200, version.toString());
+            } catch (Exception unavailable) {
+                reply(client, 503, "{\\"error\\":\\"version_unavailable\\"}");
+            }
+            return;
+        }
+
+        // APK bytes are accepted only through the already authenticated TLS
+        // endpoint. The Mac explicitly requests this route after the user taps
+        // Install/Update; no USB ADB, public URL or unauthenticated upload path.
+        if (secure && first.startsWith("POST /app/update HTTP/1.")) {
+            String rejection;
+            synchronized (this) {
+                rejection = CompanionApkUpdatePolicy.validateRequest(
+                        secure, ShizukuTelephonyBridge.isReady(), active && "IDLE".equals(lastState),
+                        apkInstallInProgress, contentLength, contentType, apkSha256, apkVersionCode);
+                if (rejection.isEmpty()) apkInstallInProgress = true;
+            }
+            if (!rejection.isEmpty()) {
+                int status = "SHIZUKU_NOT_READY".equals(rejection) ? 503 :
+                        "CALL_ACTIVE".equals(rejection) || "INSTALL_BUSY".equals(rejection) ? 409 : 400;
+                reply(client, status, "{\\"error\\":\\"" + rejection + "\\"}");
+                return;
+            }
+
+            File staged = null;
+            String resultCode = "UPLOAD_FAILED";
+            try {
+                client.setSoTimeout(120_000);
+                staged = File.createTempFile("simai-companion-update-", ".apk", context.getCacheDir());
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                long received = 0;
+                byte[] buffer = new byte[64 * 1024];
+                try (FileOutputStream output = new FileOutputStream(staged, false)) {
+                    while (received < contentLength) {
+                        int count = in.read(buffer, 0, (int) Math.min(buffer.length, contentLength - received));
+                        if (count <= 0) throw new java.io.IOException("APK_UPLOAD_INCOMPLETE");
+                        output.write(buffer, 0, count);
+                        digest.update(buffer, 0, count);
+                        received += count;
+                    }
+                    output.getFD().sync();
+                }
+                String actualHash = hex(digest.digest());
+                if (!MessageDigest.isEqual(actualHash.getBytes(StandardCharsets.US_ASCII),
+                        apkSha256.toLowerCase(Locale.US).getBytes(StandardCharsets.US_ASCII))) {
+                    resultCode = "APK_HASH_MISMATCH";
+                    reply(client, 422, "{\\"error\\":\\"APK_HASH_MISMATCH\\"}");
+                    return;
+                }
+                synchronized (this) {
+                    if (!active || !"IDLE".equals(lastState)) {
+                        resultCode = "CALL_ACTIVE";
+                        reply(client, 409, "{\\"error\\":\\"CALL_ACTIVE\\"}");
+                        return;
+                    }
+                }
+                AndroidDiagnostics.event(context, "WIFI_APK_UPDATE", "stage=VALIDATED bytes=" + received);
+                ShizukuApkInstaller.Result result = ShizukuApkInstaller.install(
+                        context, staged, received, actualHash, apkVersionCode);
+                resultCode = result.code;
+                JSONObject body = new JSONObject();
+                body.put("ok", result.succeeded);
+                body.put("installed", result.succeeded && "INSTALLED".equals(result.code));
+                body.put("result", result.code);
+                body.put("versionName", result.versionName);
+                body.put("versionCode", result.versionCode);
+                int status = result.succeeded ? 200 :
+                        "INSTALL_SENT_VERIFY_PENDING".equals(result.code) ? 202 :
+                        "SHIZUKU_NOT_READY".equals(result.code) ? 503 :
+                        "INSTALL_BLOCKED".equals(result.code) ? 403 :
+                        "NOT_INSTALLED".equals(result.code) || "SIGNATURE_MISMATCH".equals(result.code) ||
+                        "VERSION_DOWNGRADE".equals(result.code) ? 409 : 500;
+                reply(client, status, body.toString());
+            } catch (Exception failure) {
+                resultCode = "UPLOAD_OR_INSTALL_EXCEPTION";
+                AndroidDiagnostics.event(context, "WIFI_APK_UPDATE_FAILURE",
+                        "stage=TRANSFER_OR_INSTALL error=" + failure.getClass().getSimpleName());
+                try { reply(client, 500, "{\\"error\\":\\"UPLOAD_OR_INSTALL_EXCEPTION\\"}"); }
+                catch (Exception ignored) {}
+            } finally {
+                if (staged != null) try { staged.delete(); } catch (Exception ignored) {}
+                synchronized (this) { apkInstallInProgress = false; }
+                AndroidDiagnostics.event(context, "WIFI_APK_UPDATE_RESULT", "result=" + resultCode);
+            }
+            return;
+        }
+
         // Read-only diagnostics are available only after TLS token authentication.
         if (secure && first.startsWith("GET /diagnostics HTTP/1.")) {
             if (!"IDLE".equals(lastState)) {
@@ -821,6 +933,12 @@ final class PhoneEventBridge {
                         + error.getClass().getSimpleName());
             }
         }
+    }
+
+    private static String hex(byte[] bytes) {
+        StringBuilder out = new StringBuilder(bytes.length * 2);
+        for (byte value : bytes) out.append(String.format(Locale.US, "%02x", value & 0xff));
+        return out.toString();
     }
 
     private static void reply(Socket client, int status, String body) throws Exception {
