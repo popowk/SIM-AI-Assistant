@@ -6,14 +6,6 @@ import AppKit
 import SIMAICore
 
 final class AudioInspector {
-    private let savedInput: AudioDeviceID?
-    private let savedOutput: AudioDeviceID?
-
-    init() {
-        self.savedInput = Self.defaultDevice(kAudioHardwarePropertyDefaultInputDevice)
-        self.savedOutput = Self.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice)
-    }
-
     private static let monitorUIDKey = "SIMAI_PhysicalMonitorOutputUID"
 
     private static func deviceUID(_ id: AudioDeviceID) -> String? {
@@ -146,27 +138,6 @@ final class AudioInspector {
         return device
     }
 
-    /// Explicit recovery only. Never toggle Bluetooth or overwrite system audio settings automatically.
-    func restoreStartupDefaults() -> [String] {
-        var results: [String] = []
-        if let savedInput {
-            results.append("输入设备：\(Self.setDefaultDevice(savedInput, selector: kAudioHardwarePropertyDefaultInputDevice))")
-        }
-        if let savedOutput {
-            results.append("输出设备：\(Self.setDefaultDevice(savedOutput, selector: kAudioHardwarePropertyDefaultOutputDevice))")
-        }
-        return results
-    }
-
-    private static func setDefaultDevice(_ device: AudioDeviceID, selector: AudioObjectPropertySelector) -> String {
-        var address = AudioObjectPropertyAddress(mSelector: selector,
-            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var mutableID = device
-        let size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        let status = AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
-            0, nil, size, &mutableID)
-        return status == noErr ? "恢复完成" : "失败（OSStatus \(status)）"
-    }
 }
 
 final class MicrophoneLevelProbe {
