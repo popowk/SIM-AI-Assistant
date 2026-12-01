@@ -37,7 +37,7 @@ struct ADBAudioStreamResult {
 
 /// Only fixed status categories; credentials, phone serial, and request bytes
 /// must never appear in diagnostics or user-visible status text.
-struct ADBFeishuConfigResult {
+struct ADBWebhookConfigResult {
     let succeeded: Bool
     let code: String
 }
@@ -347,12 +347,12 @@ enum ADBInspector {
     /// The JSON credentials are sent only through adb's stdin (NOT argv),
     /// atomically staged inside the debug APK private sandbox and consumed by
     /// the app when next opened or on the next new SMS broadcast.
-    static func syncFeishuSettings(at selected: String?,
-                                   settings: FeishuWebhookSettings) -> ADBFeishuConfigResult {
-        func fail(_ code: String) -> ADBFeishuConfigResult {
-            ADBFeishuConfigResult(succeeded: false, code: code)
+    static func syncWebhookSettings(at selected: String?,
+                                   settings: WebhookSettings) -> ADBWebhookConfigResult {
+        func fail(_ code: String) -> ADBWebhookConfigResult {
+            ADBWebhookConfigResult(succeeded: false, code: code)
         }
-        guard FeishuWebhookSettings.validWebhook(settings.webhook),
+        guard WebhookSettings.validWebhook(settings.webhook),
               settings.signingSecret.utf8.count <= 256 else {
             return fail("FEISHU_INVALID_SETTINGS")
         }
@@ -1297,3 +1297,6 @@ enum ADBInspector {
     }
 }
 #endif
+
+// Compatibility for older in-module callers; the implementation is provider-neutral.
+typealias ADBFeishuConfigResult = ADBWebhookConfigResult
