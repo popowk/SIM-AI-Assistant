@@ -50,3 +50,26 @@ final class ManualPickupPolicyTests: XCTestCase {
         XCTAssertFalse(matches(ringSequence: Int.max))
     }
 }
+
+final class CallAnswerReplyPolicyTests: XCTestCase {
+    private func matches(_ state: String, _ seq: Int, session: String = "a", ring: Int = 10) -> Bool {
+        CallAnswerReplyPolicy.matches(state: state, session: session, sequence: seq,
+                                      ringSession: "a", ringSequence: ring)
+    }
+
+    func testAcceptsOnlyOriginalRingOrImmediatelyFollowingConnection() {
+        XCTAssertTrue(matches("RINGING", 10))
+        XCTAssertTrue(matches("OFFHOOK", 11))
+        XCTAssertFalse(matches("IDLE", 12))
+        XCTAssertFalse(matches("RINGING", 13))
+        XCTAssertFalse(matches("OFFHOOK", 14))
+        XCTAssertFalse(matches("OFFHOOK", 10))
+        XCTAssertFalse(matches("RINGING", 10, session: "b"))
+    }
+
+    func testRejectsInvalidAndOverflowingSequence() {
+        XCTAssertFalse(matches("RINGING", 0, ring: 0))
+        XCTAssertFalse(matches("OFFHOOK", Int.max, ring: Int.max))
+        XCTAssertTrue(matches("OFFHOOK", Int.max, ring: Int.max - 1))
+    }
+}
