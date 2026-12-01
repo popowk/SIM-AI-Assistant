@@ -571,6 +571,7 @@ final class PhoneEventBridge {
                 return;
             }
 
+            final String updateToken = accessToken;
             File staged = null;
             String resultCode = "UPLOAD_FAILED";
             try {
@@ -591,6 +592,13 @@ final class PhoneEventBridge {
                         }
                         int count = in.read(buffer, 0, (int) Math.min(buffer.length, contentLength - received));
                         if (count <= 0) throw new java.io.IOException("APK_UPLOAD_INCOMPLETE");
+                        // Recheck after the potentially blocking read: trust or
+                        // call state may have changed while the sender was stalled.
+                        if (!active || !"IDLE".equals(lastState) || !secureBridge.authorize(updateToken)) {
+                            resultCode = "CALL_OR_TRUST_CHANGED";
+                            reply(client, 409, "{\"error\":\"CALL_OR_TRUST_CHANGED\"}");
+                            return;
+                        }
                         output.write(buffer, 0, count);
                         digest.update(buffer, 0, count);
                         received += count;
@@ -612,7 +620,6 @@ final class PhoneEventBridge {
                     }
                 }
                 AndroidDiagnostics.event(context, "WIFI_APK_UPDATE", "stage=VALIDATED bytes=" + received);
-                final String updateToken = accessToken;
                 ShizukuApkInstaller.Result result = ShizukuApkInstaller.install(
                         context, staged, received, actualHash, apkVersionCode,
                         () -> updateStillAllowed(updateToken));
