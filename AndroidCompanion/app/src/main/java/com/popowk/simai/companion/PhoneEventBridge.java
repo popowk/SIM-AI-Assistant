@@ -538,7 +538,7 @@ final class PhoneEventBridge {
                 version.put("shizukuReady", ShizukuTelephonyBridge.isReady());
                 reply(client, 200, version.toString());
             } catch (Exception unavailable) {
-                reply(client, 503, "{\\"error\\":\\"version_unavailable\\"}");
+                reply(client, 503, "{\"error\":\"version_unavailable\"}");
             }
             return;
         }
@@ -557,7 +557,7 @@ final class PhoneEventBridge {
             if (!rejection.isEmpty()) {
                 int status = "SHIZUKU_NOT_READY".equals(rejection) ? 503 :
                         "CALL_ACTIVE".equals(rejection) || "INSTALL_BUSY".equals(rejection) ? 409 : 400;
-                reply(client, status, "{\\"error\\":\\"" + rejection + "\\"}");
+                reply(client, status, "{\"error\":\"" + rejection + "\"}");
                 return;
             }
 
@@ -583,13 +583,13 @@ final class PhoneEventBridge {
                 if (!MessageDigest.isEqual(actualHash.getBytes(StandardCharsets.US_ASCII),
                         apkSha256.toLowerCase(Locale.US).getBytes(StandardCharsets.US_ASCII))) {
                     resultCode = "APK_HASH_MISMATCH";
-                    reply(client, 422, "{\\"error\\":\\"APK_HASH_MISMATCH\\"}");
+                    reply(client, 422, "{\"error\":\"APK_HASH_MISMATCH\"}");
                     return;
                 }
                 synchronized (this) {
                     if (!active || !"IDLE".equals(lastState)) {
                         resultCode = "CALL_ACTIVE";
-                        reply(client, 409, "{\\"error\\":\\"CALL_ACTIVE\\"}");
+                        reply(client, 409, "{\"error\":\"CALL_ACTIVE\"}");
                         return;
                     }
                 }
@@ -614,7 +614,7 @@ final class PhoneEventBridge {
                 resultCode = "UPLOAD_OR_INSTALL_EXCEPTION";
                 AndroidDiagnostics.event(context, "WIFI_APK_UPDATE_FAILURE",
                         "stage=TRANSFER_OR_INSTALL error=" + failure.getClass().getSimpleName());
-                try { reply(client, 500, "{\\"error\\":\\"UPLOAD_OR_INSTALL_EXCEPTION\\"}"); }
+                try { reply(client, 500, "{\"error\":\"UPLOAD_OR_INSTALL_EXCEPTION\"}"); }
                 catch (Exception ignored) {}
             } finally {
                 if (staged != null) try { staged.delete(); } catch (Exception ignored) {}
