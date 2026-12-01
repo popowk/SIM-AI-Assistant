@@ -155,7 +155,8 @@ extension AssistantModel {
     }
 
     func installAndroidCompanion() {
-        guard !adbInstalling, !appUpdating, !webhookSyncBusy, !wifiTrustImporting,
+        guard !adbInstalling, !appUpdating, !webhookSyncBusy, !webhookDrainBusy,
+              !phoneDiagnosticsCollecting, !wifiTrustImporting,
               !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         guard let resource = Bundle.main.resourceURL?.appendingPathComponent("SIMAI-Companion.apk"),
