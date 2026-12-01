@@ -1,10 +1,10 @@
 import Foundation
 
-public enum DiagnosticLevel: String, Codable, CaseIterable {
+public enum DiagnosticLevel: String, Codable, CaseIterable, Sendable {
     case debug = "DEBUG", info = "INFO", warn = "WARN", error = "ERROR"
 }
 
-public enum DiagnosticModule: String, Codable {
+public enum DiagnosticModule: String, Codable, Sendable {
     case system = "System", bluetooth = "Bluetooth", call = "Call"
     case audio = "Audio", voice = "Voice", diagnostic = "Diagnostic"
 }
@@ -24,7 +24,7 @@ public enum SIMErrorCode: String, Codable {
     case exportFailed = "SYS-4002"
 }
 
-public struct DiagnosticEvent: Codable, Identifiable, Equatable {
+public struct DiagnosticEvent: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
     public var timestamp: Date
     public var sessionID: String
@@ -53,7 +53,7 @@ public struct DiagnosticEvent: Codable, Identifiable, Equatable {
     }
 }
 
-public struct SystemSnapshot: Codable {
+public struct SystemSnapshot: Codable, Sendable {
     public var appVersion: String
     public var build: String
     public var osVersion: String
@@ -67,7 +67,7 @@ public struct SystemSnapshot: Codable {
     }
 }
 
-public struct AudioDeviceSnapshot: Codable, Identifiable {
+public struct AudioDeviceSnapshot: Codable, Identifiable, Sendable {
     public var id: String
     public var displayName: String
     public var sampleRate: Double?
@@ -81,7 +81,7 @@ public struct AudioDeviceSnapshot: Codable, Identifiable {
     }
 }
 
-public struct AudioSnapshot: Codable {
+public struct AudioSnapshot: Codable, Sendable {
     public var devices: [AudioDeviceSnapshot]
     public var microphonePermission: String
     public var lastProbePeak: Double?
