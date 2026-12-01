@@ -453,24 +453,12 @@ final class AssistantModel: ObservableObject {
         let wireless = useShizukuWiFi ? shizukuTransport : nil
         let wifiSelected = useShizukuWiFi
         Task { [weak self] in
-            let report: AndroidDiagnosticReport
-            if wifiSelected {
-                if let wireless { report = await wireless.collectPhoneDiagnostics() }
-                else { report = AndroidDiagnosticReport(status: "WIFI_DIAGNOSTICS_NOT_CONNECTED") }
-            } else {
-                report = await Task.detached(priority: .utility) {
-                    ADBInspector.collectPhoneDiagnostics(at: path, expectedSerial: serial)
-                }.value
-            }
+            let report = await PhoneDiagnosticsCollector.collect(
+                wifiSelected: wifiSelected, wireless: wireless, adbPath: path, expectedSerial: serial)
             guard let self else { return }
             self.phoneDiagnosticsCollecting = false
-            self.phoneDiagnosticsStatus = "手机日志：\(report.events.count) 条 · \(report.collection["status"] ?? "UNKNOWN")"
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            encoder.dateEncodingStrategy = .iso8601
-            if let data = try? encoder.encode(report) {
-                self.phoneDiagnosticsPreview = String(decoding: data, as: UTF8.self)
-            }
+            self.phoneDiagnosticsStatus = PhoneDiagnosticsCollector.status(report)
+            self.phoneDiagnosticsPreview = PhoneDiagnosticsCollector.preview(report) ?? ""
         }
     }
     private let logger = Logger(subsystem: "com.simai.assistant", category: "diagnostics")
@@ -2304,7 +2292,7 @@ final class AssistantModel: ObservableObject {
             feishuWebhookDraft = value.webhook
             feishuSigningSecretDraft = value.signingSecret
             feishuSyncStatus = "已安全保存到 Mac 钥匙串；正在尝试同步手机"
-            log(.info, .system, "用户已在 Mac 钥匙串保存Webhook 短信设置（不记录凭证）")
+            log(.info, .system, "用户已在 Mac 钥匙串保存 Webhook 短信设置（不记录凭证）")
             syncFeishuSettings()
         } catch {
             feishuSyncStatus = "Mac 钥匙串保存失败，请检查钥匙串访问权限"
@@ -2419,9 +2407,9 @@ final class AssistantModel: ObservableObject {
             syncFeishuSettings()
         } else if wifiCredentials != nil {
             pendingFeishuRestore = (wifiTrustGeneration, Date().addingTimeInterval(120))
-            feishuSyncStatus = "等待已信任手机恢复 Wi-Fi，随后同步Webhook 配置"
+            feishuSyncStatus = "等待已信任手机恢复 Wi-Fi，随后同步 Webhook 配置"
         } else {
-            feishuSyncStatus = "Mac 已保存；请先重新建立手机信任，再手动同步Webhook 配置"
+            feishuSyncStatus = "Mac 已保存；请先重新建立手机信任，再手动同步 Webhook 配置"
         }
     }
 
@@ -2429,7 +2417,7 @@ final class AssistantModel: ObservableObject {
         guard let pending = pendingFeishuRestore else { return }
         if !useShizukuWiFi || pending.trustGeneration != wifiTrustGeneration || Date() >= pending.expires {
             pendingFeishuRestore = nil
-            feishuSyncStatus = "未自动恢复Webhook 配置；请确认手机连接后手动同步"
+            feishuSyncStatus = "未自动恢复 Webhook 配置；请确认手机连接后手动同步"
         }
     }
 
@@ -4292,7 +4280,7 @@ final class AssistantModel: ObservableObject {
                     // A reinstall may replace phone trust. Never silently
                     // transfer credentials to a newly paired phone.
                     if self.useShizukuWiFi {
-                        self.feishuSyncStatus = "Mac 已保存；重装后请确认手机信任，再手动同步Webhook 配置"
+                        self.feishuSyncStatus = "Mac 已保存；重装后请确认手机信任，再手动同步 Webhook 配置"
                     } else {
                         self.restoreFeishuAfterAPKInstall()
                     }
@@ -4374,28 +4362,27 @@ final class AssistantModel: ObservableObject {
         Task { [weak self] in
             let report: AndroidDiagnosticReport
             if safeToRead {
-                if wifiSelected {
-                    if let wireless { report = await wireless.collectPhoneDiagnostics() }
-                    else { report = AndroidDiagnosticReport(status: "WIFI_DIAGNOSTICS_NOT_CONNECTED") }
-                } else {
-                    report = await Task.detached(priority: .utility) {
-                        ADBInspector.collectPhoneDiagnostics(at: path, expectedSerial: serial)
-                    }.value
-                }
+                report = await PhoneDiagnosticsCollector.collect(
+                    wifiSelected: wifiSelected, wireless: wireless, adbPath: path, expectedSerial: serial)
             } else {
                 report = AndroidDiagnosticReport(status: "SKIPPED_ACTIVE_CALL_OR_INSTALL")
             }
             guard let self else { return }
-            self.phoneDiagnosticsCollecting = false
-            self.phoneDiagnosticsStatus = "手机日志：\(report.events.count) 条 · \(report.collection["status"] ?? "UNKNOWN")"
+            defer { self.phoneDiagnosticsCollecting = false }
+            self.phoneDiagnosticsStatus = "正在打包脱敏诊断 ZIP…"
+            let logs = self.logs
             do {
-                try DiagnosticsExporter(logs: self.logs).export(context: context, to: destination, android: report)
+                try await Task.detached(priority: .utility) {
+                    try DiagnosticsExporter(logs: logs).export(context: context, to: destination, android: report)
+                }.value
+                self.phoneDiagnosticsStatus = PhoneDiagnosticsCollector.status(report)
                 self.log(.info, .diagnostic, "诊断 ZIP 已在用户选定路径生成（未上传）",
                     details: ["androidEvents": String(report.events.count), "androidStatus": report.collection["status"] ?? "UNKNOWN"])
                 self.alertText = "诊断包已生成。\(self.phoneDiagnosticsStatus)。请检查后再发送。"
             } catch {
                 self.log(.error, .diagnostic, "导出诊断 ZIP 失败", code: .exportFailed,
                     details: ["errorCode": "\((error as NSError).code)"])
+                self.phoneDiagnosticsStatus = "诊断包导出失败"
                 self.alertText = "诊断包导出失败，请查看日志。"
             }
         }
