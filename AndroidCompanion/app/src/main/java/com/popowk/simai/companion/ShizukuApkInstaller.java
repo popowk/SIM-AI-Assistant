@@ -66,11 +66,12 @@ final class ShizukuApkInstaller {
                 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
         PackageInfo candidate;
         PackageInfo installed;
+        long candidateCode = -1;
         try {
             candidate = pm.getPackageArchiveInfo(apk.getAbsolutePath(), flags);
             if (candidate == null || !PACKAGE.equals(candidate.packageName))
                 return fail("PACKAGE_MISMATCH");
-            long candidateCode = versionCode(candidate);
+            candidateCode = versionCode(candidate);
             if (candidateCode != expectedVersionCode)
                 return fail("VERSION_METADATA_MISMATCH");
             try {
@@ -222,7 +223,7 @@ final class ShizukuApkInstaller {
                 exit = process.exitValue();
                 finished = true;
                 break;
-            } catch (IllegalArgumentException | IllegalThreadStateException running) {
+            } catch (IllegalArgumentException running) {
                 try { Thread.sleep(50); }
                 catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
