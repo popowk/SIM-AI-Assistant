@@ -6,7 +6,7 @@ import CryptoKit
 import Darwin
 import SIMAICore
 
-struct ShizukuAPKUpdateOutcome {
+struct ShizukuAPKUpdateOutcome: Sendable {
     let succeeded: Bool
     let status: String
     let installedVersion: String?
@@ -17,7 +17,7 @@ struct ShizukuAPKUpdateOutcome {
     }
 }
 
-struct ShizukuWiFiCredentials: Codable {
+struct ShizukuWiFiCredentials: Codable, Sendable {
     let pin: String
     let token: String
     init?(code: String) {
@@ -73,7 +73,7 @@ enum WiFiControlError: String, LocalizedError {
     }
 }
 
-struct ShizukuWiFiTransport {
+struct ShizukuWiFiTransport: Sendable {
     let host: String
     let credentials: ShizukuWiFiCredentials
     static let port: UInt16 = 18766
