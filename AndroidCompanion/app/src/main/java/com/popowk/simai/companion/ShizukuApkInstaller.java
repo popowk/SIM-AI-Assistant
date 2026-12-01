@@ -53,9 +53,11 @@ final class ShizukuApkInstaller {
     private ShizukuApkInstaller() {}
 
     static Result install(Context context, File apk, long expectedSize,
-                          String expectedSha256, long expectedVersionCode) {
+                          String expectedSha256, long expectedVersionCode,
+                          java.util.function.BooleanSupplier stillAllowed) {
         if (context == null || apk == null || !ShizukuTelephonyBridge.isReady())
             return fail("SHIZUKU_NOT_READY");
+        if (!stillAllowed.getAsBoolean()) return fail("CALL_OR_TRUST_CHANGED");
         if (!apk.isFile() || expectedSize <= 0 || apk.length() != expectedSize ||
                 expectedSize > CompanionApkUpdatePolicy.MAX_APK_BYTES ||
                 !CompanionApkUpdatePolicy.isSha256(expectedSha256) ||
@@ -101,8 +103,15 @@ final class ShizukuApkInstaller {
                 return fail("STAGE_OR_HASH_FAILED");
             }
 
+            // Recheck idle state and trust after staging, immediately before committing.
+            if (!stillAllowed.getAsBoolean()) return fail("CALL_OR_TRUST_CHANGED");
+            // The OS may kill this app during pm install. The new package's
+            // MY_PACKAGE_REPLACED receiver restores its opted-in monitor.
+            // A shell-side service start is an additional best-effort fallback.
             String installScript = "pm install -r --user current '" + remotePath +
-                    "'; status=$?; rm -f '" + remotePath + "'; exit $status";
+                    "'; status=$?; rm -f '" + remotePath + "'; " +
+                    "if [ \"$status\" -eq 0 ]; then am start-foreground-service -n " +
+                    PACKAGE + "/.CallMonitorService >/dev/null 2>&1; fi; exit \"$status\"";
             ShellResult installedResult = runShell(new String[]{
                     "sh", "-c", installScript
             }, null, SHELL_TIMEOUT_MS);
@@ -114,14 +123,6 @@ final class ShizukuApkInstaller {
                 if (output.contains("INSTALL_FAILED_USER_RESTRICTED")) return fail("INSTALL_BLOCKED");
                 Log.w(TAG, "Shizuku package install failed: exit=" + installedResult.exitCode);
                 return fail("INSTALL_FAILED");
-            }
-
-            // Reopen the updated Companion so its foreground monitor and
-            // authenticated Shizuku TLS listener can recover without USB.
-            try {
-                runShell(new String[]{"am", "start", "-n", PACKAGE + "/.MainActivity"}, null, 15_000L);
-            } catch (Throwable launchFailure) {
-                Log.w(TAG, "Updated Companion launch was not confirmed");
             }
 
             try {
