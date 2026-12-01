@@ -161,7 +161,7 @@ final class ShizukuApkInstaller {
         } else if (info.signatures != null) {
             signatures = info.signatures;
         }
-        if (signatures == null || signatures.length == 0) return Set.of();
+        if (signatures == null || signatures.length == 0) return java.util.Collections.emptySet();
         Set<String> result = new TreeSet<>();
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         for (Signature signature : signatures) {
