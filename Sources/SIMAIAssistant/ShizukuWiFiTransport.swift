@@ -6,7 +6,20 @@ import CryptoKit
 import Darwin
 import SIMAICore
 
-struct ShizukuWiFiCredentials: Codable {
+struct ShizukuAPKUpdateOutcome: Sendable {
+    let succeeded: Bool
+    let status: String
+    let installedVersion: String?
+    let didInstall: Bool
+    init(succeeded: Bool, status: String, installedVersion: String? = nil, didInstall: Bool = false) {
+        self.succeeded = succeeded
+        self.status = status
+        self.installedVersion = installedVersion
+        self.didInstall = didInstall
+    }
+}
+
+struct ShizukuWiFiCredentials: Codable, Sendable {
     let pin: String
     let token: String
     init?(code: String) {
@@ -62,7 +75,7 @@ enum WiFiControlError: String, LocalizedError {
     }
 }
 
-struct ShizukuWiFiTransport {
+struct ShizukuWiFiTransport: Sendable {
     let host: String
     let credentials: ShizukuWiFiCredentials
     static let port: UInt16 = 18766
@@ -95,6 +108,141 @@ struct ShizukuWiFiTransport {
         return try await Task.detached(priority: .userInitiated) {
             try ShizukuTLSRelay.controlRequest(host: host, credentials: credentials, request: bytes)
         }.value
+    }
+
+    /// Upload the embedded Companion APK over the already trusted, pinned
+    /// Shizuku TLS channel. The phone validates package, version, SHA-256 and
+    /// signing identity before invoking its shell installer.
+    func installCompanionAPK(at url: URL, expectedVersionCode: Int) async -> ShizukuAPKUpdateOutcome {
+        guard expectedVersionCode > 0,
+              url.pathExtension.lowercased() == "apk",
+              let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let sizeNumber = attributes[.size] as? NSNumber else {
+            return .init(succeeded: false, status: "内置 APK 不存在或版本信息无效")
+        }
+        let size = sizeNumber.int64Value
+        guard size > 0, size <= 80 * 1024 * 1024 else {
+            return .init(succeeded: false, status: "APK 文件大小异常，已取消更新")
+        }
+        let before: (versionName: String, versionCode: Int)
+        do {
+            let (versionStatus, versionData) = try await request("/app/version")
+            if versionStatus == 404 {
+                return .init(succeeded: false,
+                             status: "手机 Companion 版本过旧；请先通过 USB ADB 安装一次 v0.3.45，之后即可使用 Shizuku Wi-Fi 更新")
+            }
+            guard versionStatus == 200,
+                  let json = try JSONSerialization.jsonObject(with: versionData) as? [String: Any],
+                  json["packageName"] as? String == "com.popowk.simai.companion",
+                  let name = json["versionName"] as? String,
+                  let code = json["versionCode"] as? Int else {
+                return .init(succeeded: false, status: "无法确认手机 Companion 版本；请检查 Shizuku Wi-Fi 连接")
+            }
+            before = (name, code)
+        } catch {
+            return .init(succeeded: false,
+                         status: (error as? WiFiControlError)?.errorDescription ?? "无法读取手机 Companion 版本")
+        }
+        if before.versionCode >= expectedVersionCode {
+            let label = "v\(before.versionName) (Build \(before.versionCode))"
+            return .init(succeeded: true,
+                         status: before.versionCode == expectedVersionCode
+                            ? "手机已是最新版本：\(label)"
+                            : "手机版本高于 Mac 内置 APK：\(label)，为防止降级未安装",
+                         installedVersion: label)
+        }
+
+        let digest: String
+        do { digest = try Self.sha256File(at: url) }
+        catch { return .init(succeeded: false, status: "读取 APK 校验值失败") }
+
+        let header = "POST /app/update HTTP/1.1\r\nHost: \(host):\(Self.port)\r\n" +
+            "X-SIMAI-Token: \(credentials.token)\r\n" +
+            "X-SIMAI-APK-SHA256: \(digest)\r\n" +
+            "X-SIMAI-APK-Version-Code: \(expectedVersionCode)\r\n" +
+            "Content-Type: application/vnd.android.package-archive\r\n" +
+            "Content-Length: \(size)\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n"
+        var uploadStarted = false
+        do {
+            uploadStarted = true
+            let (status, data) = try await Task.detached(priority: .userInitiated) {
+                try ShizukuTLSRelay.uploadFile(host: self.host, credentials: self.credentials,
+                                               header: Data(header.utf8), fileURL: url,
+                                               expectedSize: size)
+            }.value
+            if status != 200 && status != 202 {
+                if let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
+                    let label = "v\(verified.versionName) (Build \(verified.versionCode))"
+                    return .init(succeeded: true, status: "更新后已确认手机版本：\(label)",
+                                 installedVersion: label, didInstall: true)
+                }
+                return .init(succeeded: false, status: Self.updateFailureMessage(status: status, data: data))
+            }
+            if let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
+                let label = "v\(verified.versionName) (Build \(verified.versionCode))"
+                return .init(succeeded: true, status: "Shizuku Wi-Fi 更新成功：\(label)",
+                             installedVersion: label, didInstall: true)
+            }
+            return .init(succeeded: false,
+                         status: "手机已收到更新请求，但尚未确认安装版本；请等待手机服务恢复后重新检查，勿重复卸载或清除数据")
+        } catch {
+            if uploadStarted,
+               let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
+                let label = "v\(verified.versionName) (Build \(verified.versionCode))"
+                return .init(succeeded: true, status: "更新后已重新连接并确认版本：\(label)",
+                             installedVersion: label, didInstall: true)
+            }
+            let reason = (error as? WiFiControlError)?.errorDescription ?? "Shizuku Wi-Fi 上传失败"
+            return .init(succeeded: false, status: reason)
+        }
+    }
+
+    private func installedCompanionVersion() async -> (versionName: String, versionCode: Int)? {
+        do {
+            let (status, data) = try await request("/app/version")
+            guard status == 200,
+                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  json["packageName"] as? String == "com.popowk.simai.companion",
+                  let name = json["versionName"] as? String,
+                  let code = json["versionCode"] as? Int else { return nil }
+            return (name, code)
+        } catch { return nil }
+    }
+
+    private func waitForInstalledVersion(expectedVersionCode: Int) async -> (versionName: String, versionCode: Int)? {
+        for attempt in 0..<8 {
+            if let installed = await installedCompanionVersion(),
+               installed.versionCode == expectedVersionCode { return installed }
+            if attempt < 7 { try? await Task.sleep(nanoseconds: 1_500_000_000) }
+        }
+        return nil
+    }
+
+    private static func sha256File(at url: URL) throws -> String {
+        var hasher = SHA256()
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        while let chunk = try handle.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func updateFailureMessage(status: Int, data: Data) -> String {
+        let code = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String ?? ""
+        switch code {
+        case "CALL_ACTIVE": return "手机正在通话，已拒绝更新；通话结束后再试"
+        case "INSTALL_BUSY": return "手机已有 APK 更新任务正在执行"
+        case "SHIZUKU_NOT_READY": return "Shizuku 未运行或未授权，请在手机启动官方 Shizuku"
+        case "NOT_INSTALLED": return "Shizuku Wi-Fi 更新只覆盖现有安装；首次安装请使用 USB ADB"
+        case "SIGNATURE_MISMATCH": return "APK 签名与手机现有版本不一致，已保留旧版和数据"
+        case "VERSION_DOWNGRADE": return "检测到版本降级，已取消安装"
+        case "APK_HASH_MISMATCH": return "APK SHA-256 校验失败，已取消安装"
+        case "PACKAGE_MISMATCH": return "APK 包名不匹配，已取消安装"
+        case "INSTALL_BLOCKED": return "Android 系统拒绝安装，请检查系统安装限制"
+        case "STORAGE_FULL": return "手机存储空间不足，旧版本未主动卸载"
+        default: return "Shizuku Wi-Fi 更新失败（HTTP \(status)）；旧版本未主动卸载"
+        }
     }
 
     /// Send only the user's saved configuration over pinned TLS to the
@@ -194,33 +342,74 @@ private final class ShizukuTLSRelay {
     static func controlRequest(host: String, credentials: ShizukuWiFiCredentials, request: Data) throws -> (Int, Data) {
         let connection = try openConnection(host: host, credentials: credentials)
         defer { connection.cancel() }
-        let deadline = DispatchTime.now() + 6
-        let sent = DispatchSemaphore(value: 0)
-        let sendOK = RelayResult()
-        connection.send(content: request, completion: .contentProcessed { error in
-            sendOK.set(error == nil); sent.signal()
+        try sendData(request, over: connection, timeout: 6)
+        return try readResponse(from: connection, timeout: 6)
+    }
+
+    /// Stream the APK in bounded chunks so an 80 MB package is never copied
+    /// into one large in-memory HTTP request.
+    static func uploadFile(host: String, credentials: ShizukuWiFiCredentials,
+                           header: Data, fileURL: URL, expectedSize: Int64) throws -> (Int, Data) {
+        let connection = try openConnection(host: host, credentials: credentials)
+        defer { connection.cancel() }
+        try sendData(header, over: connection, timeout: 10)
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var sent: Int64 = 0
+        while let chunk = try handle.read(upToCount: 64 * 1024), !chunk.isEmpty {
+            sent += Int64(chunk.count)
+            guard sent <= expectedSize else { throw WiFiControlError.invalidRequest }
+            try sendData(chunk, over: connection, timeout: 20)
+        }
+        guard sent == expectedSize else { throw WiFiControlError.invalidRequest }
+        return try readResponse(from: connection, timeout: 150)
+    }
+
+    private static func sendData(_ data: Data, over connection: NWConnection,
+                                 timeout: TimeInterval) throws {
+        guard !data.isEmpty else { return }
+        let signal = DispatchSemaphore(value: 0)
+        let result = RelayResult()
+        connection.send(content: data, completion: .contentProcessed { error in
+            result.set(error == nil); signal.signal()
         })
-        guard sent.wait(timeout: deadline) == .success else { throw WiFiControlError.timedOut }
-        guard sendOK.value else { throw WiFiControlError.networkUnavailable }
+        guard signal.wait(timeout: .now() + timeout) == .success else {
+            throw WiFiControlError.timedOut
+        }
+        guard result.value else { throw WiFiControlError.networkUnavailable }
+    }
+
+    private static func readResponse(from connection: NWConnection,
+                                     timeout: TimeInterval) throws -> (Int, Data) {
+        let deadline = DispatchTime.now() + timeout
         var received = Data()
         let delimiter = Data([13, 10, 13, 10])
         while received.count <= 262144 {
             if let split = received.range(of: delimiter) {
                 guard split.lowerBound <= 8192,
-                      let header = String(data: received[..<split.lowerBound], encoding: .ascii) else { throw WiFiControlError.invalidResponse }
+                      let header = String(data: received[..<split.lowerBound], encoding: .ascii) else {
+                    throw WiFiControlError.invalidResponse
+                }
                 let lines = header.components(separatedBy: "\r\n")
                 guard let first = lines.first, first.hasPrefix("HTTP/1."),
                       let codeText = first.split(separator: " ").dropFirst().first,
-                      let code = Int(codeText), (100...599).contains(code) else { throw WiFiControlError.invalidResponse }
+                      let code = Int(codeText), (100...599).contains(code) else {
+                    throw WiFiControlError.invalidResponse
+                }
                 let lengths = lines.dropFirst().filter { $0.lowercased().hasPrefix("content-length:") }
                 guard lengths.count == 1,
-                      let length = Int(lengths[0].dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)),
-                      length >= 0, length <= 253952 else { throw WiFiControlError.invalidResponse }
+                      let length = Int(lengths[0].dropFirst("content-length:".count)
+                        .trimmingCharacters(in: .whitespaces)),
+                      length >= 0, length <= 253952 else {
+                    throw WiFiControlError.invalidResponse
+                }
                 let bodyStart = split.upperBound
                 if received.count - bodyStart >= length {
                     return (code, Data(received[bodyStart..<(bodyStart + length)]))
                 }
-            } else if received.count > 8192 { throw WiFiControlError.invalidResponse }
+            } else if received.count > 8192 {
+                throw WiFiControlError.invalidResponse
+            }
             let result = ReceiveResult()
             let signal = DispatchSemaphore(value: 0)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, complete, error in

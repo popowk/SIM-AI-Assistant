@@ -174,3 +174,13 @@
 - 为 ManualPickupPolicy 增加回归测试：只有启用接待、该来电已启动对应 Voice、尚未确认自动接听、同一 ring session 紧随其后的 OFFHOOK 事件才允许识别为人工接听。
 - 补上 ringSequence < Int.max 溢出保护，避免异常/损坏序号在计算 ringSequence + 1 时触发整数溢出。
 - 不授予人工接听自动挂机权限；自动挂机仍须通过 AutomaticHangupPolicy 的自动接听确认、OFFHOOK、会话匹配和一次性请求检查。
+
+## v0.3.45 / Mac v0.5.0 — Shizuku Wi-Fi APK 更新
+
+- Mac 选择 Shizuku Wi-Fi 且已通过证书 pin + 私有 token 验证后，现有“安装 / 更新 APK”入口直接走 TLS `/app/version` 与 `/app/update`；USB ADB 模式继续使用原安装流程，Wi-Fi 失败不静默切换到 ADB。
+- 首次启用需要先通过 USB ADB 安装一次 v0.3.45（Build 50）；此前版本没有 APK 更新端点。之后可在已启动且已授权的官方 Shizuku Wi-Fi 通道上更新，无需电脑端 `adb pair`。
+- 手机仅接受已认证 TLS 请求；上传上限 80 MiB，流式写入临时文件并核验 SHA-256、APK 包名、versionCode、版本必须严格高于已安装版本、签名证书必须与已安装包完全一致。
+- 安装前再次确认电话状态为 IDLE 且没有并发安装；通过 Shizuku shell `pm install -r --user current` 覆盖更新，随后重新启动 Companion 并核对 PackageManager 实际版本。
+- 不卸载旧包、不清除应用数据、不自动授予新权限；签名不一致、降级、包名不符、哈希错误、空间不足均失败关闭。临时 APK 放在 `/data/local/tmp`，结束后删除；应用缓存中的上传文件也在 finally 清理。
+- 若安装导致 TLS 连接中断，Mac 端会重连并轮询 `/app/version`，只有读到目标 versionCode 才报告更新成功；无法确认时明确提示，不盲目重复安装。
+- 新增 `CompanionApkUpdatePolicyTest` 覆盖 TLS/Shizuku 授权、通话忙碌、并发安装、文件大小/Content-Type/SHA-256、降级与当前版本判定。需要真机验证 vivo Android 13 的 Shizuku shell 安装、重启恢复和签名兼容。
