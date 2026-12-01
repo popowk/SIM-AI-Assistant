@@ -315,7 +315,7 @@ struct DashboardView: View {
                 Spacer()
                 if model.liveVoiceActive || model.liveVoiceStarting {
                     Button("停止接待") {
-                        model.stopGPTTwoWayPhoneBridge()
+                        model.stopReceptionForCurrentCall()
                     }
                     .buttonStyle(.bordered)
                 }
@@ -339,6 +339,10 @@ struct DashboardView: View {
                     }
                 }
                 Spacer()
+                if model.liveVoiceActive || model.liveVoiceStarting {
+                    Button("停止接待") { model.stopReceptionForCurrentCall() }
+                        .buttonStyle(.bordered)
+                }
                 Button {
                     model.answerIncomingPhoneCall()
                 } label: {
@@ -365,7 +369,7 @@ struct DashboardView: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 if model.liveVoiceActive || model.liveVoiceStarting {
-                    Button("停止接待") { model.stopGPTTwoWayPhoneBridge(); model.stopLiveVoice() }
+                    Button("停止接待") { model.stopReceptionForCurrentCall() }
                         .buttonStyle(.bordered)
                 }
             }

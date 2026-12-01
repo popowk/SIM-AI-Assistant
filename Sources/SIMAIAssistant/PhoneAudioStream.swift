@@ -572,7 +572,7 @@ final class PhoneAudioStream {
     /// the input/output frame consumers to the already prepared local engine.
     func takeOverWithLocalReception(_ engine: LocalReceptionEngine) -> Bool {
         gate.lock()
-        guard active, !closed, localReception == nil, takeoverEngine == nil, !takeoverPending else { gate.unlock(); return false }
+        guard active, !closed, !transportRecovering, localReception == nil, takeoverEngine == nil, !takeoverPending else { gate.unlock(); return false }
         takeoverPending = true
         aiReplyToPhone = false
         let virtualMic = chatGPTVirtualMic; chatGPTVirtualMic = nil
@@ -750,6 +750,15 @@ final class PhoneAudioStream {
 
     func setAIReplyToPhone(_ enabled: Bool) throws {
         if enabled && localReceptionExclusive { throw LiveAudioFailure.reason("LOCAL_RECEPTION_EXCLUSIVE") }
+        if !enabled {
+            // Muting remains legal during reconnect and after socket close.
+            gate.lock()
+            aiReplyToPhone = false
+            let capture = aiReplyCapture
+            gate.unlock()
+            capture?.setPhoneForwarding(false)
+            return
+        }
         guard isActive else { throw LiveAudioFailure.reason("AI_RETURN_CALL_INACTIVE") }
         if enabled {
             gate.lock()
@@ -767,13 +776,16 @@ final class PhoneAudioStream {
         capture?.setPhoneForwarding(enabled)
         if enabled {
             gate.lock()
-            if aiReplyCapture === capture && !closed && !transportRecovering {
+            let accepted = capture != nil && aiReplyCapture === capture && active && !closed && !transportRecovering
+            if accepted {
                 aiReplyToPhone = true
                 awaitingFreshGPTForward = false
-            } else {
-                capture?.setPhoneForwarding(false)
             }
             gate.unlock()
+            if !accepted {
+                capture?.setPhoneForwarding(false)
+                throw LiveAudioFailure.reason("AI_RETURN_CALL_INACTIVE")
+            }
         }
     }
 
@@ -1146,9 +1158,9 @@ final class PhoneAudioStream {
             gate.lock()
             if socketFD == fd { socketFD = -1 }
             gate.unlock()
+            let interruptedAt = ProcessInfo.processInfo.systemUptime
             _ = Darwin.close(fd)
             if guardedUSB { releaseUSBTransport() }
-            let interruptedAt = ProcessInfo.processInfo.systemUptime
             if let reconnectEngine {
                 reconnectEngine.suspendForTransportRecovery()
             } else {
