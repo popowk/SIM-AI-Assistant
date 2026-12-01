@@ -1,18 +1,22 @@
 #if os(macOS)
 import Foundation
 import CryptoKit
+import SIMAICore
 
-/// Persist authorized messages before network I/O. No webhook URL or signing
-/// secret is stored here; credentials remain in the existing Keychain store.
+/// Authorized transcripts only, never credentials. A durable "sending"
+/// marker is written before network I/O; an interrupted or ambiguous POST
+/// is held instead of silently retried. This is not server-side exactly-once.
 actor CallWebhookOutbox {
     static let shared = CallWebhookOutbox()
     private struct Item: Codable {
         let id: String
-        let text: String
+        var text: String
         let destination: String
         let created: Date
         var nextAttempt: Date
         var attempts: Int
+        // Old queued files lack this field and remain readable.
+        var deliveryState: String? = nil
     }
     private var busy = false
     private let fm = FileManager.default
@@ -24,53 +28,106 @@ actor CallWebhookOutbox {
         SHA256.hash(data: Data(settings.webhook.trimmingCharacters(in: .whitespacesAndNewlines).utf8))
             .map { String(format: "%02x", $0) }.joined()
     }
+    private func file(_ id: String) -> URL { directory.appendingPathComponent(id + ".json") }
+    private func load(_ url: URL) -> Item? {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              values.isRegularFile == true, values.isSymbolicLink == false,
+              let size = values.fileSize, (1...131072).contains(size),
+              let data = try? Data(contentsOf: url),
+              let item = try? JSONDecoder().decode(Item.self, from: data),
+              UUID(uuidString: item.id) != nil, url.lastPathComponent == item.id + ".json",
+              item.attempts >= 0, item.attempts <= 1000 else { return nil }
+        return item
+    }
+    private func files() -> [URL] {
+        (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
+                                     options: [.skipsHiddenFiles]))?.filter { $0.pathExtension == "json" } ?? []
+    }
     private func save(_ item: Item) throws {
         try fm.createDirectory(at: directory, withIntermediateDirectories: true,
                                attributes: [.posixPermissions: 0o700])
+        let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink == false else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
-        let file = directory.appendingPathComponent(item.id + ".json")
-        try JSONEncoder().encode(item).write(to: file, options: .atomic)
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        let url = file(item.id)
+        try JSONEncoder().encode(item).write(to: url, options: .atomic)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+    private func status(_ item: Item) -> String {
+        switch item.deliveryState {
+        case "confirmed": return "飞书文字发送成功"
+        case "sending", "uncertain": return "飞书送达未确认；为避免重复推送已暂停重试"
+        default: return "飞书消息已进入本地重试队列"
+        }
     }
     func enqueue(id: String, text: String, settings: FeishuWebhookSettings) async -> String {
         guard UUID(uuidString: id) != nil, FeishuWebhookSettings.validWebhook(settings.webhook) else {
             return "飞书配置无效，未发送"
         }
+        let url = file(id)
+        // Duplicate finalization must not replace a previous send marker or
+        // reset its attempts, even while the actor awaits network I/O.
+        if fm.fileExists(atPath: url.path) {
+            guard let existing = load(url) else { return "飞书消息状态无法确认，未重复发送" }
+            return status(existing)
+        }
+        guard files().count < 256 else { return "飞书待发送队列已满，未重复发送；请检查连接" }
         let item = Item(id: id, text: String(text.prefix(12000)), destination: destination(settings),
                         created: Date(), nextAttempt: Date(), attempts: 0)
         do { try save(item) }
         catch { return "飞书待发送消息无法保存，请检查本机存储" }
-        await drain(settings: settings)
-        return fm.fileExists(atPath: directory.appendingPathComponent(id + ".json").path)
-            ? "飞书消息已进入本地重试队列" : "飞书文字发送成功"
+        _ = await drain(settings: settings)
+        return load(url).map(status) ?? "飞书消息状态无法确认，请检查飞书"
     }
-    func drain(settings: FeishuWebhookSettings) async {
-        guard !busy, FeishuWebhookSettings.validWebhook(settings.webhook) else { return }
+    @discardableResult
+    func drain(settings: FeishuWebhookSettings) async -> (confirmed: Int, uncertain: Int, retried: Int) {
+        guard !busy, FeishuWebhookSettings.validWebhook(settings.webhook) else { return (0, 0, 0) }
         busy = true
         defer { busy = false }
-        let files = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
-                                                options: [.skipsHiddenFiles])) ?? []
-        for file in files where file.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: file),
-                  var item = try? JSONDecoder().decode(Item.self, from: data),
-                  UUID(uuidString: item.id) != nil, file.lastPathComponent == item.id + ".json" else { continue }
-            let now = Date()
+        var confirmed = 0, uncertain = 0, retried = 0, sends = 0
+        let now = Date()
+        let items = files().compactMap { url -> Item? in
+            guard let item = load(url) else { return nil }
             if now.timeIntervalSince(item.created) >= 86400 {
-                try? fm.removeItem(at: file)
+                try? fm.removeItem(at: url)
+                return nil
+            }
+            return item
+        }.sorted { $0.created < $1.created }
+        for var item in items {
+            if item.deliveryState == "sending" {
+                item.deliveryState = "uncertain"
+                item.text = ""
+                try? save(item)
+                uncertain += 1
                 continue
             }
-            guard item.destination == destination(settings), item.nextAttempt <= now else { continue }
-            // Re-read saved destination before each send. Never redirect an
-            // old queued transcript to a newly configured robot.
+            guard sends < 4, CallWebhookRetryPolicy.mayAttempt(state: item.deliveryState,
+                  attempts: item.attempts), item.destination == destination(settings),
+                  item.nextAttempt <= Date() else { continue }
+            // Never redirect an old transcript to a different robot.
             guard let current = FeishuWebhookStore.load(),
                   destination(current) == item.destination else { continue }
             item.attempts += 1
-            item.nextAttempt = now.addingTimeInterval(min(1800, 60 * pow(2, Double(min(item.attempts - 1, 5)))))
+            item.nextAttempt = Date().addingTimeInterval(CallWebhookRetryPolicy.delay(after: item.attempts))
+            item.deliveryState = "sending"
             do { try save(item) } catch { continue }
-            if await LocalCallCapture.sendWithRetry(item.text, settings: current) {
-                try? fm.removeItem(at: file)
+            sends += 1
+            switch await LocalCallCapture.sendWebhookOnce(item.text, settings: current) {
+            case .confirmed:
+                item.deliveryState = "confirmed"; item.text = ""; confirmed += 1
+            case .uncertain:
+                item.deliveryState = "uncertain"; item.text = ""; uncertain += 1
+            case .retryable:
+                item.deliveryState = "pending"; retried += 1
             }
+            // If this write fails, the previous durable "sending" marker
+            // still prevents automatic duplicate submission.
+            try? save(item)
         }
+        return (confirmed, uncertain, retried)
     }
 }
 #endif

@@ -437,16 +437,14 @@ final class LocalCallCapture {
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
     }
-    static func sendWithRetry(_ text: String, settings: FeishuWebhookSettings) async -> Bool {
-        for attempt in 0..<3 {
-            if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(attempt * 2) * 1_000_000_000) }
-            if Task.isCancelled { return false }
-            if await send(text, settings: settings) { return true }
-        }
-        return false
+    enum WebhookDelivery {
+        case confirmed, retryable, uncertain
     }
-    private static func send(_ text: String, settings: FeishuWebhookSettings) async -> Bool {
-        guard FeishuWebhookSettings.validWebhook(settings.webhook), let url = URL(string: settings.webhook.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+
+    // One network attempt. The durable outbox controls retries so a timeout
+    // after a POST cannot immediately cause a second copy of the transcript.
+    static func sendWebhookOnce(_ text: String, settings: FeishuWebhookSettings) async -> WebhookDelivery {
+        guard FeishuWebhookSettings.validWebhook(settings.webhook), let url = URL(string: settings.webhook.trimmingCharacters(in: .whitespacesAndNewlines)) else { return .retryable }
         // Conservative UTF-8-size bound for the Feishu text message.
         var bounded = ""
         for ch in text {
@@ -460,7 +458,7 @@ final class LocalCallCapture {
             payload["timestamp"] = timestamp
             payload["sign"] = Data(HMAC<SHA256>.authenticationCode(for: Data(), using: key)).base64EncodedString()
         }
-        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return false }
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return .retryable }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"; request.timeoutInterval = 10
         request.httpBody = body
@@ -471,10 +469,22 @@ final class LocalCallCapture {
         defer { session.invalidateAndCancel() }
         do {
             let (data, response) = try await session.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200,
-                  let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
-            return (result["code"] as? Int ?? result["StatusCode"] as? Int) == 0
-        } catch { return false }
+            guard let http = response as? HTTPURLResponse else { return .uncertain }
+            if http.statusCode == 429 { return .retryable }
+            guard http.statusCode == 200, data.count <= 65536,
+                  let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let code = result["code"] as? Int ?? result["StatusCode"] as? Int else { return .uncertain }
+            return code == 0 ? .confirmed : .retryable
+        } catch let error as URLError {
+            switch error.code {
+            case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                return .retryable
+            default:
+                // A server may already have accepted the POST even when
+                // its acknowledgment is lost. No automatic resend.
+                return .uncertain
+            }
+        } catch { return .uncertain }
     }
 }
 #endif

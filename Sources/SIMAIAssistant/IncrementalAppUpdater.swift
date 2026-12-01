@@ -226,6 +226,9 @@ enum IncrementalAppUpdater {
         verify.standardOutput = FileHandle.nullDevice; verify.standardError = FileHandle.nullDevice
         try verify.run(); verify.waitUntilExit()
         guard verify.terminationStatus == 0 else { throw AppUpdateFailure.invalidSignature }
+        let marker = UpdateBackupMaintenance.Marker(originalPath: original.path, previousBuild: current,
+            installedBuild: manifest.build, created: Date())
+        try JSONEncoder().encode(marker).write(to: workspace.appendingPathComponent("owner.json"), options: .atomic)
         keep = true
         return Prepared(original: original, workspace: workspace, candidate: candidate,
                         downloadedFiles: count, downloadedBytes: bytes)

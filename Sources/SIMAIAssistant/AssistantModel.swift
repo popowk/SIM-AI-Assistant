@@ -20,10 +20,15 @@ final class AssistantModel: ObservableObject {
     @Published var adbInstalling = false
     @Published private(set) var appUpdating = false
 
+    private var webhookDrainBusy = false
+    private var nextUpdateBackupMaintenance = Date.distantPast
+    private var updateBackupMaintenanceBusy = false
+
     private var canInstallAppUpdate: Bool {
         !adbInstalling && !answerCallBusy && !liveVoiceActive && !liveVoiceStarting &&
         !localModelDownloading && !phoneDiagnosticsCollecting && !feishuSyncBusy &&
         pendingCaptureFinalizations == 0 && !recordingRecoveryBusy &&
+        !webhookDrainBusy && !updateBackupMaintenanceBusy &&
         livePhoneState != "RINGING" && livePhoneState != "OFFHOOK"
     }
 
@@ -2058,6 +2063,7 @@ final class AssistantModel: ObservableObject {
                 self?.drainCallWebhookIfNeeded()
                 self?.expirePendingFeishuRestore()
                 self?.maintainRecordingsIfNeeded()
+                self?.maintainUpdateBackupsIfNeeded()
             }
         }
         // Never race two independent "adb devices" launches on startup.
@@ -2182,12 +2188,38 @@ final class AssistantModel: ObservableObject {
     /// Forwarding cannot begin until the user separately grants RECEIVE_SMS
     /// on Android. If the phone is connected, also attempt an explicit sync.
     private func drainCallWebhookIfNeeded() {
-        guard localSendTranscript, !liveVoiceActive, !liveVoiceStarting,
+        guard localSendTranscript, !webhookDrainBusy, !appUpdating, !liveVoiceActive, !liveVoiceStarting,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK",
               Date() >= nextCallWebhookDrainAt else { return }
         nextCallWebhookDrainAt = Date().addingTimeInterval(60)
         guard let settings = FeishuWebhookStore.load() else { return }
-        Task { await CallWebhookOutbox.shared.drain(settings: settings) }
+        webhookDrainBusy = true
+        Task { [weak self] in
+            let result = await CallWebhookOutbox.shared.drain(settings: settings)
+            guard let self else { return }
+            self.webhookDrainBusy = false
+            if result.uncertain > 0 || result.confirmed > 0 {
+                self.log(result.uncertain > 0 ? .warn : .info, .system, "飞书通话文字队列处理完成",
+                    details: ["confirmed": String(result.confirmed),
+                              "uncertain": String(result.uncertain),
+                              "retryScheduled": String(result.retried)])
+            }
+        }
+    }
+
+    private func maintainUpdateBackupsIfNeeded() {
+        guard !appUpdating, !updateBackupMaintenanceBusy, !liveVoiceActive, !liveVoiceStarting,
+              livePhoneState == "IDLE", Date() >= nextUpdateBackupMaintenance else { return }
+        nextUpdateBackupMaintenance = Date().addingTimeInterval(86400)
+        updateBackupMaintenanceBusy = true
+        Task { [weak self] in
+            let moved = await Task.detached(priority: .utility) {
+                UpdateBackupMaintenance.moveExpiredToTrash()
+            }.value
+            guard let self else { return }
+            self.updateBackupMaintenanceBusy = false
+            if moved > 0 { self.log(.info, .system, "旧更新备份已移入废纸篓", details: ["count": String(moved)]) }
+        }
     }
 
     func saveFeishuSettings() {
