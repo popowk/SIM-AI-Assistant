@@ -1785,9 +1785,14 @@ final class AssistantModel: ObservableObject {
             isolationEnabled: isolatedChatGPTOutputEnabled,
             isolatedMediaRouted: embeddedVoiceBrowser.isolatedOutputReady
         )
+        let matchesObservedRing = observedRingingSession == bridgeCursor.session &&
+            CallAnswerReplyPolicy.matches(state: state, session: bridgeCursor.session,
+                sequence: bridgeCursor.lastSequence, ringSession: observedRingingSession,
+                ringSequence: observedRingingSequence)
         let armed = autoCallEnabled && voiceSessionPrepared && browserReady &&
             automaticVoiceReadinessIssues().isEmpty && !adbInstalling &&
-            (state != "OFFHOOK" || automaticAnswerAcknowledged || (!useShizukuWiFi && automaticAnswerRequested))
+            (state != "OFFHOOK" || (matchesObservedRing &&
+                (automaticAnswerAcknowledged || (!useShizukuWiFi && automaticAnswerRequested))))
         let action = autoCallState.update(state: state, armed: armed)
         switch action {
         case .answerIncoming:
@@ -2894,7 +2899,12 @@ final class AssistantModel: ObservableObject {
     /// Explicit dashboard stop: halt this reception without hanging up
     /// the cellular call or changing the next-call automation preference.
     func stopReceptionForCurrentCall() {
-        guard liveVoiceActive || liveVoiceStarting else { return }
+        guard liveVoiceActive || liveVoiceStarting ||
+              livePhoneState == "RINGING" || livePhoneState == "OFFHOOK" else { return }
+        answerRequestID = nil
+        answerCallBusy = false
+        autoHangupRequestID = nil
+        autoHangupBusy = false
         userStoppedReceptionForCall = true
         voiceStopCheckGeneration += 1
         incomingVoicePending = false
@@ -3334,14 +3344,14 @@ final class AssistantModel: ObservableObject {
         let path = selectedADBPath
         let existingLink = bridgeLink
         let transport = shizukuTransport
-        func stillCurrent() -> Bool {
-            useShizukuWiFi == wifi && livePhoneState == expectedState &&
-                bridgeCursor.session == expectedSession && bridgeCursor.lastSequence == expectedSequence
+        let stillCurrent: (AssistantModel) -> Bool = { model in
+            model.useShizukuWiFi == wifi && model.livePhoneState == expectedState &&
+                model.bridgeCursor.session == expectedSession && model.bridgeCursor.lastSequence == expectedSequence
         }
         stopReceptionForCurrentCall()
         autoCallStatus = "正在结束当前电话……"
         Task { [weak self] in
-            guard let self, stillCurrent() else { return }
+            guard let self, stillCurrent(self) else { return }
             var temporaryLink: ADBBridgeLink?
             defer {
                 if let link = temporaryLink {
@@ -3360,7 +3370,7 @@ final class AssistantModel: ObservableObject {
                             ADBInspector.openBridge(at: path)
                         }.value.link
                     }
-                    guard stillCurrent() else { return }
+                    guard stillCurrent(self) else { return }
                     guard let link = existingLink ?? temporaryLink,
                           let url = URL(string: "http://127.0.0.1:\(link.localPort)\(endpoint)") else {
                         throw URLError(.notConnectedToInternet)
@@ -3380,12 +3390,12 @@ final class AssistantModel: ObservableObject {
                     status = (response as? HTTPURLResponse)?.statusCode ?? 0
                     data = body
                 }
-                guard stillCurrent() else { return }
+                guard stillCurrent(self) else { return }
                 let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                 self.autoCallStatus = status == 200 && result?["result"] as? String == "hangup_requested"
                     ? "已请求挂断，等待手机确认" : "挂断未确认，请在手机上操作"
             } catch {
-                guard stillCurrent() else { return }
+                guard stillCurrent(self) else { return }
                 self.autoCallStatus = "挂断请求失败，请在手机上操作"
             }
             self.pollLiveBridge()
