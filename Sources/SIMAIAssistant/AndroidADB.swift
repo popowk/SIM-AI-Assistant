@@ -390,7 +390,7 @@ enum ADBInspector {
         default: return fail("ANDROID_COMPANION_NOT_FOUND")
         }
         guard let version else { return fail("ANDROID_COMPANION_VERSION_UNKNOWN") }
-        guard version >= 7 else { return fail("ANDROID_COMPANION_UPDATE_REQUIRED") }
+        guard version >= (settings.provider == .wecom ? 49 : 7) else { return fail("ANDROID_COMPANION_UPDATE_REQUIRED") }
 
         let bytes: Data
         do {
