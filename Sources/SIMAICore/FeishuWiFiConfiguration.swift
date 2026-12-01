@@ -1,7 +1,9 @@
 import Foundation
 
+// The /sms/config endpoint and its JSON keys are a shared, provider-neutral wire contract.
+
 /// Wire format already supported by the authenticated Companion endpoint.
-public struct FeishuWiFiConfiguration: Encodable {
+public struct WebhookWiFiConfiguration: Encodable {
     public let webhook: String
     public let secret: String
     public let enabled: Bool
@@ -16,7 +18,7 @@ public struct FeishuWiFiConfiguration: Encodable {
     }
 }
 
-public enum FeishuWiFiSyncOutcome: Equatable {
+public enum WebhookWiFiSyncOutcome: Equatable {
     case saved(smsPermissionGranted: Bool)
     case invalidSettings, unauthorized, trustMismatch, unsupported, busy, saveFailed, invalidResponse, connectionFailed
 
@@ -58,3 +60,7 @@ public enum FeishuWiFiSyncOutcome: Equatable {
         }
     }
 }
+
+/// Source-compatibility aliases for older clients and tests; encoded bytes are unchanged.
+public typealias FeishuWiFiConfiguration = WebhookWiFiConfiguration
+public typealias FeishuWiFiSyncOutcome = WebhookWiFiSyncOutcome
