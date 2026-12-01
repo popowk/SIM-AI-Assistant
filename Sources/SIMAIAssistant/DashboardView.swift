@@ -12,11 +12,10 @@ struct DashboardView: View {
     @State private var showCallRecords = false
     @State private var confirmLogCleanup = false
     @State private var confirmAPKReset = false
-    @State private var showFeishuWebhook = false
     @State private var requestedBlackHoleChannels = 16
     @State private var confirmBlackHoleDownload = false
     @State private var showAdvancedTools = false
-    @State private var showFeishuSettings = false
+    @State private var showWebhookSettings = false
     @State private var showAudioSettings = false
     @State private var showPhoneMaintenance = false
     @State private var showReceptionSettings = false
@@ -38,16 +37,14 @@ struct DashboardView: View {
                         quickSetupPanel.padding(.top, 8)
                     }
                 }
-                DisclosureGroup("Webhook 配置", isExpanded: $showFeishuSettings) {
-                    feishuPanel
+                DisclosureGroup("Webhook 配置", isExpanded: $showWebhookSettings) {
+                    WebhookSettingsView()
                         .padding(.top, 8)
                 }
                 .font(.subheadline)
                 DisclosureGroup("日志与诊断", isExpanded: $showAdvancedTools) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        diagnosticPanel
-                    }
-                    .padding(.top, 8)
+                    diagnosticPanel
+                        .padding(.top, 8)
                 }
                 .font(.subheadline)
             }
@@ -432,61 +429,6 @@ struct DashboardView: View {
             .buttonStyle(.bordered)
 
 
-        }
-    }
-
-    // MARK: - 飞书短信配置
-    private var feishuPanel: some View {
-        panel("Webhook · 短信自动转发", symbol: "message.badge") {
-            HStack {
-                if showFeishuWebhook {
-                    TextField("飞书或企业微信 Webhook 地址",
-                              text: $model.feishuWebhookDraft)
-                        .textFieldStyle(.roundedBorder)
-                } else {
-                    SecureField("粘贴飞书或企业微信 Webhook 地址",
-                                text: $model.feishuWebhookDraft)
-                        .textFieldStyle(.roundedBorder)
-                }
-                Button(showFeishuWebhook ? "隐藏" : "显示") {
-                    showFeishuWebhook.toggle()
-                }
-                .buttonStyle(.borderless)
-            }
-
-            if let provider = WebhookProvider.detect(model.feishuWebhookDraft) {
-                Text("已识别：\(provider.label)")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if !model.feishuWebhookDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("请输入官方飞书或企业微信机器人地址")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if WebhookProvider.detect(model.feishuWebhookDraft) != .wecom {
-                SecureField("飞书机器人签名密钥（可选）",
-                            text: $model.feishuSigningSecretDraft)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            Toggle("自动转发手机新短信（含验证码）", isOn: $model.feishuForwardEnabled)
-
-            HStack {
-                Button("保存并同步") { model.saveFeishuSettings() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.feishuSyncBusy || model.appUpdating || callBusy)
-                if model.feishuSavedOnMac {
-                    Menu("更多") {
-                        Button("同步已保存配置") { model.syncFeishuSettings() }
-                        Button("测试已保存机器人") { model.testSavedWebhook() }
-                    }.disabled(model.feishuSyncBusy || model.appUpdating || callBusy)
-                }
-            }
-
-            if model.feishuSyncBusy {
-                ProgressView().controlSize(.small)
-            }
-            Text(model.feishuSyncStatus)
-                .font(.caption.weight(.medium))
-            // Transport-specific results are already in feishuSyncStatus.
         }
     }
 
