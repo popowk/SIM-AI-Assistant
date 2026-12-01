@@ -465,7 +465,7 @@ struct DashboardView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("内置 APK：\(model.embeddedAPKVersionLabel)").font(.caption).foregroundStyle(.secondary)
                     Text("手机当前：\(model.installedCompanionVersion)").font(.caption).foregroundStyle(.secondary)
-                    Text("Shizuku Wi-Fi：通过已信任 TLS 通道直接覆盖更新；USB 模式：使用 ADB。旧版首次升级、首次安装或签名不一致时使用 USB ADB。")
+                    Text("Shizuku Wi-Fi：通过已信任 TLS 通道直接覆盖更新；ADB 模式：首次安装或旧版首次升级。签名不一致需单独确认卸载重装（会清除应用数据）。")
                         .font(.caption).foregroundStyle(.secondary)
                         .help("Shizuku Wi-Fi 更新不需要电脑端无线 ADB；需要手机 Shizuku 已启动、已授权且安全 TLS 连接就绪。")
                     Text(model.selectedADBPath.isEmpty ? "ADB：自动搜索" : "ADB：\(model.selectedADBPath)")
@@ -506,7 +506,7 @@ struct DashboardView: View {
                             model.restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
                         }
                         Button("卸载并重装 APK", role: .destructive) { confirmAPKReset = true }
-                            .disabled(model.adbInstalling || !model.embeddedAPKAvailable)
+                            .disabled(model.adbInstalling || !model.embeddedAPKAvailable || model.useShizukuWiFi)
                     }
                     if !model.shizukuStatusMessage.isEmpty {
                         Text(model.shizukuStatusMessage).font(.caption)
