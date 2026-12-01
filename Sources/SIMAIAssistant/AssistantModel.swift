@@ -439,10 +439,10 @@ final class AssistantModel: ObservableObject {
             details: ["reason": reason])
     }
     private let microphoneProbe = MicrophoneLevelProbe()
-    var voiceStream: PhoneAudioStream?
+    private(set) var voiceStream: PhoneAudioStream?
     private var autoCallState = AutoCallStateMachine()
     private var autoCallAudioRequested = false
-    var incomingVoicePending = false
+    private(set) var incomingVoicePending = false
     /// The current ringing session owns this WebKit Voice page even if the
     /// Android answer response was lost. It is safe to close on real IDLE.
     private var autoStartedWebVoiceForRing = false
