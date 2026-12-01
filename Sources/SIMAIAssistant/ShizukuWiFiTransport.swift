@@ -122,8 +122,24 @@ struct ShizukuWiFiTransport: Sendable {
         guard size > 0, size <= 80 * 1024 * 1024 else {
             return .init(succeeded: false, status: "APK 文件大小异常，已取消更新")
         }
-        guard let before = await installedCompanionVersion() else {
-            return .init(succeeded: false, status: "无法读取手机 Companion 版本；请确认 Shizuku Wi-Fi 已连接")
+        let before: (versionName: String, versionCode: Int)
+        do {
+            let (versionStatus, versionData) = try await request("/app/version")
+            if versionStatus == 404 {
+                return .init(succeeded: false,
+                             status: "手机 Companion 版本过旧；请先通过 USB ADB 安装一次 v0.3.45，之后即可使用 Shizuku Wi-Fi 更新")
+            }
+            guard versionStatus == 200,
+                  let json = try JSONSerialization.jsonObject(with: versionData) as? [String: Any],
+                  json["packageName"] as? String == "com.popowk.simai.companion",
+                  let name = json["versionName"] as? String,
+                  let code = json["versionCode"] as? Int else {
+                return .init(succeeded: false, status: "无法确认手机 Companion 版本；请检查 Shizuku Wi-Fi 连接")
+            }
+            before = (name, code)
+        } catch {
+            return .init(succeeded: false,
+                         status: (error as? WiFiControlError)?.errorDescription ?? "无法读取手机 Companion 版本")
         }
         if before.versionCode >= expectedVersionCode {
             let label = "v\(before.versionName) (Build \(before.versionCode))"
