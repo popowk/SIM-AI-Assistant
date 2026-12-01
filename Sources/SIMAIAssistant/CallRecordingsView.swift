@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import AVFoundation
 import Combine
+import SIMAICore
 
 /// Browses completed local archives only. Never auto-uploads or opens
 /// incomplete emergency recordings; those remain in the recording directory.
@@ -19,6 +20,9 @@ struct CallRecordingsView: View {
     @State private var message = ""
     @State private var proposedRetention = 0
     @State private var confirmRetention = false
+    @State private var recoverable: [EmergencyRecordingRecovery.Candidate] = []
+    @State private var recoverySelection: EmergencyRecordingRecovery.Candidate?
+    @State private var confirmRecovery = false
     private let tick = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     private var callActive: Bool {
         model.liveVoiceActive || model.liveVoiceStarting ||
@@ -30,7 +34,8 @@ struct CallRecordingsView: View {
         let date: Date
         let seconds: Double?
         let coverage: String
-        var label: String { date.formatted(date: .abbreviated, time: .standard) }
+        let recovered: Bool
+        var label: String { date.formatted(date: .abbreviated, time: .standard) + (recovered ? " · 应急恢复" : "") }
     }
     private var filtered: [Record] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -44,6 +49,16 @@ struct CallRecordingsView: View {
             HStack {
                 Text("通话记录").font(.headline)
                 Spacer()
+                if !recoverable.isEmpty {
+                    Menu("恢复应急录音（\(recoverable.count)）") {
+                        ForEach(recoverable) { candidate in
+                            Button(candidate.date.formatted(date: .abbreviated, time: .standard)) {
+                                recoverySelection = candidate
+                                confirmRecovery = true
+                            }
+                        }
+                    }.disabled(callActive || model.recordingRecoveryBusy || model.pendingCaptureFinalizations > 0 || model.appUpdating)
+                }
                 Button("打开目录") { model.openLocalRecordings() }
                 Button("刷新") { reload() }
                 Button("关闭") { dismiss() }
@@ -64,14 +79,14 @@ struct CallRecordingsView: View {
                         Text(current.label).font(.headline)
                         Text(current.coverage).font(.caption).foregroundStyle(.secondary)
                         Picker("播放", selection: $channel) {
-                            Text("双方").tag("mixed")
+                            if !current.recovered { Text("双方").tag("mixed") }
                             Text("来电者").tag("caller")
                             Text("助理").tag("assistant")
                         }.pickerStyle(.segmented)
                         HStack {
                             Button(playing ? "停止" : "播放") {
                                 if playing { stop() } else { play(current) }
-                            }.disabled(callActive)
+                            }.disabled(callActive || (current.recovered && channel == "mixed"))
                             Text(message).font(.caption).foregroundStyle(.secondary)
                         }
                         ScrollView {
@@ -99,7 +114,7 @@ struct CallRecordingsView: View {
                 Text("到期完整录音移入废纸篓；应急录音不自动清理。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Text("仅显示已完成的本地录音。通话期间暂停播放。")
+            Text("应急恢复仅在确认授权后进行，不自动转发；通话期间暂停播放。")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(18).frame(width: 760, height: 500)
@@ -109,9 +124,23 @@ struct CallRecordingsView: View {
         } message: {
             Text("已完成且超过保留期限的本地录音及文字将自动移入废纸篓。旧录音可能立即符合条件；不会清理应急录音或飞书消息。")
         }
+        .confirmationDialog("恢复这份未完成录音？", isPresented: $confirmRecovery, titleVisibility: .visible) {
+            Button("确认具备必要授权并恢复") {
+                if let candidate = recoverySelection { model.recoverEmergencyRecording(candidate) }
+                recoverySelection = nil
+            }
+            Button("取消", role: .cancel) { recoverySelection = nil }
+        } message: {
+            Text("仅恢复本机已有音频片段。录音可能缺失或不同步，不生成混合录音、不自动转写或转发，保留原始应急文件。无法确认授权时请不要恢复。")
+        }
+        .onChange(of: model.recordingRecoveryBusy) { busy in if !busy { reload() } }
         .onAppear { reload() }
         .onDisappear { stop() }
-        .onChange(of: selected) { _ in stop(); loadTranscript() }
+        .onChange(of: selected) { _ in
+            stop()
+            if current?.recovered == true && channel == "mixed" { channel = "caller" }
+            loadTranscript()
+        }
         .onChange(of: channel) { _ in stop() }
         .onChange(of: callActive) { active in if active { stop() } }
         .onReceive(tick) { _ in if playing && player?.isPlaying != true { stop() } }
@@ -123,18 +152,20 @@ struct CallRecordingsView: View {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .creationDateKey, .contentModificationDateKey]
         let folders = (try? fm.contentsOfDirectory(at: LocalCallCapture.directory,
             includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])) ?? []
+        recoverable = EmergencyRecordingRecovery.candidates(root: LocalCallCapture.directory, before: model.recordingRecoveryCutoff)
         records = folders.compactMap { folder -> Record? in
             guard UUID(uuidString: folder.lastPathComponent) != nil,
                   let values = try? folder.resourceValues(forKeys: keys),
                   values.isDirectory == true, values.isSymbolicLink == false,
-                  safeFile(folder, name: "mixed.wav") != nil,
                   safeFile(folder, name: "transcript.txt") != nil,
                   let date = values.creationDate ?? values.contentModificationDate else { return nil }
             var seconds: Double?
+            var recovered = false
             var coverage = "录音完整性未知"
             if let file = safeFile(folder, name: "recording-info.json"),
                let data = boundedRead(file, limit: 64 * 1024),
                let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                recovered = info["recoveredEmergency"] as? Bool == true
                 if let rx = info["callerDurationMs"] as? Double, let tx = info["assistantDurationMs"] as? Double {
                     seconds = max(rx, tx) / 1000
                 }
@@ -177,9 +208,16 @@ struct CallRecordingsView: View {
                     seconds = mixedMs / 1000
                 }
             }
-            return Record(id: folder.lastPathComponent, folder: folder, date: date, seconds: seconds, coverage: coverage)
+            if recovered {
+                guard safeFile(folder, name: "caller.wav") != nil || safeFile(folder, name: "assistant.wav") != nil else { return nil }
+                coverage = "异常退出后恢复的原始片段；可能缺失，双路时间对齐未知，不自动转发"
+            } else {
+                guard safeFile(folder, name: "mixed.wav") != nil else { return nil }
+            }
+            return Record(id: folder.lastPathComponent, folder: folder, date: date, seconds: seconds, coverage: coverage, recovered: recovered)
         }.sorted { $0.date > $1.date }
         if !records.contains(where: { $0.id == selected }) { selected = records.first?.id }
+        if current?.recovered == true && channel == "mixed" { channel = "caller" }
         loadTranscript()
     }
     private func safeFile(_ folder: URL, name: String) -> URL? {

@@ -23,7 +23,7 @@ final class AssistantModel: ObservableObject {
     private var canInstallAppUpdate: Bool {
         !adbInstalling && !answerCallBusy && !liveVoiceActive && !liveVoiceStarting &&
         !localModelDownloading && !phoneDiagnosticsCollecting && !feishuSyncBusy &&
-        pendingCaptureFinalizations == 0 &&
+        pendingCaptureFinalizations == 0 && !recordingRecoveryBusy &&
         livePhoneState != "RINGING" && livePhoneState != "OFFHOOK"
     }
 
@@ -274,6 +274,25 @@ final class AssistantModel: ObservableObject {
     }
     @Published private(set) var localCaptureStatus = "未开启录音或文字推送"
     @Published private(set) var pendingCaptureFinalizations = 0
+    @Published private(set) var recordingRecoveryBusy = false
+    // Never recover a checkpoint created or modified during this app launch.
+    let recordingRecoveryCutoff = Date().addingTimeInterval(-5)
+    func recoverEmergencyRecording(_ candidate: EmergencyRecordingRecovery.Candidate) {
+        guard !recordingRecoveryBusy, !appUpdating, pendingCaptureFinalizations == 0,
+              !liveVoiceActive, !liveVoiceStarting, livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
+        recordingRecoveryBusy = true
+        let cutoff = recordingRecoveryCutoff
+        Task { [weak self] in
+            let succeeded = await Task.detached(priority: .utility) {
+                EmergencyRecordingRecovery.restore(candidate, root: LocalCallCapture.directory, before: cutoff)
+            }.value
+            guard let self else { return }
+            self.recordingRecoveryBusy = false
+            self.alertText = succeeded ? "已恢复本机应急录音，原始片段仍保留，未转发" : "未能恢复应急录音，原始文件未删除"
+            self.log(succeeded ? .info : .warn, .audio, "应急录音人工恢复结果",
+                details: ["stage": succeeded ? "CHECKPOINT_RECOVERED_LOCAL_ONLY" : "CHECKPOINT_RECOVERY_FAILED"])
+        }
+    }
     private lazy var directBridgeSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
