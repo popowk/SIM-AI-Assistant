@@ -319,33 +319,74 @@ private final class ShizukuTLSRelay {
     static func controlRequest(host: String, credentials: ShizukuWiFiCredentials, request: Data) throws -> (Int, Data) {
         let connection = try openConnection(host: host, credentials: credentials)
         defer { connection.cancel() }
-        let deadline = DispatchTime.now() + 6
-        let sent = DispatchSemaphore(value: 0)
-        let sendOK = RelayResult()
-        connection.send(content: request, completion: .contentProcessed { error in
-            sendOK.set(error == nil); sent.signal()
+        try sendData(request, over: connection, timeout: 6)
+        return try readResponse(from: connection, timeout: 6)
+    }
+
+    /// Stream the APK in bounded chunks so an 80 MB package is never copied
+    /// into one large in-memory HTTP request.
+    static func uploadFile(host: String, credentials: ShizukuWiFiCredentials,
+                           header: Data, fileURL: URL, expectedSize: Int64) throws -> (Int, Data) {
+        let connection = try openConnection(host: host, credentials: credentials)
+        defer { connection.cancel() }
+        try sendData(header, over: connection, timeout: 10)
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+        var sent: Int64 = 0
+        while let chunk = try handle.read(upToCount: 64 * 1024), !chunk.isEmpty {
+            sent += Int64(chunk.count)
+            guard sent <= expectedSize else { throw WiFiControlError.invalidRequest }
+            try sendData(chunk, over: connection, timeout: 20)
+        }
+        guard sent == expectedSize else { throw WiFiControlError.invalidRequest }
+        return try readResponse(from: connection, timeout: 150)
+    }
+
+    private static func sendData(_ data: Data, over connection: NWConnection,
+                                 timeout: TimeInterval) throws {
+        guard !data.isEmpty else { return }
+        let signal = DispatchSemaphore(value: 0)
+        let result = RelayResult()
+        connection.send(content: data, completion: .contentProcessed { error in
+            result.set(error == nil); signal.signal()
         })
-        guard sent.wait(timeout: deadline) == .success else { throw WiFiControlError.timedOut }
-        guard sendOK.value else { throw WiFiControlError.networkUnavailable }
+        guard signal.wait(timeout: .now() + timeout) == .success else {
+            throw WiFiControlError.timedOut
+        }
+        guard result.value else { throw WiFiControlError.networkUnavailable }
+    }
+
+    private static func readResponse(from connection: NWConnection,
+                                     timeout: TimeInterval) throws -> (Int, Data) {
+        let deadline = DispatchTime.now() + timeout
         var received = Data()
         let delimiter = Data([13, 10, 13, 10])
         while received.count <= 262144 {
             if let split = received.range(of: delimiter) {
                 guard split.lowerBound <= 8192,
-                      let header = String(data: received[..<split.lowerBound], encoding: .ascii) else { throw WiFiControlError.invalidResponse }
+                      let header = String(data: received[..<split.lowerBound], encoding: .ascii) else {
+                    throw WiFiControlError.invalidResponse
+                }
                 let lines = header.components(separatedBy: "\r\n")
                 guard let first = lines.first, first.hasPrefix("HTTP/1."),
                       let codeText = first.split(separator: " ").dropFirst().first,
-                      let code = Int(codeText), (100...599).contains(code) else { throw WiFiControlError.invalidResponse }
+                      let code = Int(codeText), (100...599).contains(code) else {
+                    throw WiFiControlError.invalidResponse
+                }
                 let lengths = lines.dropFirst().filter { $0.lowercased().hasPrefix("content-length:") }
                 guard lengths.count == 1,
-                      let length = Int(lengths[0].dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)),
-                      length >= 0, length <= 253952 else { throw WiFiControlError.invalidResponse }
+                      let length = Int(lengths[0].dropFirst("content-length:".count)
+                        .trimmingCharacters(in: .whitespaces)),
+                      length >= 0, length <= 253952 else {
+                    throw WiFiControlError.invalidResponse
+                }
                 let bodyStart = split.upperBound
                 if received.count - bodyStart >= length {
                     return (code, Data(received[bodyStart..<(bodyStart + length)]))
                 }
-            } else if received.count > 8192 { throw WiFiControlError.invalidResponse }
+            } else if received.count > 8192 {
+                throw WiFiControlError.invalidResponse
+            }
             let result = ReceiveResult()
             let signal = DispatchSemaphore(value: 0)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, complete, error in
