@@ -525,10 +525,10 @@ final class AssistantModel: ObservableObject {
     private var pendingBlackHoleInstallChannels: Int?
     private var bridgeTimer: Timer?
     private var wakeObserver: NSObjectProtocol?
-    private var nextADBScanAt = Date.distantPast
-    private var adbScanGeneration = 0
-    private var adbScanSignature = ""
-    private var adbWasAuthorized = false
+    var nextADBScanAt = Date.distantPast
+    var adbScanGeneration = 0
+    var adbScanSignature = ""
+    var adbWasAuthorized = false
     var bridgeLink: ADBBridgeLink?
     private var bridgeBusy = false
     private var bridgeCursor = PhoneBridgeCursor()
@@ -2063,7 +2063,7 @@ final class AssistantModel: ObservableObject {
     /// Read-only automatic discovery. Never polls or pushes audio, changes
     /// Android permissions or connects to multiple devices. Rate limits are
     /// deliberately long while live calls are streaming.
-    private func autoInspectADBIfNeeded(force: Bool = false) {
+    func autoInspectADBIfNeeded(force: Bool = false) {
         guard !useShizukuWiFi, autoADBDetectionEnabled, !adbChecking, !adbInstalling,
               !liveVoiceStarting, !liveVoiceActive,
               force || Date() >= nextADBScanAt else { return }
@@ -2158,7 +2158,7 @@ final class AssistantModel: ObservableObject {
         }
     }
 
-    private func closeLiveBridge() {
+    func closeLiveBridge() {
         if let link = bridgeLink {
             let selected = selectedADBPath
             Task.detached(priority: .utility) {
@@ -2208,7 +2208,7 @@ final class AssistantModel: ObservableObject {
         }
     }
 
-    private func resetBridgeRetry() {
+    func resetBridgeRetry() {
         bridgeRetryAfter = .distantPast
         bridgeConsecutiveFailures = 0
     }
@@ -2481,7 +2481,7 @@ final class AssistantModel: ObservableObject {
         }
     }
 
-    private func pollLiveBridge() {
+    func pollLiveBridge() {
         // Realtime PCM has priority over noncritical ADB status polling.
         // The Android audio helper independently detects call hang-up.
         // Resume state sync after the explicit audio preview ends.
@@ -3671,132 +3671,24 @@ final class AssistantModel: ObservableObject {
     }
 
 
-    func inspectADB() {
-        guard !adbChecking else { return }
-        adbChecking = true
-        adbStatus = "检测 ADB 中……"
-        let selectedPath = selectedADBPath
-        let generation = adbScanGeneration
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let result = ADBInspector.inspect(at: selectedPath)
-            let description = ADBInspector.discoveryLabel(at: selectedPath)
-            await MainActor.run {
-                guard let self else { return }
-                guard generation == self.adbScanGeneration,
-                      selectedPath == self.selectedADBPath else { return }
-                self.adbChecking = false
-                self.adbStatus = result.status
-                self.adbDiscoveryDescription = description
-                self.lastADBScanAt = Date()
-                self.adbWasAuthorized = result.authorized == 1
-                self.adbScanSignature = "\(result.installed)/\(result.authorized)/\(result.unauthorized)/\(result.offline)/\(description)"
-                self.nextADBScanAt = Date().addingTimeInterval(
-                    self.bridgeLink == nil ? (result.offline > 0 ? 1.0 : 2.5) :
-                    BridgeRetryPolicy.adbScanInterval(authorizedDevices: result.authorized,
-                                                       recentlySynced: false))
-                if result.authorized == 1 && self.liveSyncEnabled && self.bridgeLink == nil {
-                    self.resetBridgeRetry()
-                    self.pollLiveBridge()
-                } else if result.offline > 0 && result.authorized == 0 {
-                    Task.detached(priority: .utility) {
-                        _ = ADBInspector.reconnectOffline(at: selectedPath)
-                    }
-                }
-                self.log(.info, .system, "Android ADB 自检完成（不读取设备序列号和电话音频）",
-                    details: ["adbInstalled": "\(result.installed)",
-                              "authorizedCount": "\(result.authorized)",
-                              "unauthorizedCount": "\(result.unauthorized)",
-                              "offlineCount": "\(result.offline)"])
-            }
-        }
-    }
+
 
 
     /// Embedded APK metadata is generated from Android build.gradle.kts
     /// during packaging and validated against the actual APK in CI.
-    var embeddedAPKVersionLabel: String {
-        guard let path = Bundle.main.resourceURL?
-                .appendingPathComponent("SIMAI-Companion-version.txt"),
-              let text = try? String(contentsOf: path, encoding: .utf8)
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-              !text.isEmpty else { return "版本未知（安装包未带版本元数据）" }
-        return text
-    }
+
 
     @Published var installedCompanionVersion = "尚未查询"
 
-    func inspectInstalledCompanionVersion() {
-        let adb = selectedADBPath
-        Task.detached(priority: .utility) { [weak self] in
-            let version = ADBInspector.installedCompanionVersion(at: adb)
-            await MainActor.run {
-                self?.installedCompanionVersion = version
-            }
-        }
-    }
 
-    var embeddedAPKSigningStatus: String {
-        guard let resource = Bundle.main.resourceURL?
-                .appendingPathComponent("SIMAI-Android-Signing.txt"),
-              let data = try? String(contentsOf: resource, encoding: .utf8) else {
-            return "签名来源未知；升级前请确认新旧 APK 签名一致"
-        }
-        switch data.trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "STABLE_SECRET_SIGNING":
-            return "固定签名构建：同一证书的后续升级可保留应用数据"
-        case "EPHEMERAL_DEBUG_SIGNING":
-            return "临时 Debug 签名：可能无法覆盖旧版，遇到不兼容绝不自动清空数据"
-        default:
-            return "签名状态无法验证；请勿仅为升级而直接清空手机数据"
-        }
-    }
 
-    var embeddedAPKAvailable: Bool {
-        guard let bundle = Bundle.main.resourceURL else { return false }
-        return FileManager.default.fileExists(
-            atPath: bundle.appendingPathComponent("SIMAI-Companion.apk").path)
-    }
 
-    func selectADB() {
-        let panel = NSOpenPanel()
-        panel.title = "选择 Android SDK platform-tools 文件夹中的 adb"
-        panel.message = "请选中 adb 可执行文件，而不是文件夹。路径只保存在本机偏好设置中。"
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.allowsMultipleSelection = false
-        panel.showsHiddenFiles = true
-        panel.prompt = "使用此 adb"
-        if panel.runModal() == .OK, let url = panel.url {
-            guard url.lastPathComponent == "adb",
-                  FileManager.default.isExecutableFile(atPath: url.path) else {
-                alertText = "所选文件必须是可执行的 adb，请选择 platform-tools/adb。"
-                return
-            }
-            closeLiveBridge()
-            resetBridgeRetry()
-            adbScanGeneration += 1
-            adbChecking = false
-            nextADBScanAt = .distantPast
-            selectedADBPath = url.path
-            UserDefaults.standard.set(url.path, forKey: "SIMAI_ADB_PATH")
-            log(.info, .system, "用户手动设置 ADB 路径（路径不写入诊断日志）")
-            autoInspectADBIfNeeded(force: true)
-            pollLiveBridge()
-        }
-    }
 
-    func resetADBSelection() {
-        closeLiveBridge()
-        resetBridgeRetry()
-        adbScanGeneration += 1
-        adbChecking = false
-        nextADBScanAt = .distantPast
-        selectedADBPath = ""
-        UserDefaults.standard.removeObject(forKey: "SIMAI_ADB_PATH")
-        log(.info, .system, "ADB 切换为自动路径检测")
-        autoInspectADBIfNeeded(force: true)
-        pollLiveBridge()
-    }
+
+
+
+
+
 
     /// Hangs up the current active or ringing call.
     /// Can be called manually from the UI or shortcuts, or automatically.
@@ -3857,101 +3749,13 @@ final class AssistantModel: ObservableObject {
         }
     }
 
-    func openPhonePermissionSettings() {
-        let path = selectedADBPath
-        Task.detached(priority: .utility) { [weak self] in
-            let outcome = ADBInspector.openCompanionSettings(at: path)
-            await MainActor.run {
-                guard let self else { return }
-                self.apkInstallStatus = outcome.status
-                self.log(outcome.succeeded ? .info : .warn, .system,
-                         "用户要求打开手机应用系统权限页面",
-                         details: ["success": "\(outcome.succeeded)"])
-            }
-        }
-    }
 
-    func installAndroidCompanion() {
-        guard !adbInstalling, !appUpdating, !webhookSyncBusy, !wifiTrustImporting,
-              !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
-              livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
-        guard let resource = Bundle.main.resourceURL?.appendingPathComponent("SIMAI-Companion.apk"),
-              FileManager.default.fileExists(atPath: resource.path) else {
-            alertText = "当前 App 未包含 Android 伴侣 APK；请下载 GitHub 最新完整测试包。"
-            return
-        }
-        pendingWebhookRestore = nil
-        closeLiveBridge()
-        // An explicit one-click user action grants only Android phone
-        // state + answer/hangup via the already authorized single ADB phone.
-        // If the OEM blocks this, the Companion offers Android's own consent
-        // dialog. Never request SMS or erase existing app data.
-        adbInstalling = true
-        apkInstallStatus = "正在通过已授权 USB 或无线 ADB 更新 APK；如 vivo 要求系统确认，请在手机上确认……"
-        let adb = selectedADBPath
-        log(.info, .system, "用户确认开始安装或覆盖 Android 伴侣 APK",
-            details: ["bundleVersion": embeddedAPKVersionLabel,
-                      "scope": "PHONE_STATUS_AND_ANSWER_HANGUP"])
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let outcome = ADBInspector.install(at: adb, apk: resource)
-            await MainActor.run {
-                guard let self else { return }
-                self.adbInstalling = false
-                self.apkInstallStatus = outcome.status
-                if outcome.succeeded { self.inspectInstalledCompanionVersion() }
-                self.log(outcome.succeeded ? .info : .warn, .system,
-                    outcome.succeeded ? "Android APK 安装成功" : "Android APK 安装失败",
-                    details: ["success": "\(outcome.succeeded)",
-                              "reason": outcome.status])
-                self.alertText = outcome.status
-                self.inspectADB()
-                if outcome.succeeded && WebhookStore.load() != nil {
-                    self.restoreWebhookAfterAPKInstall()
-                }
-                self.pollLiveBridge()
-            }
-        }
-    }
+
+
 
 
     /// Separate opt-in action because uninstall permanently removes companion app data.
-    func reinstallAndroidCompanionAfterConfirmation() {
-        guard !adbInstalling, !appUpdating, !webhookSyncBusy, !wifiTrustImporting, !liveVoiceActive, !liveVoiceStarting,
-              !answerCallBusy, livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
-        guard let apk = Bundle.main.resourceURL?.appendingPathComponent("SIMAI-Companion.apk"),
-              FileManager.default.fileExists(atPath: apk.path) else {
-            alertText = "未找到内置 APK"
-            return
-        }
-        pendingWebhookRestore = nil
-        closeLiveBridge()
-        adbInstalling = true
-        apkInstallStatus = "已确认清空旧版数据，正在重装；如有系统提示请在手机上确认……"
-        let adbPath = selectedADBPath
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let outcome = ADBInspector.reinstallAfterSignatureChange(at: adbPath, apk: apk)
-            await MainActor.run {
-                guard let self else { return }
-                self.adbInstalling = false
-                self.apkInstallStatus = outcome.status
-                self.alertText = outcome.status
-                self.log(outcome.succeeded ? .info : .warn, .system,
-                         "用户确认的 Android 伴侣重装操作结束",
-                         details: ["success": "\(outcome.succeeded)"])
-                self.inspectADB()
-                if outcome.succeeded && WebhookStore.load() != nil {
-                    // A reinstall may replace phone trust. Never silently
-                    // transfer credentials to a newly paired phone.
-                    if self.useShizukuWiFi {
-                        self.webhookSyncStatus = "Mac 已保存；重装后请确认手机信任，再手动同步 Webhook 配置"
-                    } else {
-                        self.restoreWebhookAfterAPKInstall()
-                    }
-                }
-                self.pollLiveBridge()
-            }
-        }
-    }
+
 
     func runMicrophoneTest() {
         let state = AVCaptureDevice.authorizationStatus(for: .audio)
