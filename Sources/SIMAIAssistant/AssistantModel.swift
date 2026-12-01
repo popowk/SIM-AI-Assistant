@@ -3570,6 +3570,8 @@ final class AssistantModel: ObservableObject {
         if closeOwnedBrowser && useEmbeddedVoiceBrowser {
             embeddedVoiceBrowser.preservePageAfterCall(reason: "USER_STOPPED_RECEPTION")
             hideEmbeddedVoiceWindow(force: true)
+            embeddedVoiceBrowser.stopVoiceSessionIfActive()
+            idleOwnedVoiceCleanupAfter = Date().addingTimeInterval(8)
         }
         restoreAutomaticGPTOutput(forceInput: true)
         autoCallStatus = "已停止本次接待；下一通按原设置处理"
