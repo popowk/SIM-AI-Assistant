@@ -136,6 +136,16 @@ final class PhoneEventBridge {
 
     void start() throws Exception {
         if (active) return;
+        // A process replacement can interrupt the finally cleanup for an
+        // in-flight APK upload. Remove only our narrowly named cache files.
+        File[] staleUploads = context.getCacheDir().listFiles();
+        if (staleUploads != null) {
+            for (File item : staleUploads) {
+                if (item.isFile() && item.getName().matches("simai-companion-update-[A-Za-z0-9]+\\\\.apk")) {
+                    try { item.delete(); } catch (Exception ignored) {}
+                }
+            }
+        }
         // USB ADB forwarding reaches loopback only. LAN clients must use authenticated TLS.
         // Binding a socket must not prevent telephony callbacks or private snapshots.
         // The accept worker owns creation and recovery of the loopback listener.
