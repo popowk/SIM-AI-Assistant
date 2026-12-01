@@ -193,7 +193,7 @@ extension AssistantModel {
                     outcome.succeeded ? "Shizuku Wi-Fi APK 更新已确认" : "Shizuku Wi-Fi APK 更新未确认",
                     details: ["success": String(outcome.succeeded),
                               "transport": "PINNED_TLS_SHIZUKU"])
-                if outcome.succeeded {
+                if outcome.didInstall {
                     // App replacement may restart the Android listener. Keep
                     // the paired TLS credentials; only re-discover the same phone.
                     self.wifiDirectActive = false
