@@ -481,6 +481,7 @@ final class AssistantModel: ObservableObject {
     private var voiceSessionID = ""
     private var pendingBlackHoleInstallChannels: Int?
     private var bridgeTimer: Timer?
+    private var nextIdleMaintenanceAt = Date.distantPast
     private var wakeObserver: NSObjectProtocol?
     var nextADBScanAt = Date.distantPast
     var adbScanGeneration = 0
@@ -1681,14 +1682,14 @@ final class AssistantModel: ObservableObject {
                       !previousObservedPhoneState.isEmpty
         previousObservedPhoneState = state
         if state == "RINGING" {
-            autoHangupBusy = false
-            autoHangupAttempted = false
             if !voiceSessionPrepared {
                 beginOnDemandVoiceForRinging()
             }
         }
         if newIdle {
-                answerCallBusy = false
+            answerRequestID = nil
+            autoHangupRequestID = nil
+            answerCallBusy = false
             // A phone can report IDLE before the audio stream's end callback.
             // Close only sessions our app acknowledged as auto-answered;
             // a manually opened ChatGPT tab is otherwise left alone.
@@ -1741,7 +1742,10 @@ final class AssistantModel: ObservableObject {
             }
             autoCallStatus = autoCallEnabled ? "待机 · 来电时启动 Voice" : "待机 · 自动接听已关闭"
         } else if state == "OFFHOOK" && automaticAnswerAcknowledged &&
-                  bridgeCursor.session == automaticAnswerSession {
+                  CallAnswerReplyPolicy.matches(state: state, session: bridgeCursor.session,
+                    sequence: bridgeCursor.lastSequence, ringSession: automaticAnswerSession,
+                    ringSequence: observedRingingSequence),
+                  observedRingingSession == automaticAnswerSession {
             automaticOffhookSequence = bridgeCursor.lastSequence
             if !embeddedVoiceCaptureActive && autoVoiceCaptureObserved &&
                embeddedVoiceBrowser.voiceSessionActuallyEnded {
@@ -1831,19 +1835,26 @@ final class AssistantModel: ObservableObject {
         bridgeTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.bridgeTimer != nil else { return }
-                self.autoInspectADBIfNeeded()
-                self.autoDiscoverWiFiCompanionIfNeeded()
+                if self.useShizukuWiFi {
+                    self.autoDiscoverWiFiCompanionIfNeeded()
+                } else {
+                    self.autoInspectADBIfNeeded()
+                }
                 self.pollLiveBridge()
                 self.refreshPendingBlackHoleInstall()
                 self.checkEmbeddedVoiceHealth()
                 self.checkIsolatedReturnSafety()
-                self.drainCallWebhookIfNeeded()
                 self.expirePendingWebhookRestore()
-                self.maintainRecordingsIfNeeded()
-                self.maintainUpdateBackupsIfNeeded()
+                if Date() >= self.nextIdleMaintenanceAt {
+                    self.nextIdleMaintenanceAt = Date().addingTimeInterval(5)
+                    self.drainCallWebhookIfNeeded()
+                    self.maintainRecordingsIfNeeded()
+                    self.maintainUpdateBackupsIfNeeded()
+                }
                 self.checkIdleOwnedVoiceCleanup()
             }
         }
+        bridgeTimer?.tolerance = 0.1
         // Never race two independent "adb devices" launches on startup.
         // Bridge connection begins once the initial authorized-device scan
         // returns, after the Android monitor gets one bounded warm-up.
@@ -3307,69 +3318,79 @@ final class AssistantModel: ObservableObject {
 
 
 
-    /// Hangs up the current active or ringing call.
-    /// Can be called manually from the UI or shortcuts, or automatically.
+    /// Manual hangup or rejection, bound to the current authenticated event.
+    /// Never issue a second, unguarded system command after an uncertain reply.
     func hangupCurrentCall() {
-        log(.info, .call, "用户触发挂断电话")
-        autoCallStatus = "正在挂断当前电话……"
-
-        // Immediately stop live voice and restore system audio
-        if liveVoiceActive || liveVoiceStarting {
-            stopLiveVoice()
-        }
-        restoreAutomaticGPTOutput(forceInput: true, userRequested: false)
-
-        let path = selectedADBPath
-        let existingLink = bridgeLink
+        let expectedState = livePhoneState
         let expectedSession = bridgeCursor.session
         let expectedSequence = bridgeCursor.lastSequence
-
+        guard ["OFFHOOK", "RINGING"].contains(expectedState),
+              !expectedSession.isEmpty, expectedSequence > 0 else {
+            autoCallStatus = "电话状态未确认，请在手机上操作"
+            return
+        }
+        let endpoint = expectedState == "RINGING" ? "/call/reject" : "/call/hangup"
+        let wifi = useShizukuWiFi
+        let path = selectedADBPath
+        let existingLink = bridgeLink
+        let transport = shizukuTransport
+        func stillCurrent() -> Bool {
+            useShizukuWiFi == wifi && livePhoneState == expectedState &&
+                bridgeCursor.session == expectedSession && bridgeCursor.lastSequence == expectedSequence
+        }
+        stopReceptionForCurrentCall()
+        autoCallStatus = "正在结束当前电话……"
         Task { [weak self] in
-            guard let self else { return }
-
-            if self.useShizukuWiFi {
-                guard let transport = self.shizukuTransport, !expectedSession.isEmpty, expectedSequence > 0 else {
-                    self.autoCallStatus = "安全 Wi-Fi 尚未连接"; return
+            guard let self, stillCurrent() else { return }
+            var temporaryLink: ADBBridgeLink?
+            defer {
+                if let link = temporaryLink {
+                    Task.detached(priority: .utility) { ADBInspector.closeBridge(at: path, link: link) }
                 }
-                do {
-                    let (status, data) = try await transport.request("/call/hangup", method: "POST", session: expectedSession, sequence: expectedSequence)
-                    let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                    self.autoCallStatus = status == 200 && result?["result"] as? String == "hangup_requested"
-                        ? "Shizuku 挂断请求成功" : "Shizuku 挂断未确认（HTTP \(status)）"
-                } catch { self.autoCallStatus = "Shizuku 挂断请求失败" }
-                self.pollLiveBridge()
-                return
             }
-
-            // 1. Try HTTP hangup via ADB forward if link is available
-            if let link = existingLink, let url = URL(string: "http://127.0.0.1:\(link.localPort)/call/hangup") {
-                var request = URLRequest(url: url)
-                request.httpMethod = "POST"
-                request.timeoutInterval = 2
-                request.setValue(link.token, forHTTPHeaderField: "X-SIMAI-Token")
-                request.setValue(expectedSession, forHTTPHeaderField: "X-SIMAI-Expected-Session")
-                request.setValue(String(expectedSequence), forHTTPHeaderField: "X-SIMAI-Expected-Sequence")
-                request.setValue("0", forHTTPHeaderField: "Content-Length")
-                _ = try? await URLSession.shared.data(for: request)
+            do {
+                let status: Int
+                let data: Data
+                if wifi {
+                    guard let transport else { throw URLError(.notConnectedToInternet) }
+                    (status, data) = try await transport.request(endpoint, method: "POST", session: expectedSession, sequence: expectedSequence)
+                } else {
+                    if existingLink == nil {
+                        temporaryLink = await Task.detached(priority: .utility) {
+                            ADBInspector.openBridge(at: path)
+                        }.value.link
+                    }
+                    guard stillCurrent() else { return }
+                    guard let link = existingLink ?? temporaryLink,
+                          let url = URL(string: "http://127.0.0.1:\(link.localPort)\(endpoint)") else {
+                        throw URLError(.notConnectedToInternet)
+                    }
+                    var request = URLRequest(url: url)
+                    request.httpMethod = "POST"
+                    request.timeoutInterval = 3
+                    request.setValue(link.token, forHTTPHeaderField: "X-SIMAI-Token")
+                    request.setValue(expectedSession, forHTTPHeaderField: "X-SIMAI-Expected-Session")
+                    request.setValue(String(expectedSequence), forHTTPHeaderField: "X-SIMAI-Expected-Sequence")
+                    request.setValue("0", forHTTPHeaderField: "Content-Length")
+                    let config = URLSessionConfiguration.ephemeral
+                    config.connectionProxyDictionary = [:]
+                    let session = URLSession(configuration: config)
+                    defer { session.invalidateAndCancel() }
+                    let (body, response) = try await session.data(for: request)
+                    status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    data = body
+                }
+                guard stillCurrent() else { return }
+                let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                self.autoCallStatus = status == 200 && result?["result"] as? String == "hangup_requested"
+                    ? "已请求挂断，等待手机确认" : "挂断未确认，请在手机上操作"
+            } catch {
+                guard stillCurrent() else { return }
+                self.autoCallStatus = "挂断请求失败，请在手机上操作"
             }
-
-            // 2. Perform ADB shell hangup (cmd telecom end-call / telecom end-call / keyevent 6)
-            let result = await Task.detached(priority: .userInitiated) {
-                ADBInspector.hangupCall(at: path)
-            }.value
-
-            await MainActor.run {
-                self.log(.info, .call, "已执行挂断电话指令", details: ["result": result])
-                self.autoCallStatus = "已向手机发送挂断指令（\(result)）"
-                self.pollLiveBridge()
-            }
+            self.pollLiveBridge()
         }
     }
-
-
-
-
-
 
     /// Separate opt-in action because uninstall permanently removes companion app data.
 
