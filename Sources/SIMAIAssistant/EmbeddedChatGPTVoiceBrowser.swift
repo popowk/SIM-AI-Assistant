@@ -53,7 +53,7 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
     private let microphoneSignalHandler = SIMAIMicRouteSignalHandler()
 
     @Published private(set) var playbackBlocked = false
-    private var lastPlaybackCheck = Date.distantPast
+    private var playbackProbeGate = VoicePlaybackProbeGate()
     @Published private(set) var isolatedOutputStatus = "等待 Voice 网页创建独立声音通道"
     var onIsolatedOutputChange: ((Bool) -> Void)?
     private var isolateCheckBusy = false
@@ -71,7 +71,7 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
         isolateCheckBusy = false
         lastMicrophoneRouteCheck = .distantPast
         lastIsolationCheck = .distantPast
-        lastPlaybackCheck = .distantPast
+        playbackProbeGate.reset()
         lastMicrophoneDiagnostic = nil
         lastOutputDiagnostic = nil
         lastVerifiedMicrophoneFrameAt = .distantPast
@@ -99,10 +99,13 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
             return
         }
         if code.hasPrefix("BLACKHOLE2_RTP_") {
-            webRTPSignalStatus = code == "BLACKHOLE2_RTP_AUDIO_PRESENT"
+            let description = code == "BLACKHOLE2_RTP_AUDIO_PRESENT"
                 ? "WebRTC 音轨已发送非静音音频（不代表 GPT 已识别）"
                 : "WebRTC 输出音轨持续无声，GPT 可能没有收到声音"
-            onDiagnostic?(code)
+            if webRTPSignalStatus != description {
+                webRTPSignalStatus = description
+                onDiagnostic?(code)
+            }
             return
         }
         if code.hasPrefix("BLACKHOLE2_SIGNAL_") {
@@ -123,8 +126,8 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
         }
         if code == "BLACKHOLE2_CAPTURE_VERIFIED" {
             lastVerifiedMicrophoneFrameAt = Date()
-            isolatedMicrophoneStatus =
-                "已核对 ChatGPT Voice 的实际输入为 BlackHole 2ch（网页音轨）"
+            let description = "已核对 ChatGPT Voice 的实际输入为 BlackHole 2ch（网页音轨）"
+            if isolatedMicrophoneStatus != description { isolatedMicrophoneStatus = description }
             updateIsolatedMicrophoneReady(true)
         } else {
             lastVerifiedMicrophoneFrameAt = .distantPast
@@ -709,7 +712,6 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
         invalidateRouteChecks()
         lastStartAttempt = .distantPast
         updateIsolatedMicrophoneReady(false)
-        lastPlaybackCheck = .distantPast
         playbackBlocked = false
         microphoneSignalStatus = "尚未检测网页虚拟麦克风的实际声音电平"
         webRTPSignalStatus = "等待确认 ChatGPT 是否实际向 WebRTC 发送声音"
@@ -988,14 +990,14 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
     /// page text or trying to forge a trusted browser gesture.
     private func checkPlaybackPermission() {
         guard loaded, isOfficialPage,
-              Date().timeIntervalSince(lastPlaybackCheck) > 3 else { return }
-        lastPlaybackCheck = Date()
+              let probe = playbackProbeGate.begin(now: ProcessInfo.processInfo.systemUptime) else { return }
         let generation = routeGeneration
         webView.evaluateJavaScript("Boolean(window.__simaiAutoplayBlocked)") {
             [weak self] value, error in
             Task { @MainActor [weak self] in
-                guard let self, self.loaded, self.routeGeneration == generation, error == nil,
-                      let blocked = value as? Bool,
+                guard let self, self.loaded, self.routeGeneration == generation,
+                      self.playbackProbeGate.complete(probe) else { return }
+                guard error == nil, let blocked = value as? Bool,
                       blocked != self.playbackBlocked else { return }
                 self.playbackBlocked = blocked
                 if blocked {
