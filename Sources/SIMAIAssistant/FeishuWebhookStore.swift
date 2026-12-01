@@ -1,6 +1,7 @@
 #if os(macOS)
 import Foundation
 import Security
+import SIMAICore
 
 /// Sensitive bot credentials never belong in UserDefaults, diagnostics or
 /// ADB command arguments. Only the user's local login Keychain stores them.
@@ -9,17 +10,10 @@ struct FeishuWebhookSettings: Codable {
     let signingSecret: String
     let enabled: Bool
 
+    var provider: WebhookProvider? { WebhookProvider.detect(webhook) }
+
     static func validWebhook(_ input: String) -> Bool {
-        guard input.utf8.count <= 512,
-              let parts = URLComponents(string: input.trimmingCharacters(in: .whitespacesAndNewlines)),
-              parts.scheme?.lowercased() == "https",
-              let host = parts.host?.lowercased(),
-              host == "open.feishu.cn" || host == "open.larksuite.com",
-              parts.port == nil || parts.port == 443,
-              parts.user == nil, parts.password == nil,
-              parts.query == nil, parts.fragment == nil else { return false }
-        return parts.path.range(of: "^/open-apis/bot/v2/hook/[A-Za-z0-9-]{8,100}$",
-                                options: .regularExpression) != nil
+        WebhookProvider.detect(input) != nil
     }
 }
 
