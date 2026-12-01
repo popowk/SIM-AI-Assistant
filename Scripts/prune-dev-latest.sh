@@ -39,7 +39,7 @@ asset_matches() {
   printf '%s\n' "$assets" | awk -F '\t' -v n="$name" -v s="$size" -v h="$hash" '$2==n && $3==s && $4=="uploaded" && $5==h { found=1 } END { exit !found }'
 }
 publish_files() {
-  local name
+  local name pending_count=0
   local pending=()
   assets="$(read_assets)"
   for name in "$@"; do
@@ -47,9 +47,11 @@ publish_files() {
       echo "Reusing verified asset: $name"
     else
       pending+=("dist/$name")
+      pending_count=$((pending_count + 1))
     fi
   done
-  if (( ${#pending[@]} > 0 )); then
+  if (( pending_count > 0 )); then
+    current_main || { echo "Skip stale upload"; exit 0; }
     gh release upload dev-latest "${pending[@]}" --clobber
   fi
   local attempt valid
