@@ -46,6 +46,14 @@ public final class CompanionApkUpdatePolicyTest {
         assertEquals("INVALID", CompanionApkUpdatePolicy.versionDecision(49, 0));
     }
 
+    @Test public void requiresMatchingSignerEvenForAlreadyCurrentVersion() {
+        assertEquals("SIGNATURE_MISMATCH", CompanionApkUpdatePolicy.authenticatedVersionDecision(50, 50, false));
+        assertEquals("SIGNATURE_MISMATCH", CompanionApkUpdatePolicy.authenticatedVersionDecision(50, 51, false));
+        assertEquals("CURRENT", CompanionApkUpdatePolicy.authenticatedVersionDecision(50, 50, true));
+        assertEquals("UPDATE", CompanionApkUpdatePolicy.authenticatedVersionDecision(50, 51, true));
+        assertEquals("DOWNGRADE", CompanionApkUpdatePolicy.authenticatedVersionDecision(50, 49, false));
+    }
+
     @Test public void acceptsUppercaseSha256ButNotMalformedValues() {
         assertTrue(CompanionApkUpdatePolicy.isSha256(HASH.toUpperCase()));
         assertFalse(CompanionApkUpdatePolicy.isSha256(HASH.substring(1)));
