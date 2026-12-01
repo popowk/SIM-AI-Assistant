@@ -14,7 +14,6 @@ import java.io.FileInputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.security.MessageDigest;
-import java.util.Arrays;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
@@ -101,8 +100,10 @@ final class ShizukuApkInstaller {
                 return fail("STAGE_OR_HASH_FAILED");
             }
 
+            String installScript = "pm install -r --user current '" + remotePath +
+                    "'; status=$?; rm -f '" + remotePath + "'; exit $status";
             ShellResult installedResult = runShell(new String[]{
-                    "pm", "install", "-r", "--user", "current", remotePath
+                    "sh", "-c", installScript
             }, null, SHELL_TIMEOUT_MS);
             String output = installedResult.combined();
             if (installedResult.exitCode != 0 || !installedResult.stdout.contains("Success")) {
