@@ -6,6 +6,17 @@ import CryptoKit
 import Darwin
 import SIMAICore
 
+struct ShizukuAPKUpdateOutcome {
+    let succeeded: Bool
+    let status: String
+    let installedVersion: String?
+    init(succeeded: Bool, status: String, installedVersion: String? = nil) {
+        self.succeeded = succeeded
+        self.status = status
+        self.installedVersion = installedVersion
+    }
+}
+
 struct ShizukuWiFiCredentials: Codable {
     let pin: String
     let token: String
@@ -95,6 +106,120 @@ struct ShizukuWiFiTransport {
         return try await Task.detached(priority: .userInitiated) {
             try ShizukuTLSRelay.controlRequest(host: host, credentials: credentials, request: bytes)
         }.value
+    }
+
+    /// Upload the embedded Companion APK over the already trusted, pinned
+    /// Shizuku TLS channel. The phone validates package, version, SHA-256 and
+    /// signing identity before invoking its shell installer.
+    func installCompanionAPK(at url: URL, expectedVersionCode: Int) async -> ShizukuAPKUpdateOutcome {
+        guard expectedVersionCode > 0,
+              url.pathExtension.lowercased() == "apk",
+              let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let sizeNumber = attributes[.size] as? NSNumber else {
+            return .init(succeeded: false, status: "内置 APK 不存在或版本信息无效")
+        }
+        let size = sizeNumber.int64Value
+        guard size > 0, size <= 80 * 1024 * 1024 else {
+            return .init(succeeded: false, status: "APK 文件大小异常，已取消更新")
+        }
+        guard let before = await installedCompanionVersion() else {
+            return .init(succeeded: false, status: "无法读取手机 Companion 版本；请确认 Shizuku Wi-Fi 已连接")
+        }
+        if before.versionCode >= expectedVersionCode {
+            let label = "v\(before.versionName) (Build \(before.versionCode))"
+            return .init(succeeded: true,
+                         status: before.versionCode == expectedVersionCode
+                            ? "手机已是最新版本：\(label)"
+                            : "手机版本高于 Mac 内置 APK：\(label)，为防止降级未安装",
+                         installedVersion: label)
+        }
+
+        let digest: String
+        do { digest = try Self.sha256File(at: url) }
+        catch { return .init(succeeded: false, status: "读取 APK 校验值失败") }
+
+        let header = "POST /app/update HTTP/1.1\r\nHost: \(host):\(Self.port)\r\n" +
+            "X-SIMAI-Token: \(credentials.token)\r\n" +
+            "X-SIMAI-APK-SHA256: \(digest)\r\n" +
+            "X-SIMAI-APK-Version-Code: \(expectedVersionCode)\r\n" +
+            "Content-Type: application/vnd.android.package-archive\r\n" +
+            "Content-Length: \(size)\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n"
+        var uploadStarted = false
+        do {
+            uploadStarted = true
+            let (status, data) = try await Task.detached(priority: .userInitiated) {
+                try ShizukuTLSRelay.uploadFile(host: self.host, credentials: self.credentials,
+                                               header: Data(header.utf8), fileURL: url,
+                                               expectedSize: size)
+            }.value
+            if status != 200 && status != 202 {
+                return .init(succeeded: false, status: Self.updateFailureMessage(status: status, data: data))
+            }
+            if let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
+                let label = "v\(verified.versionName) (Build \(verified.versionCode))"
+                return .init(succeeded: true, status: "Shizuku Wi-Fi 更新成功：\(label)",
+                             installedVersion: label)
+            }
+            return .init(succeeded: false,
+                         status: "手机已收到更新请求，但尚未确认安装版本；请等待手机服务恢复后重新检查，勿重复卸载或清除数据")
+        } catch {
+            if uploadStarted,
+               let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
+                let label = "v\(verified.versionName) (Build \(verified.versionCode))"
+                return .init(succeeded: true, status: "更新后已重新连接并确认版本：\(label)",
+                             installedVersion: label)
+            }
+            let reason = (error as? WiFiControlError)?.errorDescription ?? "Shizuku Wi-Fi 上传失败"
+            return .init(succeeded: false, status: reason)
+        }
+    }
+
+    private func installedCompanionVersion() async -> (versionName: String, versionCode: Int)? {
+        do {
+            let (status, data) = try await request("/app/version")
+            guard status == 200,
+                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  json["packageName"] as? String == "com.popowk.simai.companion",
+                  let name = json["versionName"] as? String,
+                  let code = json["versionCode"] as? Int else { return nil }
+            return (name, code)
+        } catch { return nil }
+    }
+
+    private func waitForInstalledVersion(expectedVersionCode: Int) async -> (versionName: String, versionCode: Int)? {
+        for attempt in 0..<8 {
+            if let installed = await installedCompanionVersion(),
+               installed.versionCode == expectedVersionCode { return installed }
+            if attempt < 7 { try? await Task.sleep(nanoseconds: 1_500_000_000) }
+        }
+        return nil
+    }
+
+    private static func sha256File(at url: URL) throws -> String {
+        var hasher = SHA256()
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        while let chunk = try handle.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func updateFailureMessage(status: Int, data: Data) -> String {
+        let code = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String ?? ""
+        switch code {
+        case "CALL_ACTIVE": return "手机正在通话，已拒绝更新；通话结束后再试"
+        case "INSTALL_BUSY": return "手机已有 APK 更新任务正在执行"
+        case "SHIZUKU_NOT_READY": return "Shizuku 未运行或未授权，请在手机启动官方 Shizuku"
+        case "NOT_INSTALLED": return "Shizuku Wi-Fi 更新只覆盖现有安装；首次安装请使用 USB ADB"
+        case "SIGNATURE_MISMATCH": return "APK 签名与手机现有版本不一致，已保留旧版和数据"
+        case "VERSION_DOWNGRADE": return "检测到版本降级，已取消安装"
+        case "APK_HASH_MISMATCH": return "APK SHA-256 校验失败，已取消安装"
+        case "PACKAGE_MISMATCH": return "APK 包名不匹配，已取消安装"
+        case "INSTALL_BLOCKED": return "Android 系统拒绝安装，请检查系统安装限制"
+        case "STORAGE_FULL": return "手机存储空间不足，旧版本未主动卸载"
+        default: return "Shizuku Wi-Fi 更新失败（HTTP \(status)）；旧版本未主动卸载"
+        }
     }
 
     /// Send only the user's saved configuration over pinned TLS to the
