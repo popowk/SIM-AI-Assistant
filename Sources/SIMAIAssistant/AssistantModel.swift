@@ -1155,11 +1155,16 @@ final class AssistantModel: ObservableObject {
     }
 
     private func requestAutomaticHangup(reason: String) {
-        guard !userStoppedReceptionForCall, automaticAnswerAcknowledged && !autoHangupBusy &&
-              !autoHangupAttempted && livePhoneState == "OFFHOOK",
-              automaticOffhookSequence > 0 &&
-              !automaticAnswerSession.isEmpty &&
-              bridgeCursor.session == automaticAnswerSession else {
+        guard AutomaticHangupPolicy.mayRequest(
+            userStoppedReception: userStoppedReceptionForCall,
+            automaticAnswerAcknowledged: automaticAnswerAcknowledged,
+            requestInProgress: autoHangupBusy,
+            alreadyAttempted: autoHangupAttempted,
+            phoneState: livePhoneState,
+            offhookSequence: automaticOffhookSequence,
+            answerSession: automaticAnswerSession,
+            currentBridgeSession: bridgeCursor.session
+        ) else {
             return
         }
         autoHangupBusy = true

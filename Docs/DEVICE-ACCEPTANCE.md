@@ -161,3 +161,10 @@
 
 - 新增 AutoCallStateMachineTests，覆盖未启用自动接待时不得接听/启动音频、同一来电只请求一次接听、OFFHOOK 只启动一次音频、IDLE 仅在音频确已启动时停止、未进入 OFFHOOK 的来电结束不误发 stop、外部受保护接听命令与后续 OFFHOOK 衔接、reset 清理状态及未知状态不触发动作。
 - 本次只增加 SIMAICore 单元测试，不修改自动接听、人工接听、挂机或 PCM 传输实现；若测试发现状态机行为不符预期，再单独评估产品逻辑变更。
+
+## v0.4.98 自动挂机安全策略
+
+- 将自动挂机的资格判定提取为 SIMAICore 的 AutomaticHangupPolicy，并由桌面端 requestAutomaticHangup 在发出任何终止请求前统一调用。
+- 仅当自动接听已获 Android 确认、当前仍为 OFFHOOK、当前桥接会话与自动接听会话一致、OFFHOOK 序号有效、用户未停止接待且没有正在执行/已执行的挂机请求时才允许触发。
+- 人工接听、未确认自动接听、用户主动停止、非 OFFHOOK、无效序号、会话缺失/变化、重复请求均拒绝自动挂机；Android 端原有 session/sequence 二次校验保持不变。
+- 新增 AutomaticHangupPolicyTests 覆盖全部准入与拒绝条件；不改变 Android API、ADB/Shizuku 挂机请求载荷或手动挂断行为。
