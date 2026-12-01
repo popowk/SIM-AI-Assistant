@@ -473,6 +473,7 @@ final class AssistantModel: ObservableObject {
     private var voiceStopCheckGeneration = 0
     private var autoHangupBusy = false
     private var autoHangupRequestID: UUID?
+    private var scheduledVoiceEndGeneration: Int?
     private var autoHangupAttempted = false
     private var resumeAIForwardAfterVoicePause = false
     private var resumeAIForwardAfterIsolationRestored = false
@@ -1141,12 +1142,19 @@ final class AssistantModel: ObservableObject {
               livePhoneState == "OFFHOOK" &&
               embeddedVoiceBrowser.voiceSessionActuallyEnded &&
               !autoHangupAttempted, voiceRecoveryDeadline == nil else { return }
+        guard scheduledVoiceEndGeneration != voiceStopCheckGeneration else { return }
         voiceStopCheckGeneration += 1
         let generation = voiceStopCheckGeneration
+        scheduledVoiceEndGeneration = generation
         autoCallStatus = "Voice 已停止采集；正在确认是否结束电话（4 秒保护）"
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard let self else { return }
+            defer {
+                if self.scheduledVoiceEndGeneration == generation {
+                    self.scheduledVoiceEndGeneration = nil
+                }
+            }
             guard self.voiceStopCheckGeneration == generation,
                   self.automaticAnswerAcknowledged,
                   self.livePhoneState == "OFFHOOK", self.voiceRecoveryDeadline == nil else { return }
@@ -2728,9 +2736,9 @@ final class AssistantModel: ObservableObject {
                     self.aiReplyReturnStatus = "电话音频已结束，GPT 回复路由已释放"
                     self.liveVoiceStatus = "实时语音已停止（\(reason)）"
                     self.voiceStream = nil
-                    // The Android helper also enforces a bounded session timeout,
-                    // so restore global sound output even without an IDLE event.
-                    self.restoreAutomaticGPTOutput()
+                    // A terminated PCM session must release app-owned input
+                    // and output even if the status bridge has not reported IDLE.
+                    self.restoreAutomaticGPTOutput(forceInput: true)
                     // Resume anonymous call-state synchronization without
                     // rebuilding the ADB connection unnecessarily.
                     self.pollLiveBridge()
