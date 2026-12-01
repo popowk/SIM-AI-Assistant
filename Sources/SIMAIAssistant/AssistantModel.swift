@@ -2443,15 +2443,6 @@ final class AssistantModel: ObservableObject {
         syncFeishuSettings()
     }
 
-    func reconnectLiveBridge() {
-        resetBridgeRetry()
-        closeLiveBridge()
-        nextADBScanAt = .distantPast
-        nextBridgeForwardAttempt = .distantPast
-        liveBridgeStatus = "正在重连……"
-        if liveSyncEnabled { pollLiveBridge() }
-    }
-
     private func closeLiveBridge() {
         if let link = bridgeLink {
             let selected = selectedADBPath
@@ -4355,13 +4346,6 @@ final class AssistantModel: ObservableObject {
                 }
             }
         }
-    }
-
-    func restoreAudio() {
-        let results = audioInspector.restoreStartupDefaults()
-        log(.info, .audio, "用户要求恢复应用启动时的默认音频设备", details: ["summary": results.joined(separator: "; ")])
-        alertText = results.isEmpty ? "应用启动时未能读取默认设备，未更改系统设置。" : results.joined(separator: "\n")
-        refresh()
     }
 
     func openLogFolder() {
