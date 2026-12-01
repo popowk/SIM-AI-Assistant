@@ -481,12 +481,16 @@ final class AssistantModel: ObservableObject {
     let embeddedVoiceBrowser = EmbeddedChatGPTVoiceBrowser()
     private var embeddedVoiceWindow: NSWindow?
     private var embeddedVoiceWindowOpenedByUser = false
+    private var idleOwnedVoiceCleanupAfter: Date?
 
     /// Application-owned browser window. Unlike the old Dashboard.onReceive,
     /// this stays available while the diagnostics window is closed or a
     /// video is playing full-screen. Only manual opens activate the Mac app.
     func showEmbeddedVoiceWindow(activate: Bool = true) {
-        if activate { embeddedVoiceWindowOpenedByUser = true }
+        if activate {
+            embeddedVoiceWindowOpenedByUser = true
+            idleOwnedVoiceCleanupAfter = nil
+        }
         let window: NSWindow
         if let existing = embeddedVoiceWindow {
             window = existing
@@ -550,6 +554,7 @@ final class AssistantModel: ObservableObject {
         hideEmbeddedVoiceWindow(force: true)
         embeddedVoiceBrowser.preservePageAfterCall(reason: reason)
         embeddedVoiceBrowser.stopVoiceSessionIfActive()
+        idleOwnedVoiceCleanupAfter = Date().addingTimeInterval(8)
         log(.info, .audio, "已在手机通话结束后停止 Voice 采集并保留页面就绪状态",
             details: ["reason": reason])
     }
@@ -1154,6 +1159,7 @@ final class AssistantModel: ObservableObject {
     /// PCM on both the physical monitor and BlackHole 2ch. Only then load
     /// the official Voice page and attempt to start its Voice UI.
     private func beginOnDemandVoiceForRinging() {
+        idleOwnedVoiceCleanupAfter = nil
         guard autoCallEnabled && useEmbeddedVoiceBrowser,
               !incomingVoiceBlockedUntilIdle, !incomingVoicePending,
               !incomingPreflightRunning && !voiceSessionPrepared else { return }
@@ -1374,6 +1380,10 @@ final class AssistantModel: ObservableObject {
         // only our own dynamic port synchronously before termination.
         bridgeTimer?.invalidate()
         bridgeTimer = nil
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
         if let link = bridgeLink {
             ADBInspector.closeBridge(at: selectedADBPath, link: link)
             bridgeLink = nil
@@ -2050,20 +2060,25 @@ final class AssistantModel: ObservableObject {
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.recoverAfterMacWake() }
+            Task { @MainActor [weak self] in
+                guard let self, self.bridgeTimer != nil else { return }
+                self.recoverAfterMacWake()
+            }
         }
         bridgeTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.autoInspectADBIfNeeded()
-                self?.autoDiscoverWiFiCompanionIfNeeded()
-                self?.pollLiveBridge()
-                self?.refreshPendingBlackHoleInstall()
-                self?.checkEmbeddedVoiceHealth()
-                self?.checkIsolatedReturnSafety()
-                self?.drainCallWebhookIfNeeded()
-                self?.expirePendingFeishuRestore()
-                self?.maintainRecordingsIfNeeded()
-                self?.maintainUpdateBackupsIfNeeded()
+                guard let self, self.bridgeTimer != nil else { return }
+                self.autoInspectADBIfNeeded()
+                self.autoDiscoverWiFiCompanionIfNeeded()
+                self.pollLiveBridge()
+                self.refreshPendingBlackHoleInstall()
+                self.checkEmbeddedVoiceHealth()
+                self.checkIsolatedReturnSafety()
+                self.drainCallWebhookIfNeeded()
+                self.expirePendingFeishuRestore()
+                self.maintainRecordingsIfNeeded()
+                self.maintainUpdateBackupsIfNeeded()
+                self.checkIdleOwnedVoiceCleanup()
             }
         }
         // Never race two independent "adb devices" launches on startup.
@@ -2083,6 +2098,21 @@ final class AssistantModel: ObservableObject {
             nextADBScanAt = .distantPast
             autoInspectADBIfNeeded(force: true)
         }
+    }
+
+    private func checkIdleOwnedVoiceCleanup() {
+        guard let deadline = idleOwnedVoiceCleanupAfter, Date() >= deadline,
+              livePhoneState == "IDLE", !liveVoiceActive, !liveVoiceStarting,
+              !incomingVoicePending, !incomingPreflightRunning else { return }
+        idleOwnedVoiceCleanupAfter = nil
+        // Only clean up a page owned by a completed automated call. Do not
+        // unload manually opened login/debug windows or healthy warm pages.
+        guard useEmbeddedVoiceBrowser, !embeddedVoiceWindowOpenedByUser,
+              embeddedVoiceBrowser.loaded, !embeddedVoiceBrowser.voiceSessionActuallyEnded else { return }
+        embeddedVoiceBrowser.releaseForIdle()
+        if autoCallEnabled { embeddedVoiceBrowser.loadIfNeeded() }
+        log(.warn, .audio, "通话结束后网页采集仍未释放，已重新初始化空闲网页",
+            details: ["stage": "IDLE_VOICE_CAPTURE_CLEANUP"])
     }
 
     private func recoverAfterMacWake() {
