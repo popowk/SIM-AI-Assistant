@@ -18,7 +18,13 @@ final class WebhookWiFiConfigurationTests: XCTestCase {
     func testLegacyAliasesPreserveTheSameWireContract() throws {
         let modern = WebhookWiFiConfiguration(webhook: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=example-1234", secret: "", enabled: true)
         let legacy = FeishuWiFiConfiguration(webhook: modern.webhook, secret: modern.secret, enabled: modern.enabled)
-        XCTAssertEqual(try XCTUnwrap(modern.encoded()), try XCTUnwrap(legacy.encoded()))
+        let modernJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(modern.encoded())) as? [String: Any])
+        let legacyJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(legacy.encoded())) as? [String: Any])
+        // JSON object key order is unspecified; compare wire fields, not raw bytes.
+        XCTAssertEqual(Set(modernJSON.keys), Set(legacyJSON.keys))
+        XCTAssertEqual(modernJSON["webhook"] as? String, legacyJSON["webhook"] as? String)
+        XCTAssertEqual(modernJSON["secret"] as? String, legacyJSON["secret"] as? String)
+        XCTAssertEqual(modernJSON["enabled"] as? Bool, legacyJSON["enabled"] as? Bool)
         let body = Data(#"{"ok":true,"configured":true,"enabled":true,"smsPermissionGranted":true}"#.utf8)
         let modernResult: WebhookWiFiSyncOutcome = .parse(status: 200, body: body, expectedEnabled: true)
         let legacyResult: FeishuWiFiSyncOutcome = .parse(status: 200, body: body, expectedEnabled: true)
