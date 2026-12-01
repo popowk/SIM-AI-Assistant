@@ -168,3 +168,9 @@
 - 仅当自动接听已获 Android 确认、当前仍为 OFFHOOK、当前桥接会话与自动接听会话一致、OFFHOOK 序号有效、用户未停止接待且没有正在执行/已执行的挂机请求时才允许触发。
 - 人工接听、未确认自动接听、用户主动停止、非 OFFHOOK、无效序号、会话缺失/变化、重复请求均拒绝自动挂机；Android 端原有 session/sequence 二次校验保持不变。
 - 新增 AutomaticHangupPolicyTests 覆盖全部准入与拒绝条件；不改变 Android API、ADB/Shizuku 挂机请求载荷或手动挂断行为。
+
+## v0.4.99 人工接听识别策略
+
+- 为 ManualPickupPolicy 增加回归测试：只有启用接待、该来电已启动对应 Voice、尚未确认自动接听、同一 ring session 紧随其后的 OFFHOOK 事件才允许识别为人工接听。
+- 补上 ringSequence < Int.max 溢出保护，避免异常/损坏序号在计算 ringSequence + 1 时触发整数溢出。
+- 不授予人工接听自动挂机权限；自动挂机仍须通过 AutomaticHangupPolicy 的自动接听确认、OFFHOOK、会话匹配和一次性请求检查。
