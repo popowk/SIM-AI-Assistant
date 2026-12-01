@@ -1143,7 +1143,8 @@ final class PhoneAudioStream {
             configured: allowOwnedGPTReconnect, localEngineActive: reconnectEngine != nil,
             forwarding: aiReplyToPhone, recovering: transportRecovering || awaitingFreshGPTForward)
         gate.unlock()
-        let ownedReconnect = (allowOwnedLocalReconnect && reconnectEngine?.isReady == true) || gptCanRecover
+        let ownedReconnect = CallAudioReconnectPolicy.mayResumeLocal(
+            ownedCall: allowOwnedLocalReconnect, localEngineReady: reconnectEngine?.isReady == true) || gptCanRecover
         gate.lock()
         let originalUSB = setup
         gate.unlock()
