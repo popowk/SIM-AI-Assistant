@@ -149,3 +149,10 @@
 - 保留来电/通话/Voice/录音收尾/诊断/Webhook/ADB 安装等互斥条件；备份只在 IDLE 且无活动 Voice 时检查，仍按每日调度并只清理明确标记且满足保留策略的备份。
 - 修复 Webhook 兼容性测试对 JSON 原始字节顺序的错误假设，改为比较解码后的字段和值，不改变线上协议或生产逻辑。
 - 验收：最新版本/无更新提示、下载与签名失败提示、下载期间出现来电时阻止安装、安装助手交接、更新失败回滚、备份保留策略、Webhook 新旧别名字段等价。
+
+## v0.4.97 GPT Voice 音频路由拆分
+
+- 将 GPT Voice 独立输出开关、自动路由开关、BlackHole 2ch 输入准备、BlackHole 16ch 输出准备、物理输出安全检查、路由恢复、电话下行到 GPT 输入路由及 GPT 回复监听控制拆到 AssistantModel+VoiceRouting.swift。
+- 保留 AutoVoiceInputRouter / AutoVoiceOutputRouter 原实现、当前设备选择保护、用户手动切换检测、独立输出隔离、真实物理扬声器检查、通话中切换限制及失败时保持电话回传关闭。
+- 只移动桌面端协调代码并调整同模块访问级别；不改变 PhoneAudioStream PCM 格式、ADB/Shizuku 传输、自动接听/挂机状态机或录音授权。
+- 验收：BlackHole 2ch 输入准备、16ch 输出准备、独立输出模式不改系统扬声器、传统模式安全提示、GPT 回复监听开关、用户手动改设备后的恢复保护、通话中禁止切换。
