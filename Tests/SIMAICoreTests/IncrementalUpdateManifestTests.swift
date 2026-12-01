@@ -18,6 +18,13 @@ final class IncrementalUpdateManifestTests: XCTestCase {
             XCTAssertFalse(try manifest(extra: [["path": path, "kind": "file", "sha256": String(repeating: "a", count: 64), "size": 1, "mode": 420]]).isValid)
         }
     }
+    func testSameContentHashRequiresSameLength() throws {
+        let hash = String(repeating: "a", count: 64)
+        XCTAssertTrue(try manifest(extra: [["path": "Contents/Resources/duplicate", "kind": "file",
+            "sha256": hash, "size": 12, "mode": 420]]).isValid)
+        XCTAssertFalse(try manifest(extra: [["path": "Contents/Resources/duplicate", "kind": "file",
+            "sha256": hash, "size": 13, "mode": 420]]).isValid)
+    }
     func testRejectLinkCycle() throws {
         XCTAssertFalse(try manifest(extra: [
             ["path": "Contents/a", "kind": "symlink", "target": "b"],
