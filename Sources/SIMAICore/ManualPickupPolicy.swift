@@ -17,6 +17,6 @@ public enum ManualPickupPolicy {
         !automaticAnswerAcknowledged &&
         state == "OFFHOOK" &&
         !ringSession.isEmpty && session == ringSession &&
-        ringSequence > 0 && sequence == ringSequence + 1
+        ringSequence > 0 && ringSequence < Int.max && sequence == ringSequence + 1
     }
 }
