@@ -222,7 +222,7 @@ final class ShizukuApkInstaller {
                 exit = process.exitValue();
                 finished = true;
                 break;
-            } catch (IllegalThreadStateException running) {
+            } catch (IllegalArgumentException | IllegalThreadStateException running) {
                 try { Thread.sleep(50); }
                 catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
