@@ -555,15 +555,7 @@ final class AssistantModel: ObservableObject {
             guard let self, self.useEmbeddedVoiceBrowser else { return }
             if ready {
                 self.log(.info, .audio, "已核验 ChatGPT 实际使用 BlackHole 2ch 输入")
-                if (self.resumeAIForwardAfterMicrophoneRestored || self.resumeAIForwardAfterIsolationRestored) &&
-                   self.liveVoiceActive && self.livePhoneState == "OFFHOOK" &&
-                   self.automaticAnswerAcknowledged &&
-                   self.voiceRecoveryDeadline == nil &&
-                   self.aiReplyMonitorEnabled {
-                    self.resumeAIForwardAfterMicrophoneRestored = false
-                    self.resumeAIForwardAfterIsolationRestored = false
-                    self.setAIReplyToPhone(true)
-                }
+                self.resumePendingGPTReturnIfReady()
                 if self.incomingVoicePending && self.embeddedVoiceBrowser.microphoneActive &&
                    (!self.isolatedChatGPTOutputEnabled ||
                     self.embeddedVoiceBrowser.isolatedOutputReady) {
@@ -586,14 +578,7 @@ final class AssistantModel: ObservableObject {
                    self.embeddedVoiceBrowser.isolatedMicrophoneReady {
                     self.onEmbeddedVoiceCapture(true)
                 }
-                if (self.resumeAIForwardAfterIsolationRestored || self.resumeAIForwardAfterMicrophoneRestored) &&
-                   self.liveVoiceActive && self.livePhoneState == "OFFHOOK" &&
-                   self.automaticAnswerAcknowledged && self.voiceRecoveryDeadline == nil &&
-                   self.aiReplyMonitorEnabled {
-                    self.resumeAIForwardAfterIsolationRestored = false
-                    self.resumeAIForwardAfterMicrophoneRestored = false
-                    self.setAIReplyToPhone(true)
-                }
+                self.resumePendingGPTReturnIfReady()
             } else if self.isolatedChatGPTOutputEnabled {
                 if self.aiReplyToPhoneEnabled {
                     self.setAIReplyToPhone(false)
@@ -799,16 +784,7 @@ final class AssistantModel: ObservableObject {
         if active {
             voiceStopCheckGeneration += 1
             if automaticAnswerAcknowledged { autoVoiceCaptureObserved = true }
-            if voiceRecoveryDeadline == nil && resumeAIForwardAfterVoicePause &&
-               automaticAnswerAcknowledged && livePhoneState == "OFFHOOK" &&
-               liveVoiceActive && aiReplyMonitorEnabled &&
-               embeddedVoiceBrowser.isolatedMicrophoneReady &&
-               (!isolatedChatGPTOutputEnabled ||
-                embeddedVoiceBrowser.isolatedOutputReady) {
-                resumeAIForwardAfterVoicePause = false
-                setAIReplyToPhone(true)
-                log(.info, .audio, "Voice 恢复采集，恢复已授权的 GPT 电话回传")
-            }
+            resumePendingGPTReturnIfReady()
             embeddedVoiceStatus = "WebKit 已采集麦克风；电话实测才能确认 GPT 听懂语音"
             if incomingVoicePending && incomingPreflightPassed &&
                embeddedVoiceBrowser.isolatedMicrophoneReady &&
@@ -834,7 +810,7 @@ final class AssistantModel: ObservableObject {
                 // the grace period. Restore only if the same Voice resumes.
                 if aiReplyToPhoneEnabled {
                     setAIReplyToPhone(false)
-                    resumeAIForwardAfterVoicePause = true
+                    resumeAIForwardAfterVoicePause = autoCallAudioRequested && automaticAnswerAcknowledged
                 }
                 // A 4-second grace period avoids treating a temporary mute,
                 // capture pause or WebKit hiccup as an ended Voice session.
@@ -880,18 +856,36 @@ final class AssistantModel: ObservableObject {
             log(.warn, .audio, "独立 GPT 输出或输入未满足安全条件，已暂停电话回传",
                 details: ["reason": outputSafe ? "ISOLATED_ROUTE_NOT_READY" : "VIDEO_AUDIO_LEAK_GUARD"])
         }
-        if voiceRecoveryDeadline == nil && resumeAIForwardAfterIsolationRestored && autoCallAudioRequested &&
-           automaticAnswerAcknowledged && liveVoiceActive && livePhoneState == "OFFHOOK" &&
-           aiReplyMonitorEnabled && chatGPTVoiceRouteEnabled &&
-           embeddedVoiceBrowser.microphoneActive && embeddedVoiceBrowser.isolatedMicrophoneReady &&
-           embeddedVoiceBrowser.isolatedOutputReady && isSystemOutputSafeForIsolatedReturn() {
-            setAIReplyToPhone(true)
-            if aiReplyToPhoneEnabled {
-                resumeAIForwardAfterIsolationRestored = false
-                log(.info, .audio, "GPT 独立输入输出重新核验通过，恢复本次自动通话回传",
-                    details: ["reason": "ISOLATED_RETURN_RECOVERED"])
-            }
-        }
+        resumePendingGPTReturnIfReady()
+    }
+
+    /// Readiness callbacks can arrive in either order. Keep the pending intent
+    /// until the actual stream accepts the route, not just until one callback fires.
+    private func resumePendingGPTReturnIfReady() {
+        guard useEmbeddedVoiceBrowser, !localFallbackForCurrentRing else { return }
+        let pending = resumeAIForwardAfterVoicePause || resumeAIForwardAfterIsolationRestored ||
+            resumeAIForwardAfterMicrophoneRestored
+        guard pending else { return }
+        let ready = embeddedVoiceBrowser.microphoneActive && embeddedVoiceBrowser.isolatedMicrophoneReady &&
+            (!isolatedChatGPTOutputEnabled ||
+             (embeddedVoiceBrowser.isolatedOutputReady && isSystemOutputSafeForIsolatedReturn()))
+        guard VoiceReturnRecoveryPolicy.canResume(
+            pending: pending, automaticAudioRequested: autoCallAudioRequested,
+            acknowledged: automaticAnswerAcknowledged,
+            sameCall: !automaticAnswerSession.isEmpty && automaticAnswerSession == bridgeCursor.session &&
+                automaticOffhookSequence > 0 && automaticOffhookSequence == bridgeCursor.lastSequence,
+            connected: livePhoneState == "OFFHOOK", active: liveVoiceActive,
+            stopped: userStoppedReceptionForCall,
+            rebuilding: gptTransportRecovering || voiceRecoveryDeadline != nil,
+            monitorReady: aiReplyMonitorEnabled && chatGPTVoiceRouteEnabled, routeReady: ready
+        ) else { return }
+        if !aiReplyToPhoneEnabled { setAIReplyToPhone(true) }
+        guard aiReplyToPhoneEnabled else { return }
+        resumeAIForwardAfterVoicePause = false
+        resumeAIForwardAfterIsolationRestored = false
+        resumeAIForwardAfterMicrophoneRestored = false
+        log(.info, .audio, "GPT 音频重新核验通过，已恢复本次通话回传",
+            details: ["reason": "GPT_RETURN_RECOVERED"])
     }
 
     /// At most one restart per auto-answered call. Keep the Android PCM stream
@@ -949,9 +943,17 @@ final class AssistantModel: ObservableObject {
                     log(.info, .audio, "GPT 恢复后已检测到实际返回声音", details: ["stage": "GPT_RECOVERY_AUDIO_PRESENT"])
                 }
             } else {
+                let recoverySession = voiceSessionID
+                let recoveryStart = voiceRecoveryStartedAt
                 embeddedVoiceBrowser.healthCheck { [weak self] in
-                    guard let self else { return false }
-                    return self.voiceRecoveryDeadline != nil && self.prepareAutomaticGPTOutput()
+                    guard let self, self.voiceSessionID == recoverySession,
+                          self.voiceRecoveryStartedAt == recoveryStart,
+                          self.voiceRecoveryDeadline != nil,
+                          !self.userStoppedReceptionForCall, !self.gptTransportRecovering,
+                          self.automaticAnswerAcknowledged, self.livePhoneState == "OFFHOOK",
+                          self.automaticAnswerSession == self.bridgeCursor.session,
+                          self.automaticOffhookSequence == self.bridgeCursor.lastSequence else { return false }
+                    return self.prepareAutomaticGPTOutput()
                 }
             }
             return
@@ -986,6 +988,7 @@ final class AssistantModel: ObservableObject {
                 if isolatedChatGPTOutputEnabled {
                     embeddedVoiceBrowser.routeCurrentVoiceAudioIfNeeded()
                 }
+                resumePendingGPTReturnIfReady()
                 checkGPTRecovery()
             }
             return
