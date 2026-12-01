@@ -6,6 +6,8 @@ import SIMAICore
 /// The underlying routers and PCM stream keep their existing implementations.
 @MainActor
 extension AssistantModel {
+    /// This setting only arms an already running official Voice session.
+    /// There is no official ChatGPT Plus API for unattended voice creation.
     func setIsolatedChatGPTOutputEnabled(_ enabled: Bool) {
         guard !liveVoiceActive && !liveVoiceStarting &&
               !incomingVoicePending else {
@@ -44,6 +46,9 @@ extension AssistantModel {
         }
     }
 
+    /// Switch only after the user arms an existing official Voice session.
+    /// A browser with a pinned per-site microphone may need one manual selection.
+    @discardableResult
     func prepareAutomaticGPTInput() -> Bool {
         guard automaticGPTOutputEnabled else { return true }
         let code = voiceInputRouter.activate()
@@ -63,6 +68,7 @@ extension AssistantModel {
         }
     }
 
+    /// Prevent system audio, including video playback, from leaking into the PSTN.
     func isSystemOutputSafeForIsolatedReturn() -> Bool {
         let current = AudioInspector().inspect().devices.first(where: {
             $0.isDefaultOutput
@@ -74,6 +80,8 @@ extension AssistantModel {
                !name.localizedCaseInsensitiveContains("multi-output")
     }
 
+    /// Configure both OS input and output; fail closed if either side is unsafe.
+    @discardableResult
     func prepareAutomaticGPTOutput() -> Bool {
         guard automaticGPTOutputEnabled else {
             automaticGPTOutputStatus = "自动切换已关闭；GPT 输入和输出必须手动配置"
@@ -115,6 +123,7 @@ extension AssistantModel {
         }
     }
 
+    /// Restore only devices owned by this app; preserve user-selected routes.
     func restoreAutomaticGPTOutput(forceInput: Bool = false,
                                    userRequested: Bool = false) {
         let outputCode = voiceOutputRouter.restore()
