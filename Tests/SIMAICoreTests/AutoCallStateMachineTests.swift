@@ -44,6 +44,7 @@ final class AutoCallStateMachineTests: XCTestCase {
         var machine = AutoCallStateMachine()
 
         machine.markAnswerAttempted()
+        XCTAssertEqual(machine.update(state: "RINGING", armed: true), .none)
         XCTAssertEqual(machine.update(state: "OFFHOOK", armed: true), .openCallAudio)
         XCTAssertEqual(machine.update(state: "OFFHOOK", armed: true), .none)
         XCTAssertEqual(machine.update(state: "IDLE", armed: true), .stopCallAudio)
