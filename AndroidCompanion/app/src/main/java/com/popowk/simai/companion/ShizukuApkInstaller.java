@@ -114,6 +114,14 @@ final class ShizukuApkInstaller {
                 return fail("INSTALL_FAILED");
             }
 
+            // Reopen the updated Companion so its foreground monitor and
+            // authenticated Shizuku TLS listener can recover without USB.
+            try {
+                runShell(new String[]{"am", "start", "-n", PACKAGE + "/.MainActivity"}, null, 15_000L);
+            } catch (Throwable launchFailure) {
+                Log.w(TAG, "Updated Companion launch was not confirmed");
+            }
+
             try {
                 PackageInfo verified = pm.getPackageInfo(PACKAGE, flags);
                 long verifiedCode = versionCode(verified);
