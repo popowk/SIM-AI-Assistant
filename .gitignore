@@ -1,5 +1,10 @@
 .build/
 dist/
+AndroidCompanion/.gradle/
+AndroidCompanion/build/
+AndroidCompanion/app/build/
+AndroidCompanion/local.properties
+__pycache__/
 .DS_Store
 .swiftpm/xcode/package.xcworkspace/xcuserdata/
 *.xcuserstate
