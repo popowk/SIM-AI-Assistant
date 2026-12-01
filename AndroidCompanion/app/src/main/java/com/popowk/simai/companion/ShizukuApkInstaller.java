@@ -1,0 +1,253 @@
+package com.popowk.simai.companion;
+
+import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.os.Build;
+import android.os.SystemClock;
+import android.util.Log;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.OutputStream;
+import java.lang.reflect.Method;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.Locale;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+
+/** Installs only a newer, same-package, same-signer Companion APK through Shizuku shell. */
+final class ShizukuApkInstaller {
+    private static final String TAG = "SIMAIShizukuAPK";
+    private static final String PACKAGE = "com.popowk.simai.companion";
+    private static final long SHELL_TIMEOUT_MS = 120_000L;
+    private static final int MAX_OUTPUT_BYTES = 64 * 1024;
+
+    static final class Result {
+        final boolean succeeded;
+        final String code;
+        final String versionName;
+        final long versionCode;
+
+        Result(boolean succeeded, String code, String versionName, long versionCode) {
+            this.succeeded = succeeded;
+            this.code = code;
+            this.versionName = versionName == null ? "" : versionName;
+            this.versionCode = versionCode;
+        }
+    }
+
+    private static final class ShellResult {
+        final int exitCode;
+        final String stdout;
+        final String stderr;
+        ShellResult(int exitCode, String stdout, String stderr) {
+            this.exitCode = exitCode; this.stdout = stdout; this.stderr = stderr;
+        }
+        String combined() { return stdout + "\n" + stderr; }
+    }
+
+    private ShizukuApkInstaller() {}
+
+    static Result install(Context context, File apk, long expectedSize,
+                          String expectedSha256, long expectedVersionCode) {
+        if (context == null || apk == null || !ShizukuTelephonyBridge.isReady())
+            return fail("SHIZUKU_NOT_READY");
+        if (!apk.isFile() || expectedSize <= 0 || apk.length() != expectedSize ||
+                expectedSize > CompanionApkUpdatePolicy.MAX_APK_BYTES ||
+                !CompanionApkUpdatePolicy.isSha256(expectedSha256) ||
+                expectedVersionCode <= 0) return fail("INVALID_APK");
+
+        PackageManager pm = context.getPackageManager();
+        int flags = Build.VERSION.SDK_INT >= 28
+                ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+        PackageInfo candidate;
+        PackageInfo installed;
+        try {
+            candidate = pm.getPackageArchiveInfo(apk.getAbsolutePath(), flags);
+            if (candidate == null || !PACKAGE.equals(candidate.packageName))
+                return fail("PACKAGE_MISMATCH");
+            long candidateCode = versionCode(candidate);
+            if (candidateCode != expectedVersionCode)
+                return fail("VERSION_METADATA_MISMATCH");
+            try {
+                installed = pm.getPackageInfo(PACKAGE, flags);
+            } catch (PackageManager.NameNotFoundException missing) {
+                return fail("NOT_INSTALLED");
+            }
+            long installedCode = versionCode(installed);
+            String decision = CompanionApkUpdatePolicy.versionDecision(installedCode, candidateCode);
+            if ("CURRENT".equals(decision)) return new Result(true, "ALREADY_CURRENT",
+                    installed.versionName, installedCode);
+            if (!"UPDATE".equals(decision)) return fail("VERSION_DOWNGRADE");
+            if (!sameSigners(candidate, installed)) return fail("SIGNATURE_MISMATCH");
+        } catch (Throwable failure) {
+            Log.w(TAG, "APK metadata validation failed", failure);
+            return fail("APK_METADATA_INVALID");
+        }
+
+        String remotePath = "/data/local/tmp/simai-companion-" +
+                UUID.randomUUID().toString().replace("-", "") + ".apk";
+        String stageScript = "umask 077; cat > '" + remotePath + "' && chmod 600 '" +
+                remotePath + "' && sha256sum '" + remotePath + "'";
+        try {
+            ShellResult staged = runShell(new String[]{"sh", "-c", stageScript}, apk, 45_000L);
+            if (staged.exitCode != 0 ||
+                    !staged.stdout.trim().toLowerCase(Locale.US).startsWith(expectedSha256.toLowerCase(Locale.US))) {
+                return fail("STAGE_OR_HASH_FAILED");
+            }
+
+            ShellResult installedResult = runShell(new String[]{
+                    "pm", "install", "-r", "--user", "current", remotePath
+            }, null, SHELL_TIMEOUT_MS);
+            String output = installedResult.combined();
+            if (installedResult.exitCode != 0 || !installedResult.stdout.contains("Success")) {
+                if (output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")) return fail("SIGNATURE_MISMATCH");
+                if (output.contains("INSTALL_FAILED_VERSION_DOWNGRADE")) return fail("VERSION_DOWNGRADE");
+                if (output.contains("INSTALL_FAILED_INSUFFICIENT_STORAGE")) return fail("STORAGE_FULL");
+                if (output.contains("INSTALL_FAILED_USER_RESTRICTED")) return fail("INSTALL_BLOCKED");
+                Log.w(TAG, "Shizuku package install failed: exit=" + installedResult.exitCode);
+                return fail("INSTALL_FAILED");
+            }
+
+            try {
+                PackageInfo verified = pm.getPackageInfo(PACKAGE, flags);
+                long verifiedCode = versionCode(verified);
+                if (verifiedCode != candidateCode || !sameSigners(candidate, verified))
+                    return fail("INSTALL_VERIFY_FAILED");
+                return new Result(true, "INSTALLED", verified.versionName, verifiedCode);
+            } catch (Throwable verificationPending) {
+                // Replacing this package may stop the process before it can
+                // re-read PackageManager. The Mac verifies via GET /app/version.
+                return new Result(false, "INSTALL_SENT_VERIFY_PENDING", "", candidateCode);
+            }
+        } catch (Throwable failure) {
+            Log.w(TAG, "Shizuku APK install transport failed: " + failure.getClass().getSimpleName());
+            return fail("SHELL_OPERATION_FAILED");
+        } finally {
+            try { runShell(new String[]{"rm", "-f", remotePath}, null, 5000L); }
+            catch (Throwable ignored) {}
+        }
+    }
+
+    static long versionCode(PackageInfo info) {
+        if (info == null) return -1;
+        return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+    }
+
+    private static boolean sameSigners(PackageInfo left, PackageInfo right) throws Exception {
+        Set<String> a = signerDigests(left);
+        Set<String> b = signerDigests(right);
+        return !a.isEmpty() && a.equals(b);
+    }
+
+    private static Set<String> signerDigests(PackageInfo info) throws Exception {
+        Signature[] signatures = null;
+        if (Build.VERSION.SDK_INT >= 28 && info.signingInfo != null) {
+            signatures = info.signingInfo.getApkContentsSigners();
+        } else if (info.signatures != null) {
+            signatures = info.signatures;
+        }
+        if (signatures == null || signatures.length == 0) return Set.of();
+        Set<String> result = new TreeSet<>();
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        for (Signature signature : signatures) {
+            result.add(hex(digest.digest(signature.toByteArray())));
+        }
+        return result;
+    }
+
+    private static String hex(byte[] bytes) {
+        StringBuilder out = new StringBuilder(bytes.length * 2);
+        for (byte value : bytes) out.append(String.format(Locale.US, "%02x", value & 0xff));
+        return out.toString();
+    }
+
+    private static Result fail(String code) { return new Result(false, code, "", -1); }
+
+    private static Process startShellProcess(String[] command) throws Exception {
+        if (!ShizukuTelephonyBridge.isReady()) throw new SecurityException("SHIZUKU_NOT_READY");
+        Method method = rikka.shizuku.Shizuku.class.getDeclaredMethod(
+                "newProcess", String[].class, String[].class, String.class);
+        method.setAccessible(true);
+        return (Process) method.invoke(null, (Object) command, null, null);
+    }
+
+    private static ShellResult runShell(String[] command, File input, long timeoutMs) throws Exception {
+        Process process = startShellProcess(command);
+        ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+        ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+        Thread outReader = drain(process.getInputStream(), stdout, "SIMAI-APK-stdout");
+        Thread errReader = drain(process.getErrorStream(), stderr, "SIMAI-APK-stderr");
+        Thread writer = null;
+        if (input != null) {
+            writer = new Thread(() -> {
+                try (FileInputStream source = new FileInputStream(input);
+                     OutputStream target = process.getOutputStream()) {
+                    byte[] buffer = new byte[64 * 1024];
+                    int count;
+                    while ((count = source.read(buffer)) >= 0) {
+                        if (count > 0) target.write(buffer, 0, count);
+                    }
+                    target.flush();
+                } catch (Exception failure) {
+                    Log.w(TAG, "APK staging stream failed: " + failure.getClass().getSimpleName());
+                    try { process.destroyForcibly(); } catch (Throwable ignored) {}
+                }
+            }, "SIMAI-APK-upload");
+            writer.setDaemon(true);
+            writer.start();
+        } else {
+            try { process.getOutputStream().close(); } catch (Exception ignored) {}
+        }
+
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        boolean finished = false;
+        int exit = -1;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            try {
+                exit = process.exitValue();
+                finished = true;
+                break;
+            } catch (IllegalThreadStateException running) {
+                try { Thread.sleep(50); }
+                catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        if (!finished) {
+            try { process.destroyForcibly(); } catch (Throwable ignored) {}
+            if (writer != null) writer.join(1000);
+            throw new java.util.concurrent.TimeoutException("Shizuku shell operation timed out");
+        }
+        if (writer != null) writer.join(2000);
+        outReader.join(1000);
+        errReader.join(1000);
+        return new ShellResult(exit, stdout.toString("UTF-8"), stderr.toString("UTF-8"));
+    }
+
+    private static Thread drain(java.io.InputStream stream, ByteArrayOutputStream output, String name) {
+        Thread thread = new Thread(() -> {
+            try (java.io.InputStream input = stream) {
+                byte[] buffer = new byte[4096];
+                int count;
+                while ((count = input.read(buffer)) >= 0) {
+                    if (count == 0) continue;
+                    synchronized (output) {
+                        int remaining = MAX_OUTPUT_BYTES - output.size();
+                        if (remaining > 0) output.write(buffer, 0, Math.min(remaining, count));
+                    }
+                }
+            } catch (Exception ignored) {}
+        }, name);
+        thread.setDaemon(true);
+        thread.start();
+        return thread;
+    }
+}
