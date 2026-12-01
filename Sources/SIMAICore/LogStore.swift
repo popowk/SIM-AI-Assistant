@@ -4,6 +4,7 @@ import Foundation
 
 public enum LogCleanupError: Error {
     case invalidRetentionDays
+    case invalidManagedFile
 }
 
 public struct LogCleanupSummary: Equatable {
@@ -23,6 +24,9 @@ public final class LogStore: @unchecked Sendable {
     private let lock = NSLock()
     public let maxAgeDays: Int
     public let maxTotalBytes: Int64
+    private var remainingBytes: Int64?
+    private var bytesSinceScan: Int64 = 0
+    private var lastScanUptime: TimeInterval?
 
     public init(directory: URL, maxAgeDays: Int = 14, maxTotalBytes: Int64 = 50 * 1024 * 1024,
                 manager: FileManager = .default) throws {
@@ -43,20 +47,31 @@ public final class LogStore: @unchecked Sendable {
         data.append(0x0A)
         let name = "events-\(Self.dayFormatter.string(from: safe.timestamp)).jsonl"
         let file = directory.appendingPathComponent(name)
-        if manager.fileExists(atPath: file.path) {
-            let stream = try FileHandle(forWritingTo: file)
-            defer { try? stream.close() }
-            try stream.seekToEnd()
-            try stream.write(contentsOf: data)
-        } else {
-            try data.write(to: file, options: .atomic)
+        do {
+            // Refuse unexpected symlinks or directories at a managed log path.
+            if let attrs = try? manager.attributesOfItem(atPath: file.path) {
+                guard attrs[.type] as? FileAttributeType == .typeRegular else {
+                    throw LogCleanupError.invalidManagedFile
+                }
+                let stream = try FileHandle(forWritingTo: file)
+                defer { try? stream.close() }
+                try stream.seekToEnd()
+                try stream.write(contentsOf: data)
+            } else {
+                try data.write(to: file, options: .atomic)
+            }
+            try accountForAppend(Int64(data.count))
+        } catch {
+            // A failed append or prune may have changed the directory.
+            remainingBytes = nil
+            throw error
         }
-        try pruneUnlocked()
         return safe
     }
 
     public func readRecent(limit: Int = 200) throws -> [DiagnosticEvent] {
         lock.lock(); defer { lock.unlock() }
+        guard limit > 0 else { return [] }
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         let urls = try logFiles().sorted { $0.lastPathComponent > $1.lastPathComponent }
         var collected: [DiagnosticEvent] = []
@@ -108,6 +123,7 @@ public final class LogStore: @unchecked Sendable {
     public func cleanup(olderThanDays days: Int, referenceDate: Date = Date()) throws -> LogCleanupSummary {
         guard (1...3650).contains(days) else { throw LogCleanupError.invalidRetentionDays }
         lock.lock(); defer { lock.unlock() }
+        defer { remainingBytes = nil }
         let files = try cleanupCandidates(days: days, referenceDate: referenceDate)
         let summary = try summarize(files)
         for file in files {
@@ -121,26 +137,18 @@ public final class LogStore: @unchecked Sendable {
     /// Does not and cannot remove entries from macOS unified OSLog.
     public func previewAllLogs() throws -> LogCleanupSummary {
         lock.lock(); defer { lock.unlock() }
-        return try summarize(try managedEventFiles())
+        return try summarize(try logFiles())
     }
 
     public func clearAllLogs() throws -> LogCleanupSummary {
         lock.lock(); defer { lock.unlock() }
-        let files = try managedEventFiles()
+        defer { remainingBytes = nil }
+        let files = try logFiles()
         let summary = try summarize(files)
         for file in files {
             try manager.removeItem(at: file)
         }
         return summary
-    }
-
-    private func managedEventFiles() throws -> [URL] {
-        try logFiles().filter { file in
-            let stem = file.deletingPathExtension().lastPathComponent
-            guard stem.hasPrefix("events-") else { return false }
-            let day = stem.dropFirst("events-".count)
-            return day.count == 8 && day.allSatisfy { $0.isASCII && $0.isNumber }
-        }
     }
 
     private func summarize(_ files: [URL]) throws -> LogCleanupSummary {
@@ -158,10 +166,8 @@ public final class LogStore: @unchecked Sendable {
         let cutoff = Self.dayFormatter.string(from:
             referenceDate.addingTimeInterval(-Double(days) * 86_400))
         return try logFiles().filter { file in
-            let stem = file.deletingPathExtension().lastPathComponent
-            guard stem.hasPrefix("events-") else { return false }
-            let day = String(stem.dropFirst("events-".count))
-            return day.count == 8 && day.allSatisfy { $0.isASCII && $0.isNumber } && day < cutoff
+            let day = file.deletingPathExtension().lastPathComponent.dropFirst("events-".count)
+            return String(day) < cutoff
         }
     }
 
@@ -170,34 +176,66 @@ public final class LogStore: @unchecked Sendable {
         try pruneUnlocked(referenceDate: referenceDate)
     }
 
-    private func pruneUnlocked(referenceDate: Date = Date()) throws {
-        let threshold = referenceDate.addingTimeInterval(-Double(maxAgeDays) * 86_400)
-        for file in try logFiles() {
-            let attrs = try manager.attributesOfItem(atPath: file.path)
-            if let modified = attrs[.modificationDate] as? Date, modified < threshold {
-                try manager.removeItem(at: file)
-            }
-        }
-        let files = try logFiles().sorted {
-            let first = (try? manager.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date) ?? .distantPast
-            let second = (try? manager.attributesOfItem(atPath: $1.path)[.modificationDate] as? Date) ?? .distantPast
-            return first < second
-        }
-        var total: Int64 = 0
-        for file in files {
-            let size = (try manager.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
-            total += size
-        }
-        for file in files where total > maxTotalBytes {
-            let size = (try manager.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
-            try manager.removeItem(at: file)
-            total -= size
+    private func accountForAppend(_ bytes: Int64) throws {
+        let now = ProcessInfo.processInfo.systemUptime
+        // Writes made by this store count immediately against the cap. A
+        // periodic scan also reconciles external file changes and age expiry.
+        if let remaining = remainingBytes, let last = lastScanUptime,
+           bytes <= remaining, bytesSinceScan < 1_048_576,
+           now >= last, now - last < 60 {
+            remainingBytes = remaining - bytes
+            bytesSinceScan += bytes
+        } else {
+            try pruneUnlocked()
         }
     }
 
+    private func pruneUnlocked(referenceDate: Date = Date()) throws {
+        remainingBytes = nil
+        let threshold = referenceDate.addingTimeInterval(-Double(maxAgeDays) * 86_400)
+        var retained: [(url: URL, modified: Date, bytes: Int64)] = []
+        var total: Int64 = 0
+        // One metadata read per file; sorting no longer performs disk I/O.
+        for file in try logFiles() {
+            let attrs = try manager.attributesOfItem(atPath: file.path)
+            guard attrs[.type] as? FileAttributeType == .typeRegular else { continue }
+            let modified = attrs[.modificationDate] as? Date ?? .distantPast
+            if modified < threshold {
+                try manager.removeItem(at: file)
+                continue
+            }
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            retained.append((file, modified, size))
+            total += size
+        }
+        if total > maxTotalBytes {
+            retained.sort {
+                if $0.modified == $1.modified {
+                    return $0.url.lastPathComponent < $1.url.lastPathComponent
+                }
+                return $0.modified < $1.modified
+            }
+            for file in retained where total > maxTotalBytes {
+                try manager.removeItem(at: file.url)
+                total -= file.bytes
+            }
+        }
+        remainingBytes = max(0, maxTotalBytes - total)
+        bytesSinceScan = 0
+        lastScanUptime = ProcessInfo.processInfo.systemUptime
+    }
+
     private func logFiles() throws -> [URL] {
-        try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
-            .filter { $0.lastPathComponent.hasPrefix("events-") && $0.pathExtension == "jsonl" }
+        try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            .filter { url in
+                guard url.pathExtension == "jsonl" else { return false }
+                let stem = url.deletingPathExtension().lastPathComponent
+                guard stem.hasPrefix("events-") else { return false }
+                let day = stem.dropFirst("events-".count)
+                guard day.count == 8, day.allSatisfy({ $0.isASCII && $0.isNumber }) else { return false }
+                let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                return values.isRegularFile == true && values.isSymbolicLink != true
+            }
     }
 
     private static let dayFormatter: DateFormatter = {
