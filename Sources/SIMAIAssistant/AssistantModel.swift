@@ -250,7 +250,6 @@ final class AssistantModel: ObservableObject {
     var recordingMaintenanceBusy = false
 
 
-
     private var localReceptionEngine: LocalReceptionEngine?
     private var localEngineGeneration = UUID()
     private var localRingSession = ""
@@ -428,7 +427,6 @@ final class AssistantModel: ObservableObject {
         automaticAnswerRequested = false
         resumeAIForwardAfterVoicePause = false
         resumeAIForwardAfterIsolationRestored = false
-        resumeAIForwardAfterMicrophoneRestored = false
         voiceSessionPrepared = false
         autoStartedWebVoiceForRing = false
         autoCallState.reset()
@@ -477,7 +475,6 @@ final class AssistantModel: ObservableObject {
     private var autoHangupAttempted = false
     private var resumeAIForwardAfterVoicePause = false
     private var resumeAIForwardAfterIsolationRestored = false
-    private var resumeAIForwardAfterMicrophoneRestored = false
     private var voiceSessionID = ""
     private var pendingBlackHoleInstallChannels: Int?
     private var bridgeTimer: Timer?
@@ -866,8 +863,7 @@ final class AssistantModel: ObservableObject {
     /// until the actual stream accepts the route, not just until one callback fires.
     private func resumePendingGPTReturnIfReady() {
         guard useEmbeddedVoiceBrowser, !localFallbackForCurrentRing else { return }
-        let pending = resumeAIForwardAfterVoicePause || resumeAIForwardAfterIsolationRestored ||
-            resumeAIForwardAfterMicrophoneRestored
+        let pending = resumeAIForwardAfterVoicePause || resumeAIForwardAfterIsolationRestored
         guard pending else { return }
         let ready = embeddedVoiceBrowser.microphoneActive && embeddedVoiceBrowser.isolatedMicrophoneReady &&
             (!isolatedChatGPTOutputEnabled ||
@@ -886,7 +882,6 @@ final class AssistantModel: ObservableObject {
         guard aiReplyToPhoneEnabled else { return }
         resumeAIForwardAfterVoicePause = false
         resumeAIForwardAfterIsolationRestored = false
-        resumeAIForwardAfterMicrophoneRestored = false
         log(.info, .audio, "GPT 音频重新核验通过，已恢复本次通话回传",
             details: ["reason": "GPT_RETURN_RECOVERED"])
     }
@@ -908,7 +903,6 @@ final class AssistantModel: ObservableObject {
         voiceStopCheckGeneration += 1
         resumeAIForwardAfterVoicePause = false
         resumeAIForwardAfterIsolationRestored = false
-        resumeAIForwardAfterMicrophoneRestored = false
         aiReplyToPhoneEnabled = false; aiReplyMonitorEnabled = false
         chatGPTVoiceRouteEnabled = false; liveVoiceMicrophoneEnabled = false
         voiceSessionPrepared = false; autoStartedWebVoiceForRing = false
@@ -1572,7 +1566,6 @@ final class AssistantModel: ObservableObject {
             autoVoiceCaptureObserved = false
             resumeAIForwardAfterVoicePause = false
             resumeAIForwardAfterIsolationRestored = false
-            resumeAIForwardAfterMicrophoneRestored = false
             autoCallState.reset()
             voiceSessionPrepared = false
             incomingVoicePending = false
@@ -1711,7 +1704,6 @@ final class AssistantModel: ObservableObject {
             autoHangupAttempted = false
             resumeAIForwardAfterVoicePause = false
             resumeAIForwardAfterIsolationRestored = false
-            resumeAIForwardAfterMicrophoneRestored = false
             incomingVoicePending = false
             observedRingingSession = ""
             observedRingingSequence = 0
@@ -1871,7 +1863,6 @@ final class AssistantModel: ObservableObject {
     }
 
 
-
     private func checkIdleOwnedVoiceCleanup() {
         guard let deadline = idleOwnedVoiceCleanupAfter, Date() >= deadline,
               livePhoneState == "IDLE", !liveVoiceActive, !liveVoiceStarting,
@@ -1922,26 +1913,18 @@ final class AssistantModel: ObservableObject {
     /// deliberately long while live calls are streaming.
 
 
-
-
     /// Save locally in macOS Keychain, never in UserDefaults or diagnostics.
     /// Forwarding cannot begin until the user separately grants RECEIVE_SMS
     /// on Android. If the phone is connected, also attempt an explicit sync.
-
-
 
 
     /// One quick, non-invasive diagnostic. Does not modify Android state or
     /// restart global ADB, and does not expose raw device identifiers.
 
 
-
-
     /// When the Android foreground monitor is stale, request a bounded,
     /// permission-preserving wake instead of waiting for a user to reopen it.
     /// The Companion's explicit "stop listening" preference is respected.
-
-
 
 
     /// Existing phone-event decoder is shared by HTTP and shell-file paths,
@@ -1983,6 +1966,8 @@ final class AssistantModel: ObservableObject {
             autoStartedWebVoiceForRing = false
             automaticAnswerRequested = false
             automaticAnswerAcknowledged = false
+            automaticAnswerSession = ""
+            automaticOffhookSequence = 0
             autoVoiceCaptureObserved = false
             autoHangupRequestID = nil
             autoHangupBusy = false
@@ -2015,7 +2000,7 @@ final class AssistantModel: ObservableObject {
             observedConnectionUptime = nil
             estimatedConnectionUptime = nil
         }
-        livePhoneState = snapshot.state
+        if livePhoneState != snapshot.state { livePhoneState = snapshot.state }
         liveBridgeLastSync = Date()
         if let granted = snapshot.answerPermissionGranted,
            lastAndroidAnswerPermission != granted {
@@ -2070,9 +2055,11 @@ final class AssistantModel: ObservableObject {
             }
         }
         if source == "WIFI_DIRECT" {
-            wifiDirectActive = true
-            isShizukuReady = snapshot.shizukuReady == true
-            shizukuAudioReady = snapshot.shizukuAudioReady == true
+            if !wifiDirectActive { wifiDirectActive = true }
+            let shizuku = snapshot.shizukuReady == true
+            let audioReady = snapshot.shizukuAudioReady == true
+            if isShizukuReady != shizuku { isShizukuReady = shizuku }
+            if shizukuAudioReady != audioReady { shizukuAudioReady = audioReady }
             let readiness = String(isShizukuReady) + "|" + String(shizukuAudioReady)
             if readiness != lastWiFiReadinessLog {
                 lastWiFiReadinessLog = readiness
@@ -2192,7 +2179,6 @@ final class AssistantModel: ObservableObject {
                         previousSequence: self.bridgeCursor.lastSequence) else {
                         throw URLError(.badServerResponse)
                     }
-                    self.resetBridgeRetry()
                     self.applyBridgeSnapshot(snapshot, source: "WIFI_DIRECT")
                     self.bridgeBusy = false
                 } catch {
@@ -2540,7 +2526,6 @@ final class AssistantModel: ObservableObject {
                     self.voiceRecoveryDeadline = nil
                     self.resumeAIForwardAfterVoicePause = false
                     self.resumeAIForwardAfterIsolationRestored = false
-                    self.resumeAIForwardAfterMicrophoneRestored = false
                     self.aiReplyToPhoneEnabled = false
                     self.aiReplyMonitorEnabled = false
                     self.chatGPTVoiceRouteEnabled = false
@@ -2820,7 +2805,6 @@ final class AssistantModel: ObservableObject {
               !enabled || (!gptTransportRecovering && !userStoppedReceptionForCall) else { return }
         if !enabled {
             resumeAIForwardAfterIsolationRestored = false
-            resumeAIForwardAfterMicrophoneRestored = false
             resumeAIForwardAfterVoicePause = false
         }
         if enabled && useEmbeddedVoiceBrowser && isolatedChatGPTOutputEnabled &&
@@ -2941,7 +2925,6 @@ final class AssistantModel: ObservableObject {
         voiceRecovery = VoiceRecoveryPolicy()
         autoCallAudioRequested = false
         resumeAIForwardAfterIsolationRestored = false
-        resumeAIForwardAfterMicrophoneRestored = false
         resumeAIForwardAfterVoicePause = false
         if interrupted || ((localReceptionEnabled || localFallbackForCurrentRing) && (liveVoiceActive || liveVoiceStarting)) {
             stopLiveVoice()
@@ -2960,7 +2943,6 @@ final class AssistantModel: ObservableObject {
         gptTransportRecovering = false
         voiceRecoveryDeadline = nil
         resumeAIForwardAfterIsolationRestored = false
-        resumeAIForwardAfterMicrophoneRestored = false
         resumeAIForwardAfterVoicePause = false
         if (localReceptionEnabled || localFallbackForCurrentRing) && (livePhoneState == "RINGING" || livePhoneState == "OFFHOOK") {
             localAudioAttemptedForRing = true
@@ -3309,23 +3291,11 @@ final class AssistantModel: ObservableObject {
     }
 
 
-
-
-
     /// Embedded APK metadata is generated from Android build.gradle.kts
     /// during packaging and validated against the actual APK in CI.
 
 
     @Published var installedCompanionVersion = "尚未查询"
-
-
-
-
-
-
-
-
-
 
 
     /// Manual hangup or rejection, bound to the current authenticated event.
