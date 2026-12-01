@@ -17,11 +17,11 @@ struct WebhookSettingsView: View {
             HStack {
                 if showWebhook {
                     TextField("飞书或企业微信 Webhook 地址",
-                              text: $model.feishuWebhookDraft)
+                              text: $model.webhookDraft)
                         .textFieldStyle(.roundedBorder)
                 } else {
                     SecureField("粘贴飞书或企业微信 Webhook 地址",
-                                text: $model.feishuWebhookDraft)
+                                text: $model.webhookDraft)
                         .textFieldStyle(.roundedBorder)
                 }
                 Button(showWebhook ? "隐藏" : "显示") {
@@ -30,37 +30,37 @@ struct WebhookSettingsView: View {
                 .buttonStyle(.borderless)
             }
 
-            if let provider = WebhookProvider.detect(model.feishuWebhookDraft) {
+            if let provider = WebhookProvider.detect(model.webhookDraft) {
                 Text("已识别：\(provider.label)")
                     .font(.caption).foregroundStyle(.secondary)
-            } else if !model.feishuWebhookDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            } else if !model.webhookDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("请输入官方飞书或企业微信机器人地址")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if WebhookProvider.detect(model.feishuWebhookDraft) != .wecom {
+            if WebhookProvider.detect(model.webhookDraft) != .wecom {
                 SecureField("飞书机器人签名密钥（可选）",
-                            text: $model.feishuSigningSecretDraft)
+                            text: $model.webhookSigningSecretDraft)
                     .textFieldStyle(.roundedBorder)
             }
 
-            Toggle("自动转发手机新短信（含验证码）", isOn: $model.feishuForwardEnabled)
+            Toggle("自动转发手机新短信（含验证码）", isOn: $model.webhookForwardEnabled)
 
             HStack {
-                Button("保存并同步") { model.saveFeishuSettings() }
+                Button("保存并同步") { model.saveWebhookSettings() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.feishuSyncBusy || model.appUpdating || callBusy)
-                if model.feishuSavedOnMac {
+                    .disabled(model.webhookSyncBusy || model.appUpdating || callBusy)
+                if model.webhookSavedOnMac {
                     Menu("更多") {
-                        Button("同步已保存配置") { model.syncFeishuSettings() }
+                        Button("同步已保存配置") { model.syncWebhookSettings() }
                         Button("测试已保存机器人") { model.testSavedWebhook() }
-                    }.disabled(model.feishuSyncBusy || model.appUpdating || callBusy)
+                    }.disabled(model.webhookSyncBusy || model.appUpdating || callBusy)
                 }
             }
 
-            if model.feishuSyncBusy {
+            if model.webhookSyncBusy {
                 ProgressView().controlSize(.small)
             }
-            Text(model.feishuSyncStatus)
+            Text(model.webhookSyncStatus)
                 .font(.caption.weight(.medium))
 
         }
