@@ -29,6 +29,14 @@ jobs:
         with:
           persist-credentials: true
 
+      - name: Validate release and build shell scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          for script in Scripts/*.sh; do
+            bash -n "$script"
+          done
+
       - name: Read package versions
         shell: bash
         run: |
@@ -137,6 +145,8 @@ jobs:
             dist/SIMAI-Android-Signing.txt
             dist/${{ env.ANDROID_PACKAGE }}
             dist/${{ env.ANDROID_PACKAGE }}.sha256
+            dist/SIMAI-update-manifest.json
+            dist/SIMAI-file-*.bin
           if-no-files-found: error
           retention-days: 7
 
