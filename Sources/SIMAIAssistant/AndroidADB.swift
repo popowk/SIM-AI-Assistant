@@ -1296,7 +1296,7 @@ enum ADBInspector {
         return .completed(process.terminationStatus, output)
     }
 }
-#endif
 
-// Compatibility for older in-module callers; the implementation is provider-neutral.
+// Compatibility for older in-module callers; status codes remain unchanged.
 typealias ADBFeishuConfigResult = ADBWebhookConfigResult
+#endif
