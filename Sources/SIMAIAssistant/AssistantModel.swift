@@ -23,7 +23,7 @@ final class AssistantModel: ObservableObject {
     private var canInstallAppUpdate: Bool {
         !adbInstalling && !answerCallBusy && !liveVoiceActive && !liveVoiceStarting &&
         !localModelDownloading && !phoneDiagnosticsCollecting && !feishuSyncBusy &&
-        localCaptureStatus != "正在完成本地存档 / 文字推送" &&
+        pendingCaptureFinalizations == 0 &&
         livePhoneState != "RINGING" && livePhoneState != "OFFHOOK"
     }
 
@@ -273,6 +273,7 @@ final class AssistantModel: ObservableObject {
         }
     }
     @Published private(set) var localCaptureStatus = "未开启录音或文字推送"
+    @Published private(set) var pendingCaptureFinalizations = 0
     private lazy var directBridgeSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
@@ -3197,10 +3198,12 @@ final class AssistantModel: ObservableObject {
                         self.autoCallStatus = "本地语音通道已结束：" + reason
                     }
                     if let capture {
+                            self.pendingCaptureFinalizations += 1
                             self.localCaptureStatus = "正在完成本地存档 / 文字推送"
                             Task { [weak self] in
                                 let result = await capture.finish(reason: reason, receivedFrames: received, sentFrames: sent, endedAt: endedAt)
                                 guard let self else { return }
+                                self.pendingCaptureFinalizations = max(0, self.pendingCaptureFinalizations - 1)
                                 if self.voiceSessionID == id { self.localCaptureStatus = result.status }
                                 self.log(.info, .audio, "本地接待存档与推送流程结束", details: ["stage": "LOCAL_CAPTURE_FINISHED", "result": result.status])
                                 if !result.metrics.isEmpty {

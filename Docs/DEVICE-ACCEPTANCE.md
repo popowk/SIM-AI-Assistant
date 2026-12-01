@@ -61,3 +61,11 @@
 - 真机验证待完成；不改变短信转发内容或录音授权规则。
 
 - Also log adjacent OFFHOOK → IDLE phone event duration and its difference from final PCM stream frame durations, only when the original session and both sequence-stamped phone events are available. This is a timing comparison, not a measured missing-audio count. Deferred Feishu restore expiry is enforced even if the phone stays disconnected.
+
+## v0.4.80 更新检查稳定性
+
+- 用户已确认 v0.4.79 增量安装成功，首次检查未发现、第二次发现。现有 rolling manifest/CDN 路径可能返回旧内容，具体原因未有当次 HTTP 日志可证实。
+- 更新检查使用 ephemeral 会话、随机查询参数与 no-cache 请求；优先通过官方 release API 发现按 build 命名的已上传清单，三次有界重查，禁止降级。旧发行仍可通过 rolling manifest 检查。
+- 发行仍保留旧客户端使用的固定清单，新增按 build 命名的清单，在 payload 验证后发布。更新前继续校验完整 App 和每个文件哈希。
+- 同时存在多通电话的存档收尾任务时，任何未结束的任务都阻止 App 更新；状态未同步但音频仍运行时保留停止接待入口。
+- 需要实测 v0.4.80 至后续版本的首次发现、无更新、发布中断，以及连续来电时的更新保护。

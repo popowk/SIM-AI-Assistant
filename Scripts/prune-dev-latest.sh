@@ -41,11 +41,20 @@ done
 # Publish the manifest only after every referenced payload is uploaded.
 if [[ -s "dist/$manifest" ]]; then
   current_main || { echo "Skip stale manifest"; exit 0; }
+  # The immutable per-build URL avoids stale cached redirects for the
+  # rolling manifest. Keep the original name for older installed clients.
+  build="$(python3 -c 'import json; print(json.load(open("dist/SIMAI-update-manifest.json"))["build"])')"
+  [[ "$build" =~ ^[1-9][0-9]{0,6}$ ]]
+  versioned="SIMAI-update-build-$build.json"
+  cp "dist/$manifest" "dist/$versioned"
+  gh release upload dev-latest "dist/$versioned" --clobber
   gh release upload dev-latest "dist/$manifest" --clobber
-  files+=("$manifest")
+  files+=("$manifest" "$versioned")
   assets="$(gh api --paginate "repos/$repo/releases/$release_id/assets?per_page=100" --jq '.[] | [.id,.name,.size,.state] | @tsv')"
-  size="$(wc -c < "dist/$manifest" | tr -d '[:space:]')"
-  printf '%s\n' "$assets" | awk -F '\t' -v n="$manifest" -v s="$size" '$2==n && $3==s && $4=="uploaded" { found=1 } END { exit !found }'
+  for name in "$manifest" "$versioned"; do
+    size="$(wc -c < "dist/$name" | tr -d '[:space:]')"
+    printf '%s\n' "$assets" | awk -F '\t' -v n="$name" -v s="$size" '$2==n && $3==s && $4=="uploaded" { found=1 } END { exit !found }'
+  done
 fi
 current_main || { echo "Skip stale cleanup"; exit 0; }
 old_tag="$(git ls-remote --refs origin refs/tags/dev-latest | awk '{print $1}')"
