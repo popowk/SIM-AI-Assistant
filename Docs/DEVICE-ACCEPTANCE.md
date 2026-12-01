@@ -115,3 +115,9 @@
 - 将旧 Feishu 专属类型替换为通用 WebhookSettings、WebhookStore、WebhookWiFiConfiguration、WebhookWiFiSyncOutcome 和 ADBWebhookConfigResult。旧 Swift 类型别名保留以便源码兼容。
 - 不迁移 Keychain：仍读取 `com.simai.assistant.feishu-sms` / `desktop-webhook-settings`；不修改 Codable 字段 `webhook`、`signingSecret`、`enabled`；不修改无线 `/sms/config` 字段 `webhook`、`secret`、`enabled`；不修改手机私有暂存文件名 `simai-feishu-sync.json` 或历史 `FEISHU_*` 诊断代码。
 - 验收：旧 Keychain JSON 可被新模型解码；新模型编码字段与旧版一致；旧 Wi-Fi 类型别名与新类型编码字节一致；USB ADB 与 Shizuku Wi-Fi 两种同步均可确认；通话队列和短信授权不变。
+
+## v0.4.92 诊断控制器拆分
+
+- 将手机诊断读取、Mac 日志预览与清理、诊断 ZIP 导出从 AssistantModel 拆到 AssistantModel+Diagnostics.swift。保持诊断读取的传输选择规则：选择 Shizuku Wi-Fi 时不回退 USB；ZIP 仍在 utility 任务执行，busy 状态保持到导出结束。
+- 仅调整同一模块内的访问级别，使扩展访问共享的日志存储、诊断状态和桥接快照；不改变诊断格式、脱敏规则、清理保留期、文件路径、录音或电话流程。
+- 验收：Mac/手机诊断预览、Wi-Fi 与 ADB 采集、全量/按天日志清理、诊断 ZIP 导出、活动通话时阻止诊断、更新期间互斥。
