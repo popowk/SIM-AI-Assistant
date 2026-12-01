@@ -527,7 +527,7 @@ final class PhoneEventBridge {
             try {
                 int flags = android.os.Build.VERSION.SDK_INT >= 28
                         ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
-                android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(
+                android.content.pm.PackageInfo info = context.getPackageManager().getPackageInfo(
                         "com.popowk.simai.companion", flags);
                 JSONObject version = new JSONObject();
                 version.put("ok", true);
