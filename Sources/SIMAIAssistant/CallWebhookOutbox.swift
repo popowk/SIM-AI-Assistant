@@ -24,7 +24,7 @@ actor CallWebhookOutbox {
         LocalCallCapture.directory.deletingLastPathComponent()
             .appendingPathComponent("CallWebhookOutbox", isDirectory: true)
     }
-    private func destination(_ settings: FeishuWebhookSettings) -> String {
+    private func destination(_ settings: WebhookSettings) -> String {
         SHA256.hash(data: Data(settings.webhook.trimmingCharacters(in: .whitespacesAndNewlines).utf8))
             .map { String(format: "%02x", $0) }.joined()
     }
@@ -62,8 +62,8 @@ actor CallWebhookOutbox {
         default: return "Webhook消息已进入本地重试队列"
         }
     }
-    func enqueue(id: String, text: String, settings: FeishuWebhookSettings) async -> String {
-        guard UUID(uuidString: id) != nil, FeishuWebhookSettings.validWebhook(settings.webhook) else {
+    func enqueue(id: String, text: String, settings: WebhookSettings) async -> String {
+        guard UUID(uuidString: id) != nil, WebhookSettings.validWebhook(settings.webhook) else {
             return "Webhook配置无效，未发送"
         }
         let url = file(id)
@@ -82,8 +82,8 @@ actor CallWebhookOutbox {
         return load(url).map(status) ?? "Webhook消息状态无法确认，请检查Webhook"
     }
     @discardableResult
-    func drain(settings: FeishuWebhookSettings) async -> (confirmed: Int, uncertain: Int, retried: Int) {
-        guard !busy, FeishuWebhookSettings.validWebhook(settings.webhook) else { return (0, 0, 0) }
+    func drain(settings: WebhookSettings) async -> (confirmed: Int, uncertain: Int, retried: Int) {
+        guard !busy, WebhookSettings.validWebhook(settings.webhook) else { return (0, 0, 0) }
         busy = true
         defer { busy = false }
         var confirmed = 0, uncertain = 0, retried = 0, sends = 0
@@ -108,7 +108,7 @@ actor CallWebhookOutbox {
                   attempts: item.attempts), item.destination == destination(settings),
                   item.nextAttempt <= Date() else { continue }
             // Never redirect an old transcript to a different robot.
-            guard let current = FeishuWebhookStore.load(),
+            guard let current = WebhookStore.load(),
                   destination(current) == item.destination else { continue }
             item.attempts += 1
             item.nextAttempt = Date().addingTimeInterval(CallWebhookRetryPolicy.delay(after: item.attempts))
