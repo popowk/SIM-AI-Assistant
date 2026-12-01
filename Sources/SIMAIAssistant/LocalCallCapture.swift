@@ -9,7 +9,7 @@ import SIMAICore
 final class LocalCallCapture {
     let recordAudio: Bool
     let gptMode: Bool
-    private let webhook: FeishuWebhookSettings?
+    private let webhook: WebhookSettings?
     private let gate = NSLock()
     private let began = Date()
     private let beganUptime = ProcessInfo.processInfo.systemUptime
@@ -48,7 +48,7 @@ final class LocalCallCapture {
     // caller PCM in RAM until the offline review; it never checkpoints audio.
     private let limit = 16_000 * 2 * CallAudioSessionPolicy.captureBufferSeconds
 
-    init(recordAudio: Bool, webhook: FeishuWebhookSettings?, gptMode: Bool = false,
+    init(recordAudio: Bool, webhook: WebhookSettings?, gptMode: Bool = false,
          observedConnectionUptime: TimeInterval? = nil, estimatedConnectionUptime: TimeInterval? = nil) {
         let id = UUID().uuidString
         self.identifier = id
@@ -443,7 +443,7 @@ final class LocalCallCapture {
 
     // One network attempt. The durable outbox controls retries so a timeout
     // after a POST cannot immediately cause a second copy of the transcript.
-    static func sendWebhookOnce(_ text: String, settings: FeishuWebhookSettings) async -> WebhookDelivery {
+    static func sendWebhookOnce(_ text: String, settings: WebhookSettings) async -> WebhookDelivery {
         guard let provider = settings.provider, let url = URL(string: settings.webhook.trimmingCharacters(in: .whitespacesAndNewlines)) else { return .retryable }
         let bounded = provider.boundedText(text)
         var payload: [String: Any]
