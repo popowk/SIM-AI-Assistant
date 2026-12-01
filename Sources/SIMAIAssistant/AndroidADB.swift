@@ -1103,31 +1103,6 @@ enum ADBInspector {
         }
     }
 
-    /// Compatibility with an already installed Companion that predates the
-    /// optional /call/hangup endpoint. Only the exact authenticated Android
-    /// monitor session and OFFHOOK sequence may receive KEYCODE_ENDCALL (6).
-    /// Never send this input to an unknown, new or stale phone call.
-    static func guardedLegacyHangup(at selected: String?,
-                                    expectedSession: String,
-                                    expectedSequence: Int) -> String {
-        guard !expectedSession.isEmpty, expectedSequence > 0 else {
-            return "ENDCALL_NO_SESSION_GUARD"
-        }
-        let result = readPrivateStateSnapshot(at: selected)
-        guard let snapshot = result.snapshot else {
-            return "ENDCALL_SNAPSHOT_UNAVAILABLE"
-        }
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        guard snapshot.session == expectedSession,
-              snapshot.seq == expectedSequence,
-              snapshot.state == "OFFHOOK",
-              snapshot.isFresh(referenceMilliseconds: now,
-                               maxAgeMilliseconds: 20_000) else {
-            return "ENDCALL_CALL_CHANGED"
-        }
-        return hangupCall(at: selected)
-    }
-
     static func closeBridge(at selected: String?, link: ADBBridgeLink) {
         guard let adb = executable(at: selected) else { return }
         _ = run(adb, args: ["-s", link.serial, "forward", "--remove",
