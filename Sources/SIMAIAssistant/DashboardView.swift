@@ -123,7 +123,7 @@ struct DashboardView: View {
                 .help("Build \(model.buildNumber)")
             Spacer()
             Button(model.appUpdating ? "更新中…" : "检查更新") { model.updateApplication() }
-                .disabled(callBusy || model.appUpdating || model.adbInstalling)
+                .disabled(callBusy || model.appUpdating || !model.canInstallAppUpdate)
             Button { showCallRecords = true } label: {
                 Label("通话记录", systemImage: "clock.arrow.circlepath")
             }.disabled(callBusy)
@@ -187,7 +187,7 @@ struct DashboardView: View {
                     DisclosureGroup("GPT 接待话术") {
                         TextEditor(text: $model.gptReceptionPrompt).frame(minHeight: 90)
                         Button("复制话术至剪贴板") { model.copyGPTReceptionPrompt() }
-                        Text("修改后复制到 ChatGPT，网页不会自动加载。").font(.caption).foregroundStyle(.secondary)
+                        Text("修改后需复制到 ChatGPT。").font(.caption).foregroundStyle(.secondary)
                     }
                     Toggle("GPT 失败时使用本地备用接待", isOn: Binding(
                         get: { model.localFallbackEnabled }, set: { model.setLocalFallbackEnabled($0) }))
@@ -336,7 +336,7 @@ struct DashboardView: View {
                     }
                 }
                 Spacer()
-                if model.liveVoiceActive || model.liveVoiceStarting {
+                if model.autoCallEnabled || model.liveVoiceActive || model.liveVoiceStarting {
                     Button("停止接待") { model.stopReceptionForCurrentCall() }
                         .buttonStyle(.bordered)
                 }
@@ -455,17 +455,17 @@ struct DashboardView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(model.adbInstalling || !model.embeddedAPKAvailable || (model.useShizukuWiFi && !model.wifiDirectActive) || model.liveVoiceActive || model.liveVoiceStarting || model.answerCallBusy || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
                 if model.useShizukuWiFi {
-                    Button("测试连接") { model.testWiFiConnection() }.disabled(model.wifiPingTesting)
+                    Button("测试连接") { model.testWiFiConnection() }.disabled(callBusy || model.wifiPingTesting || model.adbInstalling)
                 } else {
-                    Button("刷新连接") { model.inspectADB() }.disabled(model.adbChecking)
+                    Button("刷新连接") { model.inspectADB() }.disabled(callBusy || model.adbChecking || model.adbInstalling)
                 }
                 Spacer()
             }
             DisclosureGroup("高级维护", isExpanded: $showPhoneMaintenance) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("内置 APK：\(model.embeddedAPKVersionLabel)").font(.caption).foregroundStyle(.secondary)
-                    Text("手机当前：\(model.installedCompanionVersion)").font(.caption).foregroundStyle(.secondary)
-                    Text("Shizuku Wi-Fi：通过已信任 TLS 通道直接覆盖更新；ADB 模式：首次安装或旧版首次升级。签名不一致需单独确认卸载重装（会清除应用数据）。")
+                    Text("APK：\(model.installedCompanionVersion) · 内置 \(model.embeddedAPKVersionLabel)")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text(model.useShizukuWiFi ? "无线覆盖更新" : "USB 安装或更新")
                         .font(.caption).foregroundStyle(.secondary)
                         .help("Shizuku Wi-Fi 更新不需要电脑端无线 ADB；需要手机 Shizuku 已启动、已授权且安全 TLS 连接就绪。")
                     Text(model.selectedADBPath.isEmpty ? "ADB：自动搜索" : "ADB：\(model.selectedADBPath)")
@@ -479,8 +479,8 @@ struct DashboardView: View {
                             Button("重启 ADB") { model.restartADB() }
                             Button("诊断连接") { model.inspectBridgeHealth() }
                                 .disabled(model.adbBridgeHealthChecking || model.adbInstalling)
-                        }
-                        Button("手机权限") { model.openPhonePermissionSettings() }
+                        }.disabled(callBusy || model.adbInstalling)
+                        Button("手机权限") { model.openPhonePermissionSettings() }.disabled(callBusy || model.adbInstalling)
                         Button(model.shizukuLaunching ? "打开中…" : "打开 Shizuku") { model.launchShizukuOnPhone() }
                             .disabled(model.shizukuLaunching || model.liveVoiceActive || model.liveVoiceStarting ||
                                       model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
@@ -504,9 +504,9 @@ struct DashboardView: View {
                     Menu("维护工具") {
                         Button("恢复系统声音") {
                             model.restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
-                        }
+                        }.disabled(callBusy)
                         Button("卸载并重装 APK", role: .destructive) { confirmAPKReset = true }
-                            .disabled(model.adbInstalling || !model.embeddedAPKAvailable || model.useShizukuWiFi)
+                            .disabled(callBusy || model.adbInstalling || !model.embeddedAPKAvailable || model.useShizukuWiFi)
                     }
                     if !model.shizukuStatusMessage.isEmpty {
                         Text(model.shizukuStatusMessage).font(.caption)

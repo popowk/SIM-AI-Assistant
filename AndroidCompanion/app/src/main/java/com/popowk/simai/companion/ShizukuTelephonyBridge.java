@@ -158,26 +158,11 @@ public final class ShizukuTelephonyBridge {
      */
     public static String endCall(Context context) {
         if (!isReady()) return "SHIZUKU_NOT_READY";
-        Log.i(TAG, "Attempting privileged endCall via Shizuku...");
+        // One explicit end-call key only. HEADSETHOOK can answer a ringing
+        // call; chaining global commands after an uncertain result can affect
+        // a different call. The caller independently validates call identity.
+        return exec(new String[]{"input", "keyevent", "6"}) == 0
+                ? "HANGUP_SUCCESS" : "SHIZUKU_HANGUP_FAILED";
 
-        // 1. Hardware KEYCODE_ENDCALL (6)
-        if (exec(new String[]{"input", "keyevent", "6"}) == 0) {
-            Log.i(TAG, "keyevent 6 succeeded via Shizuku");
-            return "HANGUP_SUCCESS";
-        }
-
-        // 2. KEYCODE_HEADSETHOOK (79) terminates active call
-        if (exec(new String[]{"input", "keyevent", "79"}) == 0) {
-            Log.i(TAG, "keyevent 79 succeeded via Shizuku");
-            return "HANGUP_SUCCESS";
-        }
-
-        // 3. Android 10+ Telecom Manager CLI fallback
-        if (exec(new String[]{"cmd", "telecom", "end-call"}) == 0) {
-            Log.i(TAG, "cmd telecom end-call succeeded via Shizuku");
-            return "HANGUP_SUCCESS";
-        }
-
-        return "SHIZUKU_HANGUP_FAILED";
     }
 }

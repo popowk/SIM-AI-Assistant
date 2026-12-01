@@ -24,6 +24,20 @@ final class AutomaticHangupPolicyTests: XCTestCase {
         )
     }
 
+    func testOnlyExactConnectedCallCanAcceptHangupCompletion() {
+        func matches(_ state: String, _ session: String, _ sequence: Int) -> Bool {
+            AutomaticHangupPolicy.matchesConnectedCall(state: state, session: session,
+                sequence: sequence, expectedSession: "session-a", expectedSequence: 12)
+        }
+        XCTAssertTrue(matches("OFFHOOK", "session-a", 12))
+        XCTAssertFalse(matches("IDLE", "session-a", 13))
+        XCTAssertFalse(matches("RINGING", "session-a", 14))
+        XCTAssertFalse(matches("OFFHOOK", "session-a", 15))
+        XCTAssertFalse(matches("OFFHOOK", "session-b", 12))
+        XCTAssertFalse(AutomaticHangupPolicy.matchesConnectedCall(state: "OFFHOOK", session: "",
+            sequence: 0, expectedSession: "", expectedSequence: 0))
+    }
+
     func testAllowsOnlyAcknowledgedAutomaticAnswerForCurrentOffhookSession() {
         XCTAssertTrue(mayRequest())
     }

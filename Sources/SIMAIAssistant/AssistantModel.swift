@@ -250,7 +250,6 @@ final class AssistantModel: ObservableObject {
     var recordingMaintenanceBusy = false
 
 
-
     private var localReceptionEngine: LocalReceptionEngine?
     private var localEngineGeneration = UUID()
     private var localRingSession = ""
@@ -428,7 +427,6 @@ final class AssistantModel: ObservableObject {
         automaticAnswerRequested = false
         resumeAIForwardAfterVoicePause = false
         resumeAIForwardAfterIsolationRestored = false
-        resumeAIForwardAfterMicrophoneRestored = false
         voiceSessionPrepared = false
         autoStartedWebVoiceForRing = false
         autoCallState.reset()
@@ -472,13 +470,15 @@ final class AssistantModel: ObservableObject {
     private var autoVoiceCaptureObserved = false
     private var voiceStopCheckGeneration = 0
     private var autoHangupBusy = false
+    private var autoHangupRequestID: UUID?
+    private var scheduledVoiceEndGeneration: Int?
     private var autoHangupAttempted = false
     private var resumeAIForwardAfterVoicePause = false
     private var resumeAIForwardAfterIsolationRestored = false
-    private var resumeAIForwardAfterMicrophoneRestored = false
     private var voiceSessionID = ""
     private var pendingBlackHoleInstallChannels: Int?
     private var bridgeTimer: Timer?
+    private var nextIdleMaintenanceAt = Date.distantPast
     private var wakeObserver: NSObjectProtocol?
     var nextADBScanAt = Date.distantPast
     var adbScanGeneration = 0
@@ -555,15 +555,7 @@ final class AssistantModel: ObservableObject {
             guard let self, self.useEmbeddedVoiceBrowser else { return }
             if ready {
                 self.log(.info, .audio, "已核验 ChatGPT 实际使用 BlackHole 2ch 输入")
-                if (self.resumeAIForwardAfterMicrophoneRestored || self.resumeAIForwardAfterIsolationRestored) &&
-                   self.liveVoiceActive && self.livePhoneState == "OFFHOOK" &&
-                   self.automaticAnswerAcknowledged &&
-                   self.voiceRecoveryDeadline == nil &&
-                   self.aiReplyMonitorEnabled {
-                    self.resumeAIForwardAfterMicrophoneRestored = false
-                    self.resumeAIForwardAfterIsolationRestored = false
-                    self.setAIReplyToPhone(true)
-                }
+                self.resumePendingGPTReturnIfReady()
                 if self.incomingVoicePending && self.embeddedVoiceBrowser.microphoneActive &&
                    (!self.isolatedChatGPTOutputEnabled ||
                     self.embeddedVoiceBrowser.isolatedOutputReady) {
@@ -586,14 +578,7 @@ final class AssistantModel: ObservableObject {
                    self.embeddedVoiceBrowser.isolatedMicrophoneReady {
                     self.onEmbeddedVoiceCapture(true)
                 }
-                if (self.resumeAIForwardAfterIsolationRestored || self.resumeAIForwardAfterMicrophoneRestored) &&
-                   self.liveVoiceActive && self.livePhoneState == "OFFHOOK" &&
-                   self.automaticAnswerAcknowledged && self.voiceRecoveryDeadline == nil &&
-                   self.aiReplyMonitorEnabled {
-                    self.resumeAIForwardAfterIsolationRestored = false
-                    self.resumeAIForwardAfterMicrophoneRestored = false
-                    self.setAIReplyToPhone(true)
-                }
+                self.resumePendingGPTReturnIfReady()
             } else if self.isolatedChatGPTOutputEnabled {
                 if self.aiReplyToPhoneEnabled {
                     self.setAIReplyToPhone(false)
@@ -799,16 +784,7 @@ final class AssistantModel: ObservableObject {
         if active {
             voiceStopCheckGeneration += 1
             if automaticAnswerAcknowledged { autoVoiceCaptureObserved = true }
-            if voiceRecoveryDeadline == nil && resumeAIForwardAfterVoicePause &&
-               automaticAnswerAcknowledged && livePhoneState == "OFFHOOK" &&
-               liveVoiceActive && aiReplyMonitorEnabled &&
-               embeddedVoiceBrowser.isolatedMicrophoneReady &&
-               (!isolatedChatGPTOutputEnabled ||
-                embeddedVoiceBrowser.isolatedOutputReady) {
-                resumeAIForwardAfterVoicePause = false
-                setAIReplyToPhone(true)
-                log(.info, .audio, "Voice 恢复采集，恢复已授权的 GPT 电话回传")
-            }
+            resumePendingGPTReturnIfReady()
             embeddedVoiceStatus = "WebKit 已采集麦克风；电话实测才能确认 GPT 听懂语音"
             if incomingVoicePending && incomingPreflightPassed &&
                embeddedVoiceBrowser.isolatedMicrophoneReady &&
@@ -834,7 +810,7 @@ final class AssistantModel: ObservableObject {
                 // the grace period. Restore only if the same Voice resumes.
                 if aiReplyToPhoneEnabled {
                     setAIReplyToPhone(false)
-                    resumeAIForwardAfterVoicePause = true
+                    resumeAIForwardAfterVoicePause = autoCallAudioRequested && automaticAnswerAcknowledged
                 }
                 // A 4-second grace period avoids treating a temporary mute,
                 // capture pause or WebKit hiccup as an ended Voice session.
@@ -880,18 +856,34 @@ final class AssistantModel: ObservableObject {
             log(.warn, .audio, "独立 GPT 输出或输入未满足安全条件，已暂停电话回传",
                 details: ["reason": outputSafe ? "ISOLATED_ROUTE_NOT_READY" : "VIDEO_AUDIO_LEAK_GUARD"])
         }
-        if voiceRecoveryDeadline == nil && resumeAIForwardAfterIsolationRestored && autoCallAudioRequested &&
-           automaticAnswerAcknowledged && liveVoiceActive && livePhoneState == "OFFHOOK" &&
-           aiReplyMonitorEnabled && chatGPTVoiceRouteEnabled &&
-           embeddedVoiceBrowser.microphoneActive && embeddedVoiceBrowser.isolatedMicrophoneReady &&
-           embeddedVoiceBrowser.isolatedOutputReady && isSystemOutputSafeForIsolatedReturn() {
-            setAIReplyToPhone(true)
-            if aiReplyToPhoneEnabled {
-                resumeAIForwardAfterIsolationRestored = false
-                log(.info, .audio, "GPT 独立输入输出重新核验通过，恢复本次自动通话回传",
-                    details: ["reason": "ISOLATED_RETURN_RECOVERED"])
-            }
-        }
+        resumePendingGPTReturnIfReady()
+    }
+
+    /// Readiness callbacks can arrive in either order. Keep the pending intent
+    /// until the actual stream accepts the route, not just until one callback fires.
+    private func resumePendingGPTReturnIfReady() {
+        guard useEmbeddedVoiceBrowser, !localFallbackForCurrentRing else { return }
+        let pending = resumeAIForwardAfterVoicePause || resumeAIForwardAfterIsolationRestored
+        guard pending else { return }
+        let ready = embeddedVoiceBrowser.microphoneActive && embeddedVoiceBrowser.isolatedMicrophoneReady &&
+            (!isolatedChatGPTOutputEnabled ||
+             (embeddedVoiceBrowser.isolatedOutputReady && isSystemOutputSafeForIsolatedReturn()))
+        guard VoiceReturnRecoveryPolicy.canResume(
+            pending: pending, automaticAudioRequested: autoCallAudioRequested,
+            acknowledged: automaticAnswerAcknowledged,
+            sameCall: !automaticAnswerSession.isEmpty && automaticAnswerSession == bridgeCursor.session &&
+                automaticOffhookSequence > 0 && automaticOffhookSequence == bridgeCursor.lastSequence,
+            connected: livePhoneState == "OFFHOOK", active: liveVoiceActive,
+            stopped: userStoppedReceptionForCall,
+            rebuilding: gptTransportRecovering || voiceRecoveryDeadline != nil,
+            monitorReady: aiReplyMonitorEnabled && chatGPTVoiceRouteEnabled, routeReady: ready
+        ) else { return }
+        if !aiReplyToPhoneEnabled { setAIReplyToPhone(true) }
+        guard aiReplyToPhoneEnabled else { return }
+        resumeAIForwardAfterVoicePause = false
+        resumeAIForwardAfterIsolationRestored = false
+        log(.info, .audio, "GPT 音频重新核验通过，已恢复本次通话回传",
+            details: ["reason": "GPT_RETURN_RECOVERED"])
     }
 
     /// At most one restart per auto-answered call. Keep the Android PCM stream
@@ -911,7 +903,6 @@ final class AssistantModel: ObservableObject {
         voiceStopCheckGeneration += 1
         resumeAIForwardAfterVoicePause = false
         resumeAIForwardAfterIsolationRestored = false
-        resumeAIForwardAfterMicrophoneRestored = false
         aiReplyToPhoneEnabled = false; aiReplyMonitorEnabled = false
         chatGPTVoiceRouteEnabled = false; liveVoiceMicrophoneEnabled = false
         voiceSessionPrepared = false; autoStartedWebVoiceForRing = false
@@ -949,9 +940,17 @@ final class AssistantModel: ObservableObject {
                     log(.info, .audio, "GPT 恢复后已检测到实际返回声音", details: ["stage": "GPT_RECOVERY_AUDIO_PRESENT"])
                 }
             } else {
+                let recoverySession = voiceSessionID
+                let recoveryStart = voiceRecoveryStartedAt
                 embeddedVoiceBrowser.healthCheck { [weak self] in
-                    guard let self else { return false }
-                    return self.voiceRecoveryDeadline != nil && self.prepareAutomaticGPTOutput()
+                    guard let self, self.voiceSessionID == recoverySession,
+                          self.voiceRecoveryStartedAt == recoveryStart,
+                          self.voiceRecoveryDeadline != nil,
+                          !self.userStoppedReceptionForCall, !self.gptTransportRecovering,
+                          self.automaticAnswerAcknowledged, self.livePhoneState == "OFFHOOK",
+                          self.automaticAnswerSession == self.bridgeCursor.session,
+                          self.automaticOffhookSequence == self.bridgeCursor.lastSequence else { return false }
+                    return self.prepareAutomaticGPTOutput()
                 }
             }
             return
@@ -986,6 +985,7 @@ final class AssistantModel: ObservableObject {
                 if isolatedChatGPTOutputEnabled {
                     embeddedVoiceBrowser.routeCurrentVoiceAudioIfNeeded()
                 }
+                resumePendingGPTReturnIfReady()
                 checkGPTRecovery()
             }
             return
@@ -1137,12 +1137,19 @@ final class AssistantModel: ObservableObject {
               livePhoneState == "OFFHOOK" &&
               embeddedVoiceBrowser.voiceSessionActuallyEnded &&
               !autoHangupAttempted, voiceRecoveryDeadline == nil else { return }
+        guard scheduledVoiceEndGeneration != voiceStopCheckGeneration else { return }
         voiceStopCheckGeneration += 1
         let generation = voiceStopCheckGeneration
+        scheduledVoiceEndGeneration = generation
         autoCallStatus = "Voice 已停止采集；正在确认是否结束电话（4 秒保护）"
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard let self else { return }
+            defer {
+                if self.scheduledVoiceEndGeneration == generation {
+                    self.scheduledVoiceEndGeneration = nil
+                }
+            }
             guard self.voiceStopCheckGeneration == generation,
                   self.automaticAnswerAcknowledged,
                   self.livePhoneState == "OFFHOOK", self.voiceRecoveryDeadline == nil else { return }
@@ -1155,6 +1162,15 @@ final class AssistantModel: ObservableObject {
         }
     }
 
+    private func isCurrentAutomaticHangup(_ id: UUID, session: String, sequence: Int) -> Bool {
+        autoHangupRequestID == id && !userStoppedReceptionForCall &&
+            automaticAnswerAcknowledged && automaticAnswerSession == session &&
+            automaticOffhookSequence == sequence &&
+            AutomaticHangupPolicy.matchesConnectedCall(
+                state: livePhoneState, session: bridgeCursor.session, sequence: bridgeCursor.lastSequence,
+                expectedSession: session, expectedSequence: sequence)
+    }
+
     private func requestAutomaticHangup(reason: String) {
         guard AutomaticHangupPolicy.mayRequest(
             userStoppedReception: userStoppedReceptionForCall,
@@ -1165,9 +1181,11 @@ final class AssistantModel: ObservableObject {
             offhookSequence: automaticOffhookSequence,
             answerSession: automaticAnswerSession,
             currentBridgeSession: bridgeCursor.session
-        ) else {
+        ), automaticOffhookSequence == bridgeCursor.lastSequence else {
             return
         }
+        let requestID = UUID()
+        autoHangupRequestID = requestID
         autoHangupBusy = true
         autoHangupAttempted = true
         let expectedSession = automaticAnswerSession
@@ -1179,18 +1197,28 @@ final class AssistantModel: ObservableObject {
             details: ["trigger": reason, "guard": "AUTO_ANSWER_SESSION_SEQUENCE"])
         Task { [weak self] in
             guard let self else { return }
+            defer {
+                if self.autoHangupRequestID == requestID {
+                    self.autoHangupRequestID = nil
+                    self.autoHangupBusy = false
+                }
+            }
+            guard self.isCurrentAutomaticHangup(requestID, session: expectedSession,
+                sequence: expectedSequence) else { return }
             if self.useShizukuWiFi {
-                defer { self.autoHangupBusy = false }
-                guard self.automaticAnswerAcknowledged, self.livePhoneState == "OFFHOOK",
-                      self.automaticAnswerSession == expectedSession,
-                      self.automaticOffhookSequence == expectedSequence,
-                      let transport = self.shizukuTransport else { return }
+                guard let transport = self.shizukuTransport else { return }
                 do {
                     let (status, data) = try await transport.request("/call/hangup", method: "POST", session: expectedSession, sequence: expectedSequence)
+                    guard self.isCurrentAutomaticHangup(requestID, session: expectedSession,
+                        sequence: expectedSequence) else { return }
                     let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                     self.autoCallStatus = status == 200 && result?["result"] as? String == "hangup_requested"
                         ? "Shizuku 自动挂断请求成功" : "Shizuku 自动挂断未确认"
-                } catch { self.autoCallStatus = "Shizuku 自动挂断请求失败" }
+                } catch {
+                    guard self.isCurrentAutomaticHangup(requestID, session: expectedSession,
+                        sequence: expectedSequence) else { return }
+                    self.autoCallStatus = "Shizuku 自动挂断请求失败"
+                }
                 return
             }
             var link = existingLink
@@ -1208,17 +1236,14 @@ final class AssistantModel: ObservableObject {
                         ADBInspector.closeBridge(at: adb, link: link)
                     }
                 }
-                self.autoHangupBusy = false
             }
             // Never send a termination request for a call which has already
             // changed on Mac, or after losing its original Android session.
-            guard self.automaticAnswerAcknowledged,
-                  self.livePhoneState == "OFFHOOK",
-                  self.automaticAnswerSession == expectedSession,
-                  self.automaticOffhookSequence == expectedSequence,
-                  let link,
+            guard self.isCurrentAutomaticHangup(requestID, session: expectedSession,
+                sequence: expectedSequence) else { return }
+            guard let link,
                   let url = URL(string: "http://127.0.0.1:\(link.localPort)/call/hangup") else {
-                self.autoCallStatus = "自动挂断已取消：手机通话或连接状态已改变"
+                self.autoCallStatus = "自动挂断未确认：手机连接不可用"
                 return
             }
             var request = URLRequest(url: url)
@@ -1241,21 +1266,18 @@ final class AssistantModel: ObservableObject {
                 if status == 200 && json?["result"] as? String == "hangup_requested" {
                     result = "HANGUP_REQUESTED"
                 } else {
-                    result = await Task.detached(priority: .userInitiated) {
-                        ADBInspector.hangupCall(at: adb)
-                    }.value
+                    result = "HANGUP_HTTP_REJECTED"
                 }
             } catch {
-                result = await Task.detached(priority: .userInitiated) {
-                    ADBInspector.hangupCall(at: adb)
-                }.value
+                // Never fall back to an unguarded system end-call command.
+                result = "HANGUP_HTTP_UNAVAILABLE"
             }
-            self.log(result.contains("SUCCESS") || result == "HANGUP_REQUESTED" ||
-                     result == "ENDCALL_KEY_SENT_UNCONFIRMED" ? .info : .warn,
+            guard self.isCurrentAutomaticHangup(requestID, session: expectedSession,
+                sequence: expectedSequence) else { return }
+            self.log(result == "HANGUP_REQUESTED" ? .info : .warn,
                      .call, "手机端 Voice 自动挂断结果",
                      details: ["result": result, "trigger": reason])
-            if result.contains("SUCCESS") || result == "HANGUP_REQUESTED" ||
-               result == "ENDCALL_KEY_SENT_UNCONFIRMED" {
+            if result == "HANGUP_REQUESTED" {
                 self.autoCallStatus = "已向手机发送挂断请求，等待 Android 确认 IDLE"
                 if self.liveVoiceActive || self.liveVoiceStarting {
                     self.stopLiveVoice()
@@ -1544,7 +1566,6 @@ final class AssistantModel: ObservableObject {
             autoVoiceCaptureObserved = false
             resumeAIForwardAfterVoicePause = false
             resumeAIForwardAfterIsolationRestored = false
-            resumeAIForwardAfterMicrophoneRestored = false
             autoCallState.reset()
             voiceSessionPrepared = false
             incomingVoicePending = false
@@ -1654,14 +1675,14 @@ final class AssistantModel: ObservableObject {
                       !previousObservedPhoneState.isEmpty
         previousObservedPhoneState = state
         if state == "RINGING" {
-            autoHangupBusy = false
-            autoHangupAttempted = false
             if !voiceSessionPrepared {
                 beginOnDemandVoiceForRinging()
             }
         }
         if newIdle {
-                answerCallBusy = false
+            answerRequestID = nil
+            autoHangupRequestID = nil
+            answerCallBusy = false
             // A phone can report IDLE before the audio stream's end callback.
             // Close only sessions our app acknowledged as auto-answered;
             // a manually opened ChatGPT tab is otherwise left alone.
@@ -1683,7 +1704,6 @@ final class AssistantModel: ObservableObject {
             autoHangupAttempted = false
             resumeAIForwardAfterVoicePause = false
             resumeAIForwardAfterIsolationRestored = false
-            resumeAIForwardAfterMicrophoneRestored = false
             incomingVoicePending = false
             observedRingingSession = ""
             observedRingingSequence = 0
@@ -1714,7 +1734,10 @@ final class AssistantModel: ObservableObject {
             }
             autoCallStatus = autoCallEnabled ? "待机 · 来电时启动 Voice" : "待机 · 自动接听已关闭"
         } else if state == "OFFHOOK" && automaticAnswerAcknowledged &&
-                  bridgeCursor.session == automaticAnswerSession {
+                  CallAnswerReplyPolicy.matches(state: state, session: bridgeCursor.session,
+                    sequence: bridgeCursor.lastSequence, ringSession: automaticAnswerSession,
+                    ringSequence: observedRingingSequence),
+                  observedRingingSession == automaticAnswerSession {
             automaticOffhookSequence = bridgeCursor.lastSequence
             if !embeddedVoiceCaptureActive && autoVoiceCaptureObserved &&
                embeddedVoiceBrowser.voiceSessionActuallyEnded {
@@ -1754,9 +1777,14 @@ final class AssistantModel: ObservableObject {
             isolationEnabled: isolatedChatGPTOutputEnabled,
             isolatedMediaRouted: embeddedVoiceBrowser.isolatedOutputReady
         )
+        let matchesObservedRing = observedRingingSession == bridgeCursor.session &&
+            CallAnswerReplyPolicy.matches(state: state, session: bridgeCursor.session,
+                sequence: bridgeCursor.lastSequence, ringSession: observedRingingSession,
+                ringSequence: observedRingingSequence)
         let armed = autoCallEnabled && voiceSessionPrepared && browserReady &&
             automaticVoiceReadinessIssues().isEmpty && !adbInstalling &&
-            (state != "OFFHOOK" || automaticAnswerAcknowledged || (!useShizukuWiFi && automaticAnswerRequested))
+            (state != "OFFHOOK" || (matchesObservedRing &&
+                (automaticAnswerAcknowledged || (!useShizukuWiFi && automaticAnswerRequested))))
         let action = autoCallState.update(state: state, armed: armed)
         switch action {
         case .answerIncoming:
@@ -1804,19 +1832,26 @@ final class AssistantModel: ObservableObject {
         bridgeTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.bridgeTimer != nil else { return }
-                self.autoInspectADBIfNeeded()
-                self.autoDiscoverWiFiCompanionIfNeeded()
+                if self.useShizukuWiFi {
+                    self.autoDiscoverWiFiCompanionIfNeeded()
+                } else {
+                    self.autoInspectADBIfNeeded()
+                }
                 self.pollLiveBridge()
                 self.refreshPendingBlackHoleInstall()
                 self.checkEmbeddedVoiceHealth()
                 self.checkIsolatedReturnSafety()
-                self.drainCallWebhookIfNeeded()
                 self.expirePendingWebhookRestore()
-                self.maintainRecordingsIfNeeded()
-                self.maintainUpdateBackupsIfNeeded()
+                if Date() >= self.nextIdleMaintenanceAt {
+                    self.nextIdleMaintenanceAt = Date().addingTimeInterval(5)
+                    self.drainCallWebhookIfNeeded()
+                    self.maintainRecordingsIfNeeded()
+                    self.maintainUpdateBackupsIfNeeded()
+                }
                 self.checkIdleOwnedVoiceCleanup()
             }
         }
+        bridgeTimer?.tolerance = 0.1
         // Never race two independent "adb devices" launches on startup.
         // Bridge connection begins once the initial authorized-device scan
         // returns, after the Android monitor gets one bounded warm-up.
@@ -1826,7 +1861,6 @@ final class AssistantModel: ObservableObject {
             pollLiveBridge()
         }
     }
-
 
 
     private func checkIdleOwnedVoiceCleanup() {
@@ -1879,26 +1913,18 @@ final class AssistantModel: ObservableObject {
     /// deliberately long while live calls are streaming.
 
 
-
-
     /// Save locally in macOS Keychain, never in UserDefaults or diagnostics.
     /// Forwarding cannot begin until the user separately grants RECEIVE_SMS
     /// on Android. If the phone is connected, also attempt an explicit sync.
-
-
 
 
     /// One quick, non-invasive diagnostic. Does not modify Android state or
     /// restart global ADB, and does not expose raw device identifiers.
 
 
-
-
     /// When the Android foreground monitor is stale, request a bounded,
     /// permission-preserving wake instead of waiting for a user to reopen it.
     /// The Companion's explicit "stop listening" preference is respected.
-
-
 
 
     /// Existing phone-event decoder is shared by HTTP and shell-file paths,
@@ -1940,7 +1966,10 @@ final class AssistantModel: ObservableObject {
             autoStartedWebVoiceForRing = false
             automaticAnswerRequested = false
             automaticAnswerAcknowledged = false
+            automaticAnswerSession = ""
+            automaticOffhookSequence = 0
             autoVoiceCaptureObserved = false
+            autoHangupRequestID = nil
             autoHangupBusy = false
             autoHangupAttempted = false
             answerRequestID = nil
@@ -1971,7 +2000,7 @@ final class AssistantModel: ObservableObject {
             observedConnectionUptime = nil
             estimatedConnectionUptime = nil
         }
-        livePhoneState = snapshot.state
+        if livePhoneState != snapshot.state { livePhoneState = snapshot.state }
         liveBridgeLastSync = Date()
         if let granted = snapshot.answerPermissionGranted,
            lastAndroidAnswerPermission != granted {
@@ -2026,33 +2055,41 @@ final class AssistantModel: ObservableObject {
             }
         }
         if source == "WIFI_DIRECT" {
-            wifiDirectActive = true
-            isShizukuReady = snapshot.shizukuReady == true
-            shizukuAudioReady = snapshot.shizukuAudioReady == true
+            if !wifiDirectActive { wifiDirectActive = true }
+            let shizuku = snapshot.shizukuReady == true
+            let audioReady = snapshot.shizukuAudioReady == true
+            if isShizukuReady != shizuku { isShizukuReady = shizuku }
+            if shizukuAudioReady != audioReady { shizukuAudioReady = audioReady }
             let readiness = String(isShizukuReady) + "|" + String(shizukuAudioReady)
             if readiness != lastWiFiReadinessLog {
                 lastWiFiReadinessLog = readiness
                 log(.info, .call, "无线音频就绪状态变化", details: [
                     "shizuku": String(isShizukuReady), "audio": String(shizukuAudioReady)])
             }
+            let pairStatus: String
             if shizukuAudioReady {
-                wifiPairStatus = "安全 Wi-Fi 与 Shizuku 音频已就绪"
+                pairStatus = "安全 Wi-Fi 与 Shizuku 音频已就绪"
             } else if snapshot.shizukuAudioStartupStage == "MANAGER_REQUIRED" {
-                wifiPairStatus = "Shizuku 音频启动失败；打开手机 Shizuku 后返回 Companion，必要时手动重新授权"
+                pairStatus = "Shizuku 音频启动失败；打开手机 Shizuku 后返回 Companion，必要时手动重新授权"
             } else if snapshot.shizukuAudioStartupStage == "PROBE_FAILED" {
-                wifiPairStatus = "Shizuku 已绑定；音频能力检测未通过，请导出诊断"
+                pairStatus = "Shizuku 已绑定；音频能力检测未通过，请导出诊断"
             } else {
-                wifiPairStatus = "安全 Wi-Fi 已连接；等待手机 Shizuku 音频服务"
+                pairStatus = "安全 Wi-Fi 已连接；等待手机 Shizuku 音频服务"
             }
+            if wifiPairStatus != pairStatus { wifiPairStatus = pairStatus }
         }
         reactToAutomaticCallState(snapshot.state)
         if source == "WIFI_DIRECT" { tryPendingWebhookRestore() }
-        adbTransportHealth = source == "WIFI_DIRECT" ? "Shizuku Wi-Fi 模式不使用 ADB" : "ADB 已授权"
-        adbShellHealth = source == "WIFI_DIRECT" ? "手机端 Shizuku" : "命令正常"
-        adbForwardHealth = source == "WIFI_DIRECT" ? "TLS 局域网通道" : (source == "ADB_FILE" ? "HTTP 备用路径" : "工作正常")
-        adbBridgeHealthDetail = source == "ADB_FILE"
+        let transportHealth = source == "WIFI_DIRECT" ? "Shizuku Wi-Fi 模式不使用 ADB" : "ADB 已授权"
+        let shellHealth = source == "WIFI_DIRECT" ? "手机端 Shizuku" : "命令正常"
+        let forwardHealth = source == "WIFI_DIRECT" ? "TLS 局域网通道" : (source == "ADB_FILE" ? "HTTP 备用路径" : "工作正常")
+        let bridgeDetail = source == "ADB_FILE"
             ? "HTTP 连接暂不可靠，已使用 ADB 私有状态快照"
             : (source == "WIFI_DIRECT" ? "Wi-Fi 局域网极速直连中" : "HTTP 状态桥接正常")
+        if adbTransportHealth != transportHealth { adbTransportHealth = transportHealth }
+        if adbShellHealth != shellHealth { adbShellHealth = shellHealth }
+        if adbForwardHealth != forwardHealth { adbForwardHealth = forwardHealth }
+        if adbBridgeHealthDetail != bridgeDetail { adbBridgeHealthDetail = bridgeDetail }
         if bridgeConsecutiveFailures > 0 {
             log(.info, .call, "电话状态同步已恢复",
                 details: ["failedAttempts": "\(bridgeConsecutiveFailures)",
@@ -2060,17 +2097,16 @@ final class AssistantModel: ObservableObject {
         }
         resetBridgeRetry()
         startupBridgeGraceUntil = .distantPast
+        let bridgeStatus: String
         if source == "WIFI_DIRECT" {
-            connectionTransport = "WIFI_DIRECT"
-            wifiDirectActive = true
-            liveBridgeStatus = shizukuAudioReady ? "Shizuku 安全 Wi-Fi · 状态与音频就绪" : "Shizuku 安全 Wi-Fi · 音频服务等待中"
+            bridgeStatus = shizukuAudioReady ? "Shizuku 安全 Wi-Fi · 状态与音频就绪" : "Shizuku 安全 Wi-Fi · 音频服务等待中"
         } else if source == "ADB_HTTP" {
-            connectionTransport = "ADB_HTTP"
-            liveBridgeStatus = "已连接 · USB ADB HTTP 自动同步"
+            bridgeStatus = "已连接 · USB ADB HTTP 自动同步"
         } else {
-            connectionTransport = "ADB_FILE"
-            liveBridgeStatus = "已连接 · ADB 私有状态快照"
+            bridgeStatus = "已连接 · ADB 私有状态快照"
         }
+        if connectionTransport != source { connectionTransport = source }
+        if liveBridgeStatus != bridgeStatus { liveBridgeStatus = bridgeStatus }
     }
 
     private func pollPrivateSnapshot(generation: Int) {
@@ -2148,7 +2184,6 @@ final class AssistantModel: ObservableObject {
                         previousSequence: self.bridgeCursor.lastSequence) else {
                         throw URLError(.badServerResponse)
                     }
-                    self.resetBridgeRetry()
                     self.applyBridgeSnapshot(snapshot, source: "WIFI_DIRECT")
                     self.bridgeBusy = false
                 } catch {
@@ -2496,7 +2531,6 @@ final class AssistantModel: ObservableObject {
                     self.voiceRecoveryDeadline = nil
                     self.resumeAIForwardAfterVoicePause = false
                     self.resumeAIForwardAfterIsolationRestored = false
-                    self.resumeAIForwardAfterMicrophoneRestored = false
                     self.aiReplyToPhoneEnabled = false
                     self.aiReplyMonitorEnabled = false
                     self.chatGPTVoiceRouteEnabled = false
@@ -2708,9 +2742,9 @@ final class AssistantModel: ObservableObject {
                     self.aiReplyReturnStatus = "电话音频已结束，GPT 回复路由已释放"
                     self.liveVoiceStatus = "实时语音已停止（\(reason)）"
                     self.voiceStream = nil
-                    // The Android helper also enforces a bounded session timeout,
-                    // so restore global sound output even without an IDLE event.
-                    self.restoreAutomaticGPTOutput()
+                    // A terminated PCM session must release app-owned input
+                    // and output even if the status bridge has not reported IDLE.
+                    self.restoreAutomaticGPTOutput(forceInput: true)
                     // Resume anonymous call-state synchronization without
                     // rebuilding the ADB connection unnecessarily.
                     self.pollLiveBridge()
@@ -2776,7 +2810,6 @@ final class AssistantModel: ObservableObject {
               !enabled || (!gptTransportRecovering && !userStoppedReceptionForCall) else { return }
         if !enabled {
             resumeAIForwardAfterIsolationRestored = false
-            resumeAIForwardAfterMicrophoneRestored = false
             resumeAIForwardAfterVoicePause = false
         }
         if enabled && useEmbeddedVoiceBrowser && isolatedChatGPTOutputEnabled &&
@@ -2855,7 +2888,12 @@ final class AssistantModel: ObservableObject {
     /// Explicit dashboard stop: halt this reception without hanging up
     /// the cellular call or changing the next-call automation preference.
     func stopReceptionForCurrentCall() {
-        guard liveVoiceActive || liveVoiceStarting else { return }
+        guard liveVoiceActive || liveVoiceStarting ||
+              livePhoneState == "RINGING" || livePhoneState == "OFFHOOK" else { return }
+        answerRequestID = nil
+        answerCallBusy = false
+        autoHangupRequestID = nil
+        autoHangupBusy = false
         userStoppedReceptionForCall = true
         voiceStopCheckGeneration += 1
         incomingVoicePending = false
@@ -2892,7 +2930,6 @@ final class AssistantModel: ObservableObject {
         voiceRecovery = VoiceRecoveryPolicy()
         autoCallAudioRequested = false
         resumeAIForwardAfterIsolationRestored = false
-        resumeAIForwardAfterMicrophoneRestored = false
         resumeAIForwardAfterVoicePause = false
         if interrupted || ((localReceptionEnabled || localFallbackForCurrentRing) && (liveVoiceActive || liveVoiceStarting)) {
             stopLiveVoice()
@@ -2911,7 +2948,6 @@ final class AssistantModel: ObservableObject {
         gptTransportRecovering = false
         voiceRecoveryDeadline = nil
         resumeAIForwardAfterIsolationRestored = false
-        resumeAIForwardAfterMicrophoneRestored = false
         resumeAIForwardAfterVoicePause = false
         if (localReceptionEnabled || localFallbackForCurrentRing) && (livePhoneState == "RINGING" || livePhoneState == "OFFHOOK") {
             localAudioAttemptedForRing = true
@@ -3260,9 +3296,6 @@ final class AssistantModel: ObservableObject {
     }
 
 
-
-
-
     /// Embedded APK metadata is generated from Android build.gradle.kts
     /// during packaging and validated against the actual APK in CI.
 
@@ -3270,78 +3303,79 @@ final class AssistantModel: ObservableObject {
     @Published var installedCompanionVersion = "尚未查询"
 
 
-
-
-
-
-
-
-
-
-
-    /// Hangs up the current active or ringing call.
-    /// Can be called manually from the UI or shortcuts, or automatically.
+    /// Manual hangup or rejection, bound to the current authenticated event.
+    /// Never issue a second, unguarded system command after an uncertain reply.
     func hangupCurrentCall() {
-        log(.info, .call, "用户触发挂断电话")
-        autoCallStatus = "正在挂断当前电话……"
-
-        // Immediately stop live voice and restore system audio
-        if liveVoiceActive || liveVoiceStarting {
-            stopLiveVoice()
-        }
-        restoreAutomaticGPTOutput(forceInput: true, userRequested: false)
-
-        let path = selectedADBPath
-        let existingLink = bridgeLink
+        let expectedState = livePhoneState
         let expectedSession = bridgeCursor.session
         let expectedSequence = bridgeCursor.lastSequence
-
+        guard ["OFFHOOK", "RINGING"].contains(expectedState),
+              !expectedSession.isEmpty, expectedSequence > 0 else {
+            autoCallStatus = "电话状态未确认，请在手机上操作"
+            return
+        }
+        let endpoint = expectedState == "RINGING" ? "/call/reject" : "/call/hangup"
+        let wifi = useShizukuWiFi
+        let path = selectedADBPath
+        let existingLink = bridgeLink
+        let transport = shizukuTransport
+        let stillCurrent: (AssistantModel) -> Bool = { model in
+            model.useShizukuWiFi == wifi && model.livePhoneState == expectedState &&
+                model.bridgeCursor.session == expectedSession && model.bridgeCursor.lastSequence == expectedSequence
+        }
+        stopReceptionForCurrentCall()
+        autoCallStatus = "正在结束当前电话……"
         Task { [weak self] in
-            guard let self else { return }
-
-            if self.useShizukuWiFi {
-                guard let transport = self.shizukuTransport, !expectedSession.isEmpty, expectedSequence > 0 else {
-                    self.autoCallStatus = "安全 Wi-Fi 尚未连接"; return
+            guard let self, stillCurrent(self) else { return }
+            var temporaryLink: ADBBridgeLink?
+            defer {
+                if let link = temporaryLink {
+                    Task.detached(priority: .utility) { ADBInspector.closeBridge(at: path, link: link) }
                 }
-                do {
-                    let (status, data) = try await transport.request("/call/hangup", method: "POST", session: expectedSession, sequence: expectedSequence)
-                    let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                    self.autoCallStatus = status == 200 && result?["result"] as? String == "hangup_requested"
-                        ? "Shizuku 挂断请求成功" : "Shizuku 挂断未确认（HTTP \(status)）"
-                } catch { self.autoCallStatus = "Shizuku 挂断请求失败" }
-                self.pollLiveBridge()
-                return
             }
-
-            // 1. Try HTTP hangup via ADB forward if link is available
-            if let link = existingLink, let url = URL(string: "http://127.0.0.1:\(link.localPort)/call/hangup") {
-                var request = URLRequest(url: url)
-                request.httpMethod = "POST"
-                request.timeoutInterval = 2
-                request.setValue(link.token, forHTTPHeaderField: "X-SIMAI-Token")
-                request.setValue(expectedSession, forHTTPHeaderField: "X-SIMAI-Expected-Session")
-                request.setValue(String(expectedSequence), forHTTPHeaderField: "X-SIMAI-Expected-Sequence")
-                request.setValue("0", forHTTPHeaderField: "Content-Length")
-                _ = try? await URLSession.shared.data(for: request)
+            do {
+                let status: Int
+                let data: Data
+                if wifi {
+                    guard let transport else { throw URLError(.notConnectedToInternet) }
+                    (status, data) = try await transport.request(endpoint, method: "POST", session: expectedSession, sequence: expectedSequence)
+                } else {
+                    if existingLink == nil {
+                        temporaryLink = await Task.detached(priority: .utility) {
+                            ADBInspector.openBridge(at: path)
+                        }.value.link
+                    }
+                    guard stillCurrent(self) else { return }
+                    guard let link = existingLink ?? temporaryLink,
+                          let url = URL(string: "http://127.0.0.1:\(link.localPort)\(endpoint)") else {
+                        throw URLError(.notConnectedToInternet)
+                    }
+                    var request = URLRequest(url: url)
+                    request.httpMethod = "POST"
+                    request.timeoutInterval = 3
+                    request.setValue(link.token, forHTTPHeaderField: "X-SIMAI-Token")
+                    request.setValue(expectedSession, forHTTPHeaderField: "X-SIMAI-Expected-Session")
+                    request.setValue(String(expectedSequence), forHTTPHeaderField: "X-SIMAI-Expected-Sequence")
+                    request.setValue("0", forHTTPHeaderField: "Content-Length")
+                    let config = URLSessionConfiguration.ephemeral
+                    config.connectionProxyDictionary = [:]
+                    let session = URLSession(configuration: config)
+                    defer { session.invalidateAndCancel() }
+                    let (body, response) = try await session.data(for: request)
+                    status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    data = body
+                }
+                guard stillCurrent(self) else { return }
+                let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                self.autoCallStatus = status == 200 && result?["result"] as? String == "hangup_requested"
+                    ? "已请求挂断，等待手机确认" : "挂断未确认，请在手机上操作"
+            } catch {
+                guard stillCurrent(self) else { return }
+                self.autoCallStatus = "挂断请求失败，请在手机上操作"
             }
-
-            // 2. Perform ADB shell hangup (cmd telecom end-call / telecom end-call / keyevent 6)
-            let result = await Task.detached(priority: .userInitiated) {
-                ADBInspector.hangupCall(at: path)
-            }.value
-
-            await MainActor.run {
-                self.log(.info, .call, "已执行挂断电话指令", details: ["result": result])
-                self.autoCallStatus = "已向手机发送挂断指令（\(result)）"
-                self.pollLiveBridge()
-            }
+            self.pollLiveBridge()
         }
     }
-
-
-
-
-
 
     /// Separate opt-in action because uninstall permanently removes companion app data.
 

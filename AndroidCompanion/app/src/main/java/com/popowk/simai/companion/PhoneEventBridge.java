@@ -730,12 +730,13 @@ final class PhoneEventBridge {
             return;
         }
 
-        if (first.startsWith("POST /call/hangup HTTP/1.")) {
-            // Only a previously accepted, tracked call can be terminated.
-            // The Mac must supply the current Android bridge session and
-            // exact OFFHOOK sequence from its authenticated status snapshot.
-            // This prevents a delayed Voice-ended request from hanging up
-            // a newer/unrelated call after a bridge or phone-state change.
+        if (first.startsWith("POST /call/hangup HTTP/1.") ||
+                first.startsWith("POST /call/reject HTTP/1.")) {
+            // Automatic and manual hangup require an exact OFFHOOK identity.
+            // Explicit rejection uses a separate endpoint and exact RINGING identity.
+            final boolean rejecting = first.startsWith("POST /call/reject HTTP/1.");
+            final int requiredPhoneState = rejecting ? TelephonyManager.CALL_STATE_RINGING :
+                    TelephonyManager.CALL_STATE_OFFHOOK;
             if (contentLength > 0 || expectedSequence <= 0 ||
                     expectedSession.isEmpty()) {
                 reply(client, 400, "{\"error\":\"missing_call_guard\"}");
@@ -753,12 +754,10 @@ final class PhoneEventBridge {
                         context.getSystemService(Context.TELECOM_SERVICE);
                 boolean canHangup = false;
                 synchronized (this) {
-                    if (active && session.equals(expectedSession) &&
-                            sequence == expectedSequence && "OFFHOOK".equals(lastState) &&
-                            phone != null && telecom != null &&
-                            phone.getCallState() == TelephonyManager.CALL_STATE_OFFHOOK) {
-                        canHangup = true;
-                    }
+                    canHangup = phone != null && telecom != null &&
+                            CallTerminationPolicy.matches(active, session, sequence, lastState,
+                                    expectedSession, expectedSequence, rejecting,
+                                    phone.getCallState() == requiredPhoneState);
                 }
                 if (!canHangup) {
                     reply(client, 409, "{\"error\":\"call_changed_or_not_active\"}");
@@ -771,6 +770,17 @@ final class PhoneEventBridge {
                         reply(client, 200, "{\"ok\":true,\"result\":\"hangup_requested\"}");
                         return;
                     }
+                }
+                // A privileged request may have changed the actual call even
+                // without a success reply. Recheck before trying another API.
+                synchronized (this) {
+                    canHangup = CallTerminationPolicy.matches(active, session, sequence, lastState,
+                            expectedSession, expectedSequence, rejecting,
+                            phone.getCallState() == requiredPhoneState);
+                }
+                if (!canHangup) {
+                    reply(client, 409, "{\"error\":\"call_changed_or_not_active\"}");
+                    return;
                 }
                 // Android 13 exposes this permission-gated legacy API.
                 // OEM restrictions and emergency call protection still apply.
