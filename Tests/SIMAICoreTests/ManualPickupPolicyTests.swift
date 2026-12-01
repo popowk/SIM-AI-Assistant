@@ -26,6 +26,7 @@ final class ManualPickupPolicyTests: XCTestCase {
 
     func testAllowsOnlyImmediatelyFollowingOffhookForTrackedRing() {
         XCTAssertTrue(matches())
+        XCTAssertTrue(matches(sequence: Int.max, ringSequence: Int.max - 1))
         XCTAssertFalse(matches(sequence: 10))
         XCTAssertFalse(matches(sequence: 12))
     }
