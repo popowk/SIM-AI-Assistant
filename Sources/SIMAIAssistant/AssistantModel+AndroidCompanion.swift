@@ -197,7 +197,8 @@ extension AssistantModel {
                     // App replacement may restart the Android listener. Keep
                     // the paired TLS credentials; only re-discover the same phone.
                     self.wifiDirectActive = false
-                    self.shizukuAudioReady = false
+                    // phoneAudioTransportReady also requires wifiDirectActive;
+                    // the next authenticated snapshot refreshes this private state.
                     self.isShizukuReady = false
                     self.connectionTransport = "DISCONNECTED"
                     self.liveBridgeStatus = "APK 已更新，正在重新连接手机……"
