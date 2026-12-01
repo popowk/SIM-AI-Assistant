@@ -3096,7 +3096,7 @@ final class AssistantModel: ObservableObject {
             localCaptureStatus = automaticCapture ? "等待自动录音 / 转写" : "等待本次录音授权"
         } else if localEngine != nil {
             localCaptureStatus = localSendTranscript && validWebhook == nil
-                ? "飞书地址未配置；不发送文字"
+                ? "Webhook 地址未配置；不发送文字"
                 : "未开启录音或文字推送"
         }
         let stream = PhoneAudioStream(physicalMonitorOutput: UInt32(selectedVoiceMonitorOutputID),
