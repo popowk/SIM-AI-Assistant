@@ -138,6 +138,7 @@ final class AssistantModel: ObservableObject {
     let maxPollFailuresBeforeDisconnect: Int = 3
 
     @Published var answerCallBusy = false
+    private var answerRequestID: UUID?
     @Published var answerCallStatus = ""
     @Published var autoCallEnabled =
         UserDefaults.standard.object(forKey: "SIMAI_AUTO_CALL") as? Bool ?? true
@@ -1942,6 +1943,7 @@ final class AssistantModel: ObservableObject {
             autoVoiceCaptureObserved = false
             autoHangupBusy = false
             autoHangupAttempted = false
+            answerRequestID = nil
             answerCallBusy = false
 
             // No time-based answer before the voice engine is ready.
@@ -2969,10 +2971,9 @@ final class AssistantModel: ObservableObject {
 
     /// Require same Android ring before acknowledging a private-file request.
     private func recordPrivateAutomaticAnswer(expectedSession: String, expectedSequence: Int, viaWiFi: Bool = false) -> Bool {
-        guard bridgeCursor.session == expectedSession,
-              (livePhoneState == "RINGING" && bridgeCursor.lastSequence == expectedSequence) ||
-              (livePhoneState == "OFFHOOK" && bridgeCursor.lastSequence == expectedSequence + 1)
-              else { return false }
+        guard CallAnswerReplyPolicy.matches(state: livePhoneState, session: bridgeCursor.session,
+            sequence: bridgeCursor.lastSequence, ringSession: expectedSession,
+            ringSequence: expectedSequence) else { return false }
         automaticAnswerRequested = true
         automaticAnswerAcknowledged = true
         automaticAnswerSession = expectedSession
@@ -2991,6 +2992,12 @@ final class AssistantModel: ObservableObject {
     /// User-authorized phone-answer request (manually or automatically). The Android
     /// Companion re-checks its own call state, refuses all non-ringing calls,
     /// and requires separate ANSWER_PHONE_CALLS permission.
+    private func isCurrentAnswerRequest(_ requestID: UUID, session: String, sequence: Int) -> Bool {
+        answerRequestID == requestID && CallAnswerReplyPolicy.matches(
+            state: livePhoneState, session: bridgeCursor.session, sequence: bridgeCursor.lastSequence,
+            ringSession: session, ringSequence: sequence)
+    }
+
     func answerIncomingPhoneCall(automatic: Bool = false) {
         guard !answerCallBusy && !adbInstalling, livePhoneState == "RINGING",
               !bridgeCursor.session.isEmpty, bridgeCursor.lastSequence > 0 else { return }
@@ -3015,6 +3022,8 @@ final class AssistantModel: ObservableObject {
             autoHangupAttempted = false
             autoCallState.markAnswerAttempted()
         }
+        let requestID = UUID()
+        answerRequestID = requestID
         answerCallBusy = true
         answerCallStatus = "正在接听…"
         log(.info, .call, "已请求接听电话", details: ["mode": automatic ? "AUTO" : "MANUAL", "transport": useShizukuWiFi ? "WIFI" : "USB"])
@@ -3029,9 +3038,16 @@ final class AssistantModel: ObservableObject {
         let path = selectedADBPath
         Task { [weak self] in
             guard let self else { return }
+            defer {
+                if self.answerRequestID == requestID {
+                    self.answerRequestID = nil
+                    self.answerCallBusy = false
+                }
+            }
+            guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
+                sequence: expectedRingSequence) else { return }
 
             if self.useShizukuWiFi {
-                defer { self.answerCallBusy = false }
                 guard let transport = self.shizukuTransport,
                       self.bridgeCursor.session == expectedRingSession,
                       self.bridgeCursor.lastSequence == expectedRingSequence,
@@ -3041,6 +3057,8 @@ final class AssistantModel: ObservableObject {
                 }
                 do {
                     let (http, body) = try await transport.request("/call/answer", method: "POST", session: expectedRingSession, sequence: expectedRingSequence, manualAnswer: !automatic)
+                    guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
+                        sequence: expectedRingSequence) else { return }
                     let parsed = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
                     if http == 200 && parsed?["result"] as? String == "answer_requested" {
                         if automatic { _ = self.recordPrivateAutomaticAnswer(expectedSession: expectedRingSession, expectedSequence: expectedRingSequence, viaWiFi: true) }
@@ -3061,6 +3079,8 @@ final class AssistantModel: ObservableObject {
                         self.log(.warn, .call, "无线接听未确认", details: ["httpStatus": "\(http)", "reason": reason])
                     }
                 } catch {
+                    guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
+                        sequence: expectedRingSequence) else { return }
                     if automatic { self.automaticAnswerRequested = false }
                     self.answerCallStatus = "无线接听请求失败"
                     self.log(.warn, .call, "无线接听请求失败", details: ["diagnosis": (error as? WiFiControlError)?.rawValue ?? "UNKNOWN"])
@@ -3079,17 +3099,17 @@ final class AssistantModel: ObservableObject {
                         at: path, expectedSession: expectedRingSession,
                         expectedSequence: expectedRingSequence, expectedSerial: existingLink.serial)
                 }.value
+                guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
+                    sequence: expectedRingSequence) else { return }
                 self.log(.info, .call, "手机端广播接听回执", details: ["result": result])
                 if result == "ANSWER_FALLBACK_REQUESTED" {
                     _ = self.recordPrivateAutomaticAnswer(expectedSession: expectedRingSession,
                         expectedSequence: expectedRingSequence)
-                    self.answerCallBusy = false
                     return
                 }
                 if ["ANSWER_FALLBACK_PERMISSION_REQUIRED", "ANSWER_FALLBACK_RING_CHANGED",
                     "ANSWER_FALLBACK_WORKER_INACTIVE", "ANSWER_FALLBACK_IN_PROGRESS"].contains(result) {
                     self.automaticAnswerRequested = result == "ANSWER_FALLBACK_IN_PROGRESS"
-                    self.answerCallBusy = false
                     self.answerCallStatus = "手机接听状态：" + result
                     return
                 }
@@ -3101,9 +3121,17 @@ final class AssistantModel: ObservableObject {
                 ADBInspector.openBridge(at: path)
             }.value.link
             let temporaryLink = dedicated
+            defer {
+                if let disposable = temporaryLink {
+                    Task.detached(priority: .utility) {
+                        ADBInspector.closeBridge(at: path, link: disposable)
+                    }
+                }
+            }
+            guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
+                sequence: expectedRingSequence) else { return }
             guard let link = dedicated ?? existingLink else {
                 if automatic { self.automaticAnswerRequested = false }
-                self.answerCallBusy = false
                 self.answerCallStatus = "无法连接手机电话监听服务；请确认 Companion 已启动且只有一台已授权手机"
                 self.log(.warn, .system, "手动接听未建立手机桥接",
                          details: ["reason": "MANUAL_ANSWER_BRIDGE_UNAVAILABLE"])
@@ -3112,17 +3140,7 @@ final class AssistantModel: ObservableObject {
             self.log(.info, .call, "已选择接听专用 ADB 转发通道",
                      details: ["diagnosis": dedicated == nil
                         ? "ANSWER_SHARED_BRIDGE_ONLY" : "ANSWER_DEDICATED_BRIDGE"])
-            defer {
-                // Shared status polling keeps its separate forward. This
-                // temporary answer-only forward is always removed after use.
-                if let disposable = temporaryLink {
-                    Task.detached(priority: .utility) {
-                        ADBInspector.closeBridge(at: path, link: disposable)
-                    }
-                }
-                self.answerCallBusy = false
-            }
-            guard let url = URL(string: "http://127.0.0.1:\(link.localPort)/call/answer") else {
+             guard let url = URL(string: "http://127.0.0.1:\(link.localPort)/call/answer") else {
                 self.answerCallStatus = "本地接听请求地址无效"
                 return
             }
@@ -3149,15 +3167,15 @@ final class AssistantModel: ObservableObject {
                      details: ["diagnosis": "ANSWER_HTTP_FIRST"])
             do {
                 let (body, response) = try await session.data(for: request)
+                guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
+                    sequence: expectedRingSequence) else { return }
                 let http = (response as? HTTPURLResponse)?.statusCode ?? 0
                 // Only these fixed status codes are interpreted. Never log
                 // raw server responses, phone identifiers, or bearer tokens.
                 let parsed = (try? JSONSerialization.jsonObject(with: body))
                     as? [String: Any]
                 if http == 200 && parsed?["result"] as? String == "answer_requested" {
-                    if automatic && self.bridgeCursor.session == expectedRingSession &&
-                       ((self.livePhoneState == "RINGING" && self.bridgeCursor.lastSequence >= expectedRingSequence) ||
-                        (self.livePhoneState == "OFFHOOK" && self.bridgeCursor.lastSequence >= expectedRingSequence)) {
+                    if automatic {
                         self.automaticAnswerAcknowledged = true
                         self.automaticAnswerSession = self.bridgeCursor.session
                         self.autoCallState.markAnswerAttempted()
@@ -3196,6 +3214,8 @@ final class AssistantModel: ObservableObject {
                                        "http": "\(http)"])
                 }
             } catch {
+                guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
+                    sequence: expectedRingSequence) else { return }
                 // The direct fresh-forward HTTP command failed. Only now try
                 // a single session/sequence-guarded Android-local fallback.
                 // Never send arbitrary headset keys or answer another ring.
@@ -3207,6 +3227,8 @@ final class AssistantModel: ObservableObject {
                             expectedSequence: expectedRingSequence,
                             expectedSerial: link.serial)
                     }.value
+                    guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
+                        sequence: expectedRingSequence) else { return }
                     if result == "ANSWER_FALLBACK_REQUESTED" &&
                        self.recordPrivateAutomaticAnswer(expectedSession: expectedRingSession, expectedSequence: expectedRingSequence) {
                         return
