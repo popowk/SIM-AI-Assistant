@@ -24,9 +24,6 @@ final class AssistantModel: ObservableObject {
     var nextUpdateBackupMaintenance = Date.distantPast
     var updateBackupMaintenanceBusy = false
 
-
-
-
     @Published var apkInstallStatus = "尚未安装伴侣 APK"
     @Published var liveSyncEnabled = UserDefaults.standard.object(forKey: "SIMAI_LIVE_SYNC") as? Bool ?? true
     @Published var liveBridgeStatus = "正在检查手机连接"
