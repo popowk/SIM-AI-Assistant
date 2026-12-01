@@ -2989,15 +2989,16 @@ final class AssistantModel: ObservableObject {
         return true
     }
 
-    /// User-authorized phone-answer request (manually or automatically). The Android
-    /// Companion re-checks its own call state, refuses all non-ringing calls,
-    /// and requires separate ANSWER_PHONE_CALLS permission.
+    /// Ignore stale results even if a newer request has already begun.
     private func isCurrentAnswerRequest(_ requestID: UUID, session: String, sequence: Int) -> Bool {
         answerRequestID == requestID && CallAnswerReplyPolicy.matches(
             state: livePhoneState, session: bridgeCursor.session, sequence: bridgeCursor.lastSequence,
             ringSession: session, ringSequence: sequence)
     }
 
+    /// User-authorized phone-answer request (manually or automatically). The Android
+    /// Companion re-checks its own call state, refuses all non-ringing calls,
+    /// and requires separate ANSWER_PHONE_CALLS permission.
     func answerIncomingPhoneCall(automatic: Bool = false) {
         guard !answerCallBusy && !adbInstalling, livePhoneState == "RINGING",
               !bridgeCursor.session.isEmpty, bridgeCursor.lastSequence > 0 else { return }
