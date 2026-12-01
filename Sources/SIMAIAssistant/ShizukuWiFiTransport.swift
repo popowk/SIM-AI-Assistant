@@ -10,10 +10,12 @@ struct ShizukuAPKUpdateOutcome: Sendable {
     let succeeded: Bool
     let status: String
     let installedVersion: String?
-    init(succeeded: Bool, status: String, installedVersion: String? = nil) {
+    let didInstall: Bool
+    init(succeeded: Bool, status: String, installedVersion: String? = nil, didInstall: Bool = false) {
         self.succeeded = succeeded
         self.status = status
         self.installedVersion = installedVersion
+        self.didInstall = didInstall
     }
 }
 
@@ -174,7 +176,7 @@ struct ShizukuWiFiTransport: Sendable {
             if let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
                 let label = "v\(verified.versionName) (Build \(verified.versionCode))"
                 return .init(succeeded: true, status: "Shizuku Wi-Fi 更新成功：\(label)",
-                             installedVersion: label)
+                             installedVersion: label, didInstall: true)
             }
             return .init(succeeded: false,
                          status: "手机已收到更新请求，但尚未确认安装版本；请等待手机服务恢复后重新检查，勿重复卸载或清除数据")
@@ -183,7 +185,7 @@ struct ShizukuWiFiTransport: Sendable {
                let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
                 let label = "v\(verified.versionName) (Build \(verified.versionCode))"
                 return .init(succeeded: true, status: "更新后已重新连接并确认版本：\(label)",
-                             installedVersion: label)
+                             installedVersion: label, didInstall: true)
             }
             let reason = (error as? WiFiControlError)?.errorDescription ?? "Shizuku Wi-Fi 上传失败"
             return .init(succeeded: false, status: reason)
