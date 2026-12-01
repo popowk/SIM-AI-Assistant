@@ -80,11 +80,12 @@ final class ShizukuApkInstaller {
                 return fail("NOT_INSTALLED");
             }
             long installedCode = versionCode(installed);
-            String decision = CompanionApkUpdatePolicy.versionDecision(installedCode, candidateCode);
+            String decision = CompanionApkUpdatePolicy.authenticatedVersionDecision(
+                    installedCode, candidateCode, sameSigners(candidate, installed));
+            if ("SIGNATURE_MISMATCH".equals(decision)) return fail("SIGNATURE_MISMATCH");
             if ("CURRENT".equals(decision)) return new Result(true, "ALREADY_CURRENT",
                     installed.versionName, installedCode);
             if (!"UPDATE".equals(decision)) return fail("VERSION_DOWNGRADE");
-            if (!sameSigners(candidate, installed)) return fail("SIGNATURE_MISMATCH");
         } catch (Throwable failure) {
             Log.w(TAG, "APK metadata validation failed", failure);
             return fail("APK_METADATA_INVALID");
@@ -101,8 +102,13 @@ final class ShizukuApkInstaller {
                 return fail("STAGE_OR_HASH_FAILED");
             }
 
+            // Package replacement can terminate this Java process before it can
+            // send another Shizuku command. Request relaunch in the same shell,
+            // preserving the installer exit status and cleanup on failure.
             String installScript = "pm install -r --user current '" + remotePath +
-                    "'; status=$?; rm -f '" + remotePath + "'; exit $status";
+                    "'; status=$?; rm -f '" + remotePath + "'; " +
+                    "if [ \"$status\" -eq 0 ]; then am start -n " + PACKAGE +
+                    "/.MainActivity >/dev/null 2>&1; fi; exit \"$status\"";
             ShellResult installedResult = runShell(new String[]{
                     "sh", "-c", installScript
             }, null, SHELL_TIMEOUT_MS);
@@ -114,14 +120,6 @@ final class ShizukuApkInstaller {
                 if (output.contains("INSTALL_FAILED_USER_RESTRICTED")) return fail("INSTALL_BLOCKED");
                 Log.w(TAG, "Shizuku package install failed: exit=" + installedResult.exitCode);
                 return fail("INSTALL_FAILED");
-            }
-
-            // Reopen the updated Companion so its foreground monitor and
-            // authenticated Shizuku TLS listener can recover without USB.
-            try {
-                runShell(new String[]{"am", "start", "-n", PACKAGE + "/.MainActivity"}, null, 15_000L);
-            } catch (Throwable launchFailure) {
-                Log.w(TAG, "Updated Companion launch was not confirmed");
             }
 
             try {
@@ -223,7 +221,7 @@ final class ShizukuApkInstaller {
                 exit = process.exitValue();
                 finished = true;
                 break;
-            } catch (IllegalArgumentException running) {
+            } catch (IllegalArgumentException | IllegalThreadStateException running) {
                 try { Thread.sleep(50); }
                 catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
