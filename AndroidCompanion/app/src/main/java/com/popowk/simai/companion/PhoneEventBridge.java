@@ -141,7 +141,7 @@ final class PhoneEventBridge {
         File[] staleUploads = context.getCacheDir().listFiles();
         if (staleUploads != null) {
             for (File item : staleUploads) {
-                if (item.isFile() && item.getName().matches("simai-companion-update-[A-Za-z0-9]+\\\\.apk")) {
+                if (item.isFile() && item.getName().matches("simai-companion-update-[A-Za-z0-9]+\\.apk")) {
                     try { item.delete(); } catch (Exception ignored) {}
                 }
             }
@@ -574,13 +574,21 @@ final class PhoneEventBridge {
             File staged = null;
             String resultCode = "UPLOAD_FAILED";
             try {
-                client.setSoTimeout(120_000);
+                client.setSoTimeout(10_000);
+                long uploadDeadline = android.os.SystemClock.elapsedRealtime() + 120_000L;
                 staged = File.createTempFile("simai-companion-update-", ".apk", context.getCacheDir());
                 MessageDigest digest = MessageDigest.getInstance("SHA-256");
                 long received = 0;
                 byte[] buffer = new byte[64 * 1024];
                 try (FileOutputStream output = new FileOutputStream(staged, false)) {
                     while (received < contentLength) {
+                        if (android.os.SystemClock.elapsedRealtime() >= uploadDeadline)
+                            throw new java.io.IOException("APK_UPLOAD_TIMEOUT");
+                        if (!active || !"IDLE".equals(lastState)) {
+                            resultCode = "CALL_ACTIVE";
+                            reply(client, 409, "{\"error\":\"CALL_ACTIVE\"}");
+                            return;
+                        }
                         int count = in.read(buffer, 0, (int) Math.min(buffer.length, contentLength - received));
                         if (count <= 0) throw new java.io.IOException("APK_UPLOAD_INCOMPLETE");
                         output.write(buffer, 0, count);
@@ -604,8 +612,10 @@ final class PhoneEventBridge {
                     }
                 }
                 AndroidDiagnostics.event(context, "WIFI_APK_UPDATE", "stage=VALIDATED bytes=" + received);
+                final String updateToken = accessToken;
                 ShizukuApkInstaller.Result result = ShizukuApkInstaller.install(
-                        context, staged, received, actualHash, apkVersionCode);
+                        context, staged, received, actualHash, apkVersionCode,
+                        () -> updateStillAllowed(updateToken));
                 resultCode = result.code;
                 JSONObject body = new JSONObject();
                 body.put("ok", result.succeeded);
@@ -618,7 +628,8 @@ final class PhoneEventBridge {
                         "SHIZUKU_NOT_READY".equals(result.code) ? 503 :
                         "INSTALL_BLOCKED".equals(result.code) ? 403 :
                         "NOT_INSTALLED".equals(result.code) || "SIGNATURE_MISMATCH".equals(result.code) ||
-                        "VERSION_DOWNGRADE".equals(result.code) ? 409 : 500;
+                        "VERSION_DOWNGRADE".equals(result.code) ||
+                        "CALL_OR_TRUST_CHANGED".equals(result.code) ? 409 : 500;
                 reply(client, status, body.toString());
             } catch (Exception failure) {
                 resultCode = "UPLOAD_OR_INSTALL_EXCEPTION";
@@ -943,6 +954,18 @@ final class PhoneEventBridge {
                         + error.getClass().getSimpleName());
             }
         }
+    }
+
+    private boolean updateStillAllowed(String updateToken) {
+        if (!active || !"IDLE".equals(lastState) || !secureBridge.authorize(updateToken))
+            return false;
+        try {
+            if (context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE)
+                    != PackageManager.PERMISSION_GRANTED) return false;
+            TelephonyManager phone = (TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE);
+            return phone != null && phone.getCallState() == TelephonyManager.CALL_STATE_IDLE &&
+                    active && "IDLE".equals(lastState);
+        } catch (Exception unavailable) { return false; }
     }
 
     private static String hex(byte[] bytes) {

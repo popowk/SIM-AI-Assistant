@@ -184,3 +184,10 @@
 - 不卸载旧包、不清除应用数据、不自动授予新权限；签名不一致、降级、包名不符、哈希错误、空间不足均失败关闭。临时 APK 放在 `/data/local/tmp`，结束后删除；应用缓存中的上传文件也在 finally 清理。
 - 若安装导致 TLS 连接中断，Mac 端会重连并轮询 `/app/version`，只有读到目标 versionCode 才报告更新成功；无法确认时明确提示，不盲目重复安装。
 - 新增 `CompanionApkUpdatePolicyTest` 覆盖 TLS/Shizuku 授权、通话忙碌、并发安装、文件大小/Content-Type/SHA-256、降级与当前版本判定。需要真机验证 vivo Android 13 的 Shizuku shell 安装、重启恢复和签名兼容。
+
+## v0.3.46 / Mac v0.5.1 — APK 替换后恢复
+
+- 系统 MY_PACKAGE_REPLACED 广播由新版进程处理；仅在原监听设置开启且电话状态权限仍获准时请求恢复前台服务，不打开 Activity、不重新授予权限。厂商拒绝时记 APK_REPLACED 日志。
+- 安装提交前再次核验实际电话状态及当前 TLS 授权；上传限制总时长约 120 秒、读取空闲 10 秒。安装中断后仅查询版本，不盲目重装。
+- Mac 识别 error/result 两种响应格式，明确拒绝直接提示；不确定结果才继续核验版本。
+- 真机验收：从已安装 50 升至 51（同签名），拔掉 USB 并保持已授权 Shizuku；确认旧进程退出后新进程收到 APK_REPLACED、监听恢复、TLS pin/token 不变、Mac 实际读取 Build 51。检查通话中拒绝、撤销信任、锁屏、OEM 后台限制；禁用监听后通过 ADB 升级应保持停止。若系统拒绝恢复，手动打开 Companion，检查诊断。
