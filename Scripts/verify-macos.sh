@@ -9,4 +9,4 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 swift test
 swift build -c debug --product SIMAIAssistant
-printf '\n核验通过：运行 scripts/build-macos.sh 打包应用。\n'
+printf '\n核验通过：运行 Scripts/build-macos.sh 打包应用。\n'
