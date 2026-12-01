@@ -82,11 +82,12 @@ final class ShizukuApkInstaller {
                 return fail("NOT_INSTALLED");
             }
             long installedCode = versionCode(installed);
-            String decision = CompanionApkUpdatePolicy.versionDecision(installedCode, candidateCode);
+            String decision = CompanionApkUpdatePolicy.authenticatedVersionDecision(
+                    installedCode, candidateCode, sameSigners(candidate, installed));
+            if ("SIGNATURE_MISMATCH".equals(decision)) return fail("SIGNATURE_MISMATCH");
             if ("CURRENT".equals(decision)) return new Result(true, "ALREADY_CURRENT",
                     installed.versionName, installedCode);
             if (!"UPDATE".equals(decision)) return fail("VERSION_DOWNGRADE");
-            if (!sameSigners(candidate, installed)) return fail("SIGNATURE_MISMATCH");
         } catch (Throwable failure) {
             Log.w(TAG, "APK metadata validation failed", failure);
             return fail("APK_METADATA_INVALID");
