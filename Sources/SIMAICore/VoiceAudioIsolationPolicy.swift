@@ -23,3 +23,16 @@ public enum VoiceAudioIsolationPolicy {
         return !isolationEnabled || isolatedMediaRouted
     }
 }
+
+/// Automatic recovery is scoped to the same acknowledged, connected call.
+/// A temporary loss of readiness is not a reason to discard a pending resume.
+public enum VoiceReturnRecoveryPolicy {
+    public static func canResume(
+        pending: Bool, automaticAudioRequested: Bool, acknowledged: Bool,
+        sameCall: Bool, connected: Bool, active: Bool, stopped: Bool,
+        rebuilding: Bool, monitorReady: Bool, routeReady: Bool
+    ) -> Bool {
+        pending && automaticAudioRequested && acknowledged && sameCall &&
+        connected && active && !stopped && !rebuilding && monitorReady && routeReady
+    }
+}
