@@ -14,14 +14,14 @@ for name in "${files[@]}"; do
   test -s "dist/$name"
 done
 manifest=SIMAI-update-manifest.json
-if [[ -s "dist/$manifest" ]]; then
-  for path in dist/SIMAI-file-*.bin; do
-    test -s "$path" || [[ -f "$path" ]]
-    name="$(basename "$path")"
-    [[ "$name" =~ ^SIMAI-file-[0-9a-f]{64}\.bin$ ]]
-    files+=("$name")
-  done
-fi
+# A missing or incomplete manifest must never trigger removal of payloads
+# used by the last working incremental update.
+inventory="$(python3 Scripts/release-inventory.py dist "$MAC_VERSION")"
+test -n "$inventory"
+while IFS= read -r name; do
+  [[ "$name" =~ ^SIMAI-file-[0-9a-f]{64}\.bin$ ]]
+  files+=("$name")
+done <<< "$inventory"
 notes="Mac v$MAC_VERSION · Android v${ANDROID_VERSION}。支持 USB ADB 与 Shizuku Wi-Fi 两种连接方式。Apple Silicon 测试包，未经 Apple Developer ID 签名与公证。"
 if ! gh release view dev-latest >/dev/null 2>&1; then
   gh release create dev-latest --target "$sha" --title "SIM AI Assistant v$MAC_VERSION" --prerelease --notes "$notes"
@@ -78,7 +78,7 @@ publish_files() {
 }
 publish_files "${files[@]}"
 # Publish the manifest only after every referenced payload is uploaded.
-if [[ -s "dist/$manifest" ]]; then
+{
   current_main || { echo "Skip stale manifest"; exit 0; }
   # The immutable per-build URL avoids stale cached redirects for the
   # rolling manifest. Keep the original name for older installed clients.
@@ -89,7 +89,7 @@ if [[ -s "dist/$manifest" ]]; then
   publish_files "$versioned"
   publish_files "$manifest"
   files+=("$manifest" "$versioned")
-fi
+}
 current_main || { echo "Skip stale cleanup"; exit 0; }
 old_tag="$(git ls-remote --refs origin refs/tags/dev-latest | awk '{print $1}')"
 if [[ "$old_tag" != "$sha" ]]; then
@@ -97,7 +97,24 @@ if [[ "$old_tag" != "$sha" ]]; then
   git push --force-with-lease="refs/tags/dev-latest:$old_tag" origin "$sha:refs/tags/dev-latest"
 fi
 gh release edit dev-latest --title "SIM AI Assistant v$MAC_VERSION" --notes "$notes" --prerelease
-while IFS=$'\t' read -r id name size state digest; do
+assets="$(read_assets)"
+while IFS=
+  [[ -n "$id" && -n "$name" ]] || continue
+  keep=false
+  for expected in "${files[@]}"; do
+    if [[ "$name" == "$expected" ]]; then keep=true; break; fi
+  done
+  if [[ "$keep" == false ]]; then
+    current_main || { echo "Skip stale cleanup"; exit 0; }
+    echo "Removing obsolete asset: $name"
+    gh api --method DELETE "repos/$repo/releases/assets/$id"
+  fi
+done <<< "$assets"
+actual="$(gh api --paginate "repos/$repo/releases/$release_id/assets?per_page=100" --jq '.[].name' | sort)"
+expected="$(printf '%s\n' "${files[@]}" | sort)"
+[[ "$actual" == "$expected" ]] || { echo "::error::Unexpected remaining release assets"; exit 1; }
+echo "Latest release verified: Mac $MAC_VERSION / Android $ANDROID_VERSION"
+\t' read -r id name size state digest; do
   [[ -n "$id" && -n "$name" ]] || continue
   keep=false
   for expected in "${files[@]}"; do
