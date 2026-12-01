@@ -1854,11 +1854,22 @@ final class AssistantModel: ObservableObject {
         } else if stale && liveSyncEnabled {
             closeLiveBridge()
             resetBridgeRetry()
+            if useShizukuWiFi {
+                wifiDirectActive = false
+                shizukuAudioReady = false
+                isShizukuReady = false
+                connectionTransport = "DISCONNECTED"
+                nextWiFiDiscoveryAttempt = .distantPast
+            }
             livePhoneState = "未连接"
             liveBridgeStatus = "Mac 唤醒，正在自动检测并恢复来电状态……"
             log(.info, .call, "Mac 唤醒，重建可能过期的电话状态通道")
         }
-        autoInspectADBIfNeeded(force: true)
+        if useShizukuWiFi {
+            autoDiscoverWiFiCompanionIfNeeded()
+        } else {
+            autoInspectADBIfNeeded(force: true)
+        }
         if liveSyncEnabled { pollLiveBridge() }
     }
 
@@ -2129,12 +2140,21 @@ final class AssistantModel: ObservableObject {
                           snapshot.isFresh(referenceMilliseconds: Int64(Date().timeIntervalSince1970 * 1000), maxAgeMilliseconds: 20_000, maxFutureSkewMilliseconds: 5_000) else {
                         throw URLError(.badServerResponse)
                     }
+                    guard BridgeRetryPolicy.acceptsWirelessSequence(
+                        session: snapshot.session, sequence: snapshot.seq,
+                        previousSession: self.bridgeCursor.session,
+                        previousSequence: self.bridgeCursor.lastSequence) else {
+                        throw URLError(.badServerResponse)
+                    }
+                    self.resetBridgeRetry()
                     self.applyBridgeSnapshot(snapshot, source: "WIFI_DIRECT")
                     self.bridgeBusy = false
                 } catch {
-                    guard generation == self.bridgeGeneration, self.useShizukuWiFi else { return }
+                    guard self.liveSyncEnabled, generation == self.bridgeGeneration, self.useShizukuWiFi else { return }
                     self.bridgeBusy = false
                     self.consecutivePollFailures += 1
+                    self.bridgeRetryAfter = Date().addingTimeInterval(
+                        BridgeRetryPolicy.wirelessDelay(after: self.consecutivePollFailures))
                     self.wifiDirectActive = false; self.shizukuAudioReady = false; self.isShizukuReady = false
                     let reason = (error as? WiFiControlError)?.rawValue ?? "HTTP_OR_SNAPSHOT"
                     self.liveBridgeStatus = (error as? WiFiControlError)?.errorDescription ?? "无线状态同步失败，请检查手机服务"
