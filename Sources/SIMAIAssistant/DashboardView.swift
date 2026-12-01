@@ -159,14 +159,12 @@ struct DashboardView: View {
                 }.pickerStyle(.segmented)
                     .disabled(callBusy)
                     .help("仅自动接听的通话生效")
-                if (model.localReceptionEnabled || model.localFallbackEnabled) && !model.localSpeechApproved {
-                    Button("审核接待话术") { showReceptionSettings = true }
-                        .disabled(callBusy)
-                }
-                DisclosureGroup("接待设置", isExpanded: $showReceptionSettings) {
+                DisclosureGroup((model.localReceptionEnabled || model.localFallbackEnabled) && !model.localSpeechApproved
+                                ? "接待设置 · 待审核话术" : "接待设置", isExpanded: $showReceptionSettings) {
                 if model.localReceptionEnabled || model.localFallbackEnabled || model.gptCaptureEnabled {
                     HStack {
-                        Button(model.localModelDownloading || model.localReceptionPreparing ? "准备中…" : "准备本地模型") {
+                        Button(model.localModelDownloading || model.localReceptionPreparing ? "准备中…" :
+                               model.localReceptionReady ? "重新准备模型" : "准备本地模型") {
                             if LocalModelStore.filesPresent {
                                 model.prepareLocalReception()
                             } else {
@@ -202,8 +200,8 @@ struct DashboardView: View {
                         .disabled(callBusy)
                 }
                 if model.localReceptionEnabled {
-                    TextField("本地接待开场话术", text: $model.localGreeting)
-                    TextField("本地接待结束话术", text: $model.localGoodbye)
+                    TextField("本地接待开场话术", text: $model.localGreeting).disabled(callBusy)
+                    TextField("本地接待结束话术", text: $model.localGoodbye).disabled(callBusy)
                     Text("修改后重新准备并审核话术。").font(.caption).foregroundStyle(.secondary)
                     if !model.localReceptionText.isEmpty {
                         Text("本次通话识别（仅本机）").font(.caption.bold())
@@ -276,11 +274,13 @@ struct DashboardView: View {
                 }
                 .buttonStyle(.borderedProminent)
 
-                if model.useEmbeddedVoiceBrowser {
-                    Button("测试 Voice") { model.tryStartEmbeddedVoice() }
+                if model.useEmbeddedVoiceBrowser && !callBusy {
+                    Menu("更多") {
+                        Button("测试 Voice") { model.tryStartEmbeddedVoice() }
+                    }
                 }
 
-                if model.voiceSessionPrepared || model.aiReplyToPhoneEnabled {
+                if !callBusy && (model.voiceSessionPrepared || model.aiReplyToPhoneEnabled) {
                     Button("停止值守会话") {
                         model.setVoiceSessionPrepared(false)
                         model.stopGPTTwoWayPhoneBridge()
@@ -296,7 +296,7 @@ struct DashboardView: View {
                 Text(model.autoCallStatus)
                     .font(.caption.weight(.medium))
                 Spacer()
-                if model.liveVoiceActive {
+                if model.liveVoiceActive && showAdvancedTools {
                     Text("下行 \(model.liveVoiceRxFrames) · 上行 \(model.liveVoiceTxFrames)")
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
@@ -476,8 +476,7 @@ struct DashboardView: View {
             }
             Text(model.feishuSyncStatus)
                 .font(.caption.weight(.medium))
-            Text(model.useShizukuWiFi ? "使用已信任手机的加密 Wi-Fi，无需 USB。" : "使用唯一已授权的 ADB 手机。")
-                .font(.caption).foregroundStyle(.secondary)
+            // Transport-specific results are already in feishuSyncStatus.
         }
     }
 
@@ -513,8 +512,9 @@ struct DashboardView: View {
             DisclosureGroup("高级维护", isExpanded: $showPhoneMaintenance) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("内置 APK：\(model.embeddedAPKVersionLabel)").font(.caption).foregroundStyle(.secondary)
-                    Text("无线更新：手机开发者选项 → 无线调试 → 使用配对码配对；Mac 终端运行 adb pair IP:配对端口，再运行 adb connect IP:调试端口。配对未撤销时可复用授权。Shizuku Wi-Fi 与无线 ADB 是不同通道。")
+                    Text("APK 更新使用 USB 或已配对的无线 ADB。")
                         .font(.caption).foregroundStyle(.secondary)
+                        .help("手机无线调试 → adb pair IP:配对端口 → adb connect IP:调试端口。Shizuku Wi-Fi 不等同于无线 ADB。")
                     Text(model.selectedADBPath.isEmpty ? "ADB：自动搜索" : "ADB：\(model.selectedADBPath)")
                         .font(.caption.monospaced()).lineLimit(1)
                     HStack {
@@ -541,10 +541,12 @@ struct DashboardView: View {
                         get: { model.autoADBDetectionEnabled },
                         set: { model.setAutoADBDetectionEnabled($0) }
                     ))
-                    Text("ADB \(model.adbTransportHealth) · Shell \(model.adbShellHealth) · 端口 \(model.adbForwardHealth)")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if !model.adbBridgeHealthDetail.isEmpty {
-                        Text(model.adbBridgeHealthDetail).font(.caption).foregroundStyle(.secondary)
+                    if !model.useShizukuWiFi || model.adbBridgeHealthChecking || !model.adbBridgeHealthDetail.isEmpty {
+                        Text("ADB \(model.adbTransportHealth) · Shell \(model.adbShellHealth) · 端口 \(model.adbForwardHealth)")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if !model.adbBridgeHealthDetail.isEmpty {
+                            Text(model.adbBridgeHealthDetail).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     Menu("维护工具") {
                         Button("恢复系统声音") {
