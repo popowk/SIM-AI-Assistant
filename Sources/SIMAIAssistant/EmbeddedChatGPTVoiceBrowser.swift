@@ -59,6 +59,23 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
     private var isolateCheckBusy = false
     private var routeGeneration = 0
     private var lastIsolationCheck = Date.distantPast
+    private var microphoneProbeID: UUID?
+    private var isolationProbeID: UUID?
+    private var lastMicrophoneDiagnostic: String?
+    private var lastOutputDiagnostic: String?
+
+    private func invalidateRouteChecks() {
+        routeGeneration += 1
+        microphoneProbeID = nil
+        isolationProbeID = nil
+        isolateCheckBusy = false
+        lastMicrophoneRouteCheck = .distantPast
+        lastIsolationCheck = .distantPast
+        lastPlaybackCheck = .distantPast
+        lastMicrophoneDiagnostic = nil
+        lastOutputDiagnostic = nil
+        lastVerifiedMicrophoneFrameAt = .distantPast
+    }
 
     func setIsolatedAudioOutputEnabled(_ enabled: Bool) {
         isolatedAudioOutputEnabled = enabled
@@ -656,12 +673,8 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
 
     func restartVoiceForRecovery() {
         guard loaded, isOfficialPage else { return }
-        routeGeneration += 1
-        isolateCheckBusy = false
+        invalidateRouteChecks()
         lastStartAttempt = .distantPast
-        lastIsolationCheck = .distantPast
-        lastMicrophoneRouteCheck = .distantPast
-        lastVerifiedMicrophoneFrameAt = .distantPast
         updateIsolatedOutputReady(false)
         updateIsolatedMicrophoneReady(false)
         webView.reload()
@@ -693,11 +706,8 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
     func releaseForIdle() {
         guard loaded else { return }
         loaded = false
-        routeGeneration += 1
+        invalidateRouteChecks()
         lastStartAttempt = .distantPast
-        lastIsolationCheck = .distantPast
-        lastMicrophoneRouteCheck = .distantPast
-        lastVerifiedMicrophoneFrameAt = .distantPast
         updateIsolatedMicrophoneReady(false)
         lastPlaybackCheck = .distantPast
         playbackBlocked = false
@@ -744,9 +754,10 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
           return 'NO_STOP_BUTTON';
         })()
         """
+        let generation = routeGeneration
         webView.evaluateJavaScript(script) { [weak self] _, _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.loaded, self.routeGeneration == generation else { return }
                 self.checkMicrophoneCapture()
             }
         }
@@ -763,6 +774,7 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
     }
 
     func checkMicrophoneCapture() {
+        guard loaded else { return }
         let captureState = webView.microphoneCaptureState
         let active = captureState == .active
         guard captureState != previousCaptureState ||
@@ -783,6 +795,7 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
         if active {
             checkActualMicrophoneRouting(force: true)
         } else if captureState == .none {
+            invalidateRouteChecks()
             updateIsolatedMicrophoneReady(false)
         }
         if active && isolatedAudioOutputEnabled {
@@ -799,7 +812,15 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
     func checkActualMicrophoneRouting(force: Bool = false) {
         guard loaded, isOfficialPage, microphoneActive,
               force || Date().timeIntervalSince(lastMicrophoneRouteCheck) >= 2 else { return }
+        if microphoneProbeID != nil {
+            guard Date().timeIntervalSince(lastMicrophoneRouteCheck) >= 8 else { return }
+            // A stalled WebKit evaluation must not permanently block later
+            // checks. Ignore its eventual completion by request identity.
+            updateIsolatedMicrophoneReady(false)
+        }
         lastMicrophoneRouteCheck = Date()
+        let probe = UUID()
+        microphoneProbeID = probe
         let generation = routeGeneration
         let script = #"""
         (() => {
@@ -812,7 +833,10 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
         """#
         webView.evaluateJavaScript(script) { [weak self] value, error in
             Task { @MainActor [weak self] in
-                guard let self, self.loaded, self.routeGeneration == generation, self.microphoneActive else { return }
+                guard let self, self.loaded, self.routeGeneration == generation,
+                      self.microphoneProbeID == probe else { return }
+                self.microphoneProbeID = nil
+                guard self.microphoneActive else { return }
                 let code = error == nil ? (value as? String ?? "MIC_CHECK_FAILED")
                                         : "MIC_CHECK_FAILED"
                 let frameAge: TimeInterval? =
@@ -824,8 +848,8 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
                 )
                 self.updateIsolatedMicrophoneReady(verified)
                 if frameFresh && code != "BLACKHOLE2_CAPTURE_VERIFIED" {
-                    self.isolatedMicrophoneStatus =
-                        "BlackHole 2ch 实际采集已由 Voice 子页面验证"
+                    let description = "BlackHole 2ch 实际采集已由 Voice 子页面验证"
+                    if self.isolatedMicrophoneStatus != description { self.isolatedMicrophoneStatus = description }
                     return
                 }
                 let message: [String: String] = [
@@ -838,8 +862,12 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
                     "VOICE_CAPTURE_UNSUPPORTED": "网页不支持受控麦克风采集",
                     "MIC_HOOK_MISSING": "网页麦克风隔离尚未安装",
                 ]
-                self.isolatedMicrophoneStatus = message[code] ?? "麦克风未通过验证（\(code)）"
-                if verified || force { self.onDiagnostic?(code) }
+                let description = message[code] ?? "麦克风未通过验证（\(code)）"
+                if self.isolatedMicrophoneStatus != description { self.isolatedMicrophoneStatus = description }
+                if self.lastMicrophoneDiagnostic != code {
+                    self.lastMicrophoneDiagnostic = code
+                    self.onDiagnostic?(code)
+                }
             }
         }
     }
@@ -850,10 +878,16 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
     /// We never claim a working route based only on an available API.
     func routeCurrentVoiceAudioIfNeeded(force: Bool = false) {
         guard loaded, isolatedAudioOutputEnabled, isOfficialPage,
-              microphoneActive, !isolateCheckBusy,
+              microphoneActive,
               force || Date().timeIntervalSince(lastIsolationCheck) >= 2 else { return }
+        if isolateCheckBusy {
+            guard Date().timeIntervalSince(lastIsolationCheck) >= 8 else { return }
+            updateIsolatedOutputReady(false)
+        }
         isolateCheckBusy = true
         lastIsolationCheck = Date()
+        let probe = UUID()
+        isolationProbeID = probe
         let generation = routeGeneration
         let functionBody = #"""
         if (location.protocol !== 'https:' || location.hostname !== 'chatgpt.com') {
@@ -911,7 +945,9 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
         webView.callAsyncJavaScript(functionBody, arguments: [:], in: nil,
                                     in: .page) { [weak self] result in
             Task { @MainActor [weak self] in
-                guard let self, self.routeGeneration == generation else { return }
+                guard let self, self.routeGeneration == generation,
+                      self.isolationProbeID == probe else { return }
+                self.isolationProbeID = nil
                 self.isolateCheckBusy = false
                 guard self.loaded && self.isolatedAudioOutputEnabled && self.microphoneActive else { return }
                 let code: String
@@ -925,8 +961,8 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
                 let ready = code == "ISOLATED_WEB_MEDIA_ROUTED"
                 self.updateIsolatedOutputReady(ready)
                 if ready {
-                    self.isolatedOutputStatus =
-                        "GPT 网页音频独立输出至 BlackHole 16ch；系统视频不切换"
+                    let description = "GPT 网页音频独立输出至 BlackHole 16ch；系统视频不切换"
+                    if self.isolatedOutputStatus != description { self.isolatedOutputStatus = description }
                 } else {
                     let descriptions: [String: String] = [
                         "BLACKHOLE16_NOT_LISTED": "网页未列出 BlackHole 16ch；请确认已安装并授予麦克风权限",
@@ -935,12 +971,13 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
                         "OUTPUT_SELECTION_REJECTED": "ChatGPT 网页拒绝单独输出；不会改变系统扬声器或自动接听",
                         "ISOLATED_OUTPUT_SCRIPT_UNSUPPORTED": "网页独立音频路由检查失败",
                     ]
-                    self.isolatedOutputStatus = descriptions[code] ??
-                        "独立 GPT 输出未就绪（" + code + "）"
+                    let description = descriptions[code] ?? "独立 GPT 输出未就绪（" + code + "）"
+                    if self.isolatedOutputStatus != description { self.isolatedOutputStatus = description }
                 }
                 // Only a finite list of fixed diagnostics; never include
                 // device IDs, media URLs, transcripts or website content.
-                if ready || force {
+                if self.lastOutputDiagnostic != code {
+                    self.lastOutputDiagnostic = code
                     self.onDiagnostic?(code)
                 }
             }
@@ -953,10 +990,11 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
         guard loaded, isOfficialPage,
               Date().timeIntervalSince(lastPlaybackCheck) > 3 else { return }
         lastPlaybackCheck = Date()
+        let generation = routeGeneration
         webView.evaluateJavaScript("Boolean(window.__simaiAutoplayBlocked)") {
             [weak self] value, error in
             Task { @MainActor [weak self] in
-                guard let self, self.loaded, error == nil,
+                guard let self, self.loaded, self.routeGeneration == generation, error == nil,
                       let blocked = value as? Bool,
                       blocked != self.playbackBlocked else { return }
                 self.playbackBlocked = blocked
@@ -1031,9 +1069,10 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
           return 'VOICE_BUTTON_NOT_FOUND';
         })()
         """
+        let generation = routeGeneration
         webView.evaluateJavaScript(script) { [weak self] result, error in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.loaded, self.routeGeneration == generation else { return }
                 if error != nil {
                     self.status = "网页拒绝实验性 Voice 点击；请在窗口中手动启动"
                     self.onDiagnostic?("VOICE_SCRIPT_REJECTED")
@@ -1052,9 +1091,7 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
         // Helps distinguish an actual ChatGPT navigation from a programmatic
         // release/timeout. Do not log URLs, cookies, or page content.
         guard loaded else { return }
-        routeGeneration += 1
-        isolateCheckBusy = false
-        lastVerifiedMicrophoneFrameAt = .distantPast
+        invalidateRouteChecks()
         updateIsolatedOutputReady(false)
         updateIsolatedMicrophoneReady(false)
         onDiagnostic?("VOICE_WEBVIEW_NAVIGATION_STARTED")
@@ -1063,6 +1100,8 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         // WebKit can crash/restart separately from the SIM AI process.
         // Never silently navigate away during an active cellular call.
+        guard loaded else { return }
+        invalidateRouteChecks()
         updateIsolatedOutputReady(false)
         updateIsolatedMicrophoneReady(false)
         status = "ChatGPT 网页进程已停止；请重新加载，程序不会在通话中擅自清空页面"
@@ -1088,12 +1127,14 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!,
                  withError error: Error) {
+        guard loaded, (error as NSError).code != NSURLErrorCancelled else { return }
         status = "内嵌网页加载失败；请检查网络，或改用外部浏览器"
         onDiagnostic?("VOICE_WEBVIEW_LOAD_FAILED")
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
                  withError error: Error) {
+        guard loaded, (error as NSError).code != NSURLErrorCancelled else { return }
         status = "登录或网页连接失败；嵌入式登录可能受到安全限制"
         onDiagnostic?("VOICE_WEBVIEW_NAVIGATION_FAILED")
     }
