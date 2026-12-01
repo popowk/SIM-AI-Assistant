@@ -1102,32 +1102,6 @@ final class AssistantModel: ObservableObject {
         }
     }
 
-    /// This setting only arms an already running official Voice session.
-    /// There is no official ChatGPT Plus API for unattended voice creation.
-
-
-
-
-    /// Switch only after the user arms an existing official Voice session.
-    /// This changes the OS default microphone; a browser with a pinned
-    /// per-site microphone may not follow until the user changes it once.
-    @discardableResult
-
-
-    /// Safety: while we are capturing BlackHole 16ch for the caller,
-    /// the system default output must NOT be BlackHole or a multi-output
-    /// aggregate containing it. Otherwise a playing video could leak into
-    /// the PSTN even if the ChatGPT webpage also has a per-page sink.
-
-
-    /// Configure both the OS microphone and output, fail closed when either
-    /// side cannot be changed. No UI automation of official ChatGPT Voice.
-    @discardableResult
-
-
-    /// Restores program-managed audio devices upon call termination.
-
-
     func shutdownForAppExit() {
         localReceptionEngine?.stop()
         // Closing the app must stop forwarding caller audio before changing
