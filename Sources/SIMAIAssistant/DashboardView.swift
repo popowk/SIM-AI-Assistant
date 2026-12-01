@@ -453,7 +453,7 @@ struct DashboardView: View {
             HStack {
                 Button("安装 / 更新 APK") { model.installAndroidCompanion() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.adbInstalling || !model.embeddedAPKAvailable || model.liveVoiceActive || model.liveVoiceStarting || model.answerCallBusy || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+                    .disabled(model.adbInstalling || !model.embeddedAPKAvailable || (model.useShizukuWiFi && !model.wifiDirectActive) || model.liveVoiceActive || model.liveVoiceStarting || model.answerCallBusy || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
                 if model.useShizukuWiFi {
                     Button("测试连接") { model.testWiFiConnection() }.disabled(model.wifiPingTesting)
                 } else {
@@ -464,9 +464,10 @@ struct DashboardView: View {
             DisclosureGroup("高级维护", isExpanded: $showPhoneMaintenance) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("内置 APK：\(model.embeddedAPKVersionLabel)").font(.caption).foregroundStyle(.secondary)
-                    Text("APK 更新使用 USB 或已配对的无线 ADB。")
+                    Text("手机当前：\(model.installedCompanionVersion)").font(.caption).foregroundStyle(.secondary)
+                    Text("Shizuku Wi-Fi：通过已信任 TLS 通道直接覆盖更新；USB 模式：使用 ADB。首次安装或签名不一致时使用 USB ADB。")
                         .font(.caption).foregroundStyle(.secondary)
-                        .help("手机无线调试 → adb pair IP:配对端口 → adb connect IP:调试端口。Shizuku Wi-Fi 不等同于无线 ADB。")
+                        .help("Shizuku Wi-Fi 更新不需要电脑端无线 ADB；需要手机 Shizuku 已启动、已授权且安全 TLS 连接就绪。")
                     Text(model.selectedADBPath.isEmpty ? "ADB：自动搜索" : "ADB：\(model.selectedADBPath)")
                         .font(.caption.monospaced()).lineLimit(1)
                     HStack {
