@@ -42,3 +42,32 @@ public enum WebhookProvider: Equatable {
         return result + suffix
     }
 }
+
+public enum WebhookAcknowledgment: Equatable {
+    case confirmed, rejected, uncertain
+
+    private struct FeishuResponse: Decodable {
+        let code: Int?
+        let StatusCode: Int?
+    }
+    private struct WeComResponse: Decodable {
+        let errcode: Int
+    }
+
+    public static func parse(_ data: Data, provider: WebhookProvider) -> Self {
+        guard data.count <= 65536 else { return .uncertain }
+        let decoder = JSONDecoder()
+        switch provider {
+        case .feishu:
+            guard let response = try? decoder.decode(FeishuResponse.self, from: data),
+                  let code = response.code ?? response.StatusCode else { return .uncertain }
+            if let modern = response.code, let legacy = response.StatusCode, modern != legacy {
+                return .uncertain
+            }
+            return code == 0 ? .confirmed : .rejected
+        case .wecom:
+            guard let response = try? decoder.decode(WeComResponse.self, from: data) else { return .uncertain }
+            return response.errcode == 0 ? .confirmed : .rejected
+        }
+    }
+}
