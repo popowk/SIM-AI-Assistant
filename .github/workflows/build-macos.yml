@@ -36,6 +36,7 @@ jobs:
           for script in Scripts/*.sh; do
             bash -n "$script"
           done
+          bash Scripts/test-build-download.sh
 
       - name: Read package versions
         shell: bash
@@ -126,8 +127,15 @@ jobs:
       - name: Build Android 13 audio capability helper
         run: bash Scripts/build-audio-probe.sh
 
+      - name: Cache verified local ASR runtime archive
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/simai-runtime-cache
+          key: simai-sherpa-macos-arm64-v1.13.8-f3e0cbd86cc3f38dad30c97921b40e9a8bcc6f2c943777eb76ad77176993e417
+
       - name: Run tests and build arm64 app
         env:
+          SIMAI_RUNTIME_CACHE: ${{ runner.temp }}/simai-runtime-cache
           TARGET_TRIPLE: arm64-apple-macosx13.0
           ANDROID_COMPANION_APK_PATH: ${{ github.workspace }}/dist/${{ env.ANDROID_PACKAGE }}
           ANDROID_AUDIO_PROBE_JAR_PATH: ${{ github.workspace }}/dist/SIMAI-Audio-Probe.jar
