@@ -171,6 +171,9 @@ struct ShizukuWiFiTransport: Sendable {
                                                expectedSize: size)
             }.value
             if status != 200 && status != 202 {
+                if CompanionAPKUpdateReply.isDefiniteRejection(CompanionAPKUpdateReply.code(from: data)) {
+                    return .init(succeeded: false, status: Self.updateFailureMessage(status: status, data: data))
+                }
                 if let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
                     let label = "v\(verified.versionName) (Build \(verified.versionCode))"
                     return .init(succeeded: true, status: "更新后已确认手机版本：\(label)",
@@ -192,8 +195,8 @@ struct ShizukuWiFiTransport: Sendable {
                 return .init(succeeded: true, status: "更新后已重新连接并确认版本：\(label)",
                              installedVersion: label, didInstall: true)
             }
-            let reason = (error as? WiFiControlError)?.errorDescription ?? "Shizuku Wi-Fi 上传失败"
-            return .init(succeeded: false, status: reason)
+            let reason = (error as? WiFiControlError)?.errorDescription ?? "Shizuku Wi-Fi 连接中断"
+            return .init(succeeded: false, status: reason + "；尚未确认安装结果，请打开手机 Companion 恢复连接后再次检查版本")
         }
     }
 
@@ -229,9 +232,15 @@ struct ShizukuWiFiTransport: Sendable {
     }
 
     private static func updateFailureMessage(status: Int, data: Data) -> String {
-        let code = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String ?? ""
+        let code = CompanionAPKUpdateReply.code(from: data)
         switch code {
         case "CALL_ACTIVE": return "手机正在通话，已拒绝更新；通话结束后再试"
+        case "CALL_OR_TRUST_CHANGED": return "安装前手机状态或授权已变化，更新已取消"
+        case "forbidden": return "手机拒绝连接授权，请确认已信任的手机"
+        case "VERSION_METADATA_MISMATCH": return "APK 内置版本信息不一致，已取消安装"
+        case "STAGE_OR_HASH_FAILED": return "手机暂存 APK 或 SHA-256 校验失败，已取消安装"
+        case "INSTALL_VERIFY_FAILED", "INSTALL_SENT_VERIFY_PENDING", "SHELL_OPERATION_FAILED":
+            return "安装结果尚未确认；请打开手机 Companion 恢复连接后再次检查版本"
         case "INSTALL_BUSY": return "手机已有 APK 更新任务正在执行"
         case "SHIZUKU_NOT_READY": return "Shizuku 未运行或未授权，请在手机启动官方 Shizuku"
         case "NOT_INSTALLED": return "Shizuku Wi-Fi 更新只覆盖现有安装；首次安装请使用 USB ADB"
@@ -356,7 +365,9 @@ private final class ShizukuTLSRelay {
         let handle = try FileHandle(forReadingFrom: fileURL)
         defer { try? handle.close() }
         var sent: Int64 = 0
+        let uploadDeadline = DispatchTime.now() + 120
         while let chunk = try handle.read(upToCount: 64 * 1024), !chunk.isEmpty {
+            guard DispatchTime.now() < uploadDeadline else { throw WiFiControlError.timedOut }
             sent += Int64(chunk.count)
             guard sent <= expectedSize else { throw WiFiControlError.invalidRequest }
             try sendData(chunk, over: connection, timeout: 20)
