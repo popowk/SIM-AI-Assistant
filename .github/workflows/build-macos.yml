@@ -36,6 +36,7 @@ jobs:
             bash -n "$script"
           done
           bash Scripts/test-build-download.sh
+          python3 Scripts/test-release-inventory.py
 
       - name: Read package versions
         shell: bash
@@ -155,7 +156,7 @@ jobs:
             dist/SIMAI-update-manifest.json
             dist/SIMAI-file-*.bin
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
 
       - name: Publish rolling latest release and prune old assets
         if: ${{ github.ref == 'refs/heads/main' }}

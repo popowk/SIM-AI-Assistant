@@ -490,7 +490,6 @@ final class AssistantModel: ObservableObject {
     var bridgeGeneration = 0
     var bridgeUsingFileFallback = false
     private var lastAndroidAnswerPermission: Bool?
-    private var orderedAnswerReplyAvailable = false
     private var lastAndroidAnswerDiagnostic = ""
     private var stateMismatch = CallStateMismatchTracker()
     private var pendingAudioClose: (session: String, sequence: Int, at: TimeInterval, rx: Int, tx: Int)?
@@ -2009,7 +2008,6 @@ final class AssistantModel: ObservableObject {
                 granted ? "Android 已确认授予接听电话权限" : "Android 未授予接听电话权限",
                 details: ["diagnosis": granted ? "ANSWER_PERMISSION_GRANTED" : "ANSWER_PERMISSION_MISSING"])
         }
-        orderedAnswerReplyAvailable = snapshot.orderedAnswerReplyAvailable == true
         if let result = snapshot.privateAnswerResult,
            let transport = snapshot.lastAnswerTransport,
            let seq = snapshot.privateAnswerSequence, seq > 0 {

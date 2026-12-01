@@ -8,6 +8,18 @@ sha="${GITHUB_SHA:?}"
 current_main() { [[ "$(gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha')" == "$sha" ]]; }
 current_main || exit 0
 merged="$(gh api --paginate "repos/$repo/pulls?state=closed&per_page=100" --jq ".[] | select(.merged_at != null and .base.ref == \"main\" and .head.repo.full_name == \"$repo\") | [.head.ref,.head.sha] | @tsv")"
+# A closed PR can be superseded by a larger merged PR. Verify the exact
+# old head is an ancestor of the merged PR head before allowing deletion.
+superseded="$(gh api --paginate "repos/$repo/pulls?state=closed&per_page=100" --jq ".[] | select(.merged_at == null and .base.ref == \"main\" and .head.repo.full_name == \"$repo\") | select((.body // \"\") | test(\"^Superseded by merged #[0-9]+\")) | [.head.ref,.head.sha,((.body // \"\") | capture(\"^Superseded by merged #(?<number>[0-9]+)\").number)] | @tsv")"
+while IFS=$'\t' read -r branch head number; do
+  [[ -n "$branch" && "$head" =~ ^[0-9a-f]{40}$ && "$number" =~ ^[0-9]+$ ]] || continue
+  target="$(gh api "repos/$repo/pulls/$number" --jq "select(.merged_at != null and .base.ref == \"main\" and .head.repo.full_name == \"$repo\") | .head.sha")" || continue
+  [[ "$target" =~ ^[0-9a-f]{40}$ ]] || continue
+  relation="$(gh api "repos/$repo/compare/$head...$target" --jq '.status')" || continue
+  if [[ "$relation" == ahead || "$relation" == identical ]]; then
+    merged+=$'\n'"$branch"$'\t'"$head"
+  fi
+done <<< "$superseded"
 branches="$(gh api --paginate "repos/$repo/branches?per_page=100" --jq '.[] | select(.protected == false) | [.name,.commit.sha] | @tsv')"
 while IFS=$'\t' read -r branch head; do
   [[ -n "$branch" && -n "$head" && "$branch" != main ]] || continue
