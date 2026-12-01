@@ -2066,24 +2066,30 @@ final class AssistantModel: ObservableObject {
                 log(.info, .call, "无线音频就绪状态变化", details: [
                     "shizuku": String(isShizukuReady), "audio": String(shizukuAudioReady)])
             }
+            let pairStatus: String
             if shizukuAudioReady {
-                wifiPairStatus = "安全 Wi-Fi 与 Shizuku 音频已就绪"
+                pairStatus = "安全 Wi-Fi 与 Shizuku 音频已就绪"
             } else if snapshot.shizukuAudioStartupStage == "MANAGER_REQUIRED" {
-                wifiPairStatus = "Shizuku 音频启动失败；打开手机 Shizuku 后返回 Companion，必要时手动重新授权"
+                pairStatus = "Shizuku 音频启动失败；打开手机 Shizuku 后返回 Companion，必要时手动重新授权"
             } else if snapshot.shizukuAudioStartupStage == "PROBE_FAILED" {
-                wifiPairStatus = "Shizuku 已绑定；音频能力检测未通过，请导出诊断"
+                pairStatus = "Shizuku 已绑定；音频能力检测未通过，请导出诊断"
             } else {
-                wifiPairStatus = "安全 Wi-Fi 已连接；等待手机 Shizuku 音频服务"
+                pairStatus = "安全 Wi-Fi 已连接；等待手机 Shizuku 音频服务"
             }
+            if wifiPairStatus != pairStatus { wifiPairStatus = pairStatus }
         }
         reactToAutomaticCallState(snapshot.state)
         if source == "WIFI_DIRECT" { tryPendingWebhookRestore() }
-        adbTransportHealth = source == "WIFI_DIRECT" ? "Shizuku Wi-Fi 模式不使用 ADB" : "ADB 已授权"
-        adbShellHealth = source == "WIFI_DIRECT" ? "手机端 Shizuku" : "命令正常"
-        adbForwardHealth = source == "WIFI_DIRECT" ? "TLS 局域网通道" : (source == "ADB_FILE" ? "HTTP 备用路径" : "工作正常")
-        adbBridgeHealthDetail = source == "ADB_FILE"
+        let transportHealth = source == "WIFI_DIRECT" ? "Shizuku Wi-Fi 模式不使用 ADB" : "ADB 已授权"
+        let shellHealth = source == "WIFI_DIRECT" ? "手机端 Shizuku" : "命令正常"
+        let forwardHealth = source == "WIFI_DIRECT" ? "TLS 局域网通道" : (source == "ADB_FILE" ? "HTTP 备用路径" : "工作正常")
+        let bridgeDetail = source == "ADB_FILE"
             ? "HTTP 连接暂不可靠，已使用 ADB 私有状态快照"
             : (source == "WIFI_DIRECT" ? "Wi-Fi 局域网极速直连中" : "HTTP 状态桥接正常")
+        if adbTransportHealth != transportHealth { adbTransportHealth = transportHealth }
+        if adbShellHealth != shellHealth { adbShellHealth = shellHealth }
+        if adbForwardHealth != forwardHealth { adbForwardHealth = forwardHealth }
+        if adbBridgeHealthDetail != bridgeDetail { adbBridgeHealthDetail = bridgeDetail }
         if bridgeConsecutiveFailures > 0 {
             log(.info, .call, "电话状态同步已恢复",
                 details: ["failedAttempts": "\(bridgeConsecutiveFailures)",
@@ -2091,17 +2097,16 @@ final class AssistantModel: ObservableObject {
         }
         resetBridgeRetry()
         startupBridgeGraceUntil = .distantPast
+        let bridgeStatus: String
         if source == "WIFI_DIRECT" {
-            connectionTransport = "WIFI_DIRECT"
-            wifiDirectActive = true
-            liveBridgeStatus = shizukuAudioReady ? "Shizuku 安全 Wi-Fi · 状态与音频就绪" : "Shizuku 安全 Wi-Fi · 音频服务等待中"
+            bridgeStatus = shizukuAudioReady ? "Shizuku 安全 Wi-Fi · 状态与音频就绪" : "Shizuku 安全 Wi-Fi · 音频服务等待中"
         } else if source == "ADB_HTTP" {
-            connectionTransport = "ADB_HTTP"
-            liveBridgeStatus = "已连接 · USB ADB HTTP 自动同步"
+            bridgeStatus = "已连接 · USB ADB HTTP 自动同步"
         } else {
-            connectionTransport = "ADB_FILE"
-            liveBridgeStatus = "已连接 · ADB 私有状态快照"
+            bridgeStatus = "已连接 · ADB 私有状态快照"
         }
+        if connectionTransport != source { connectionTransport = source }
+        if liveBridgeStatus != bridgeStatus { liveBridgeStatus = bridgeStatus }
     }
 
     private func pollPrivateSnapshot(generation: Int) {
