@@ -99,16 +99,16 @@ struct ShizukuWiFiTransport {
 
     /// Send only the user's saved configuration over pinned TLS to the
     /// already trusted Companion. Never use URL parameters, logs or argv.
-    func syncFeishuSettings(_ settings: FeishuWebhookSettings) async -> FeishuWiFiSyncOutcome {
-        guard FeishuWebhookSettings.validWebhook(settings.webhook),
+    func syncWebhookSettings(_ settings: WebhookSettings) async -> WebhookWiFiSyncOutcome {
+        guard WebhookSettings.validWebhook(settings.webhook),
               settings.signingSecret.utf8.count <= 256,
-              let body = FeishuWiFiConfiguration(webhook: settings.webhook,
+              let body = WebhookWiFiConfiguration(webhook: settings.webhook,
                   secret: settings.signingSecret, enabled: settings.enabled).encoded() else {
             return .invalidSettings
         }
         do {
             let (status, data) = try await request("/sms/config", method: "POST", jsonBody: body)
-            return FeishuWiFiSyncOutcome.parse(status: status, body: data, expectedEnabled: settings.enabled)
+            return WebhookWiFiSyncOutcome.parse(status: status, body: data, expectedEnabled: settings.enabled)
         } catch let error as WiFiControlError {
             return error == .certificateMismatch ? .trustMismatch : .connectionFailed
         } catch {
