@@ -2,7 +2,7 @@ import Foundation
 
 /// Explicitly allowlisted phone diagnostics. Unknown or free-form fields are
 /// dropped, including any unrecognized vendor-specific dump output.
-public struct AndroidDiagnosticEntry: Codable, Equatable {
+public struct AndroidDiagnosticEntry: Codable, Equatable, Sendable {
     public let wallMs: Int64
     public let elapsedMs: Int64
     public let uptimeMs: Int64
@@ -58,7 +58,7 @@ public struct AndroidDiagnosticEntry: Codable, Equatable {
         }
     }
 }
-public struct AndroidDiagnosticReport: Codable {
+public struct AndroidDiagnosticReport: Codable, Sendable {
     public var collectedAt = Date()
     public var collection: [String: String]
     public var events: [AndroidDiagnosticEntry] = []

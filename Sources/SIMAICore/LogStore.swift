@@ -16,7 +16,8 @@ public struct LogCleanupSummary: Equatable {
     }
 }
 
-public final class LogStore {
+// All access to managed log files is serialized by lock; configuration is immutable.
+public final class LogStore: @unchecked Sendable {
     public let directory: URL
     private let manager: FileManager
     private let lock = NSLock()
@@ -72,13 +73,19 @@ public final class LogStore {
     }
 
     public func readAllSafeLines() throws -> String {
-        lock.lock(); defer { lock.unlock() }
+        // Copy a coherent view of the current logs under the lock. Decode
+        // and sanitize outside it so a concurrent call event can be appended.
+        let snapshots: [String] = try {
+            lock.lock(); defer { lock.unlock() }
+            return try logFiles().sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+                .map { try String(contentsOf: $0, encoding: .utf8) }
+        }()
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]
         var result = ""
-        for url in try logFiles().sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            for line in try String(contentsOf: url, encoding: .utf8).split(separator: "\n") {
+        for snapshot in snapshots {
+            for line in snapshot.split(separator: "\n") {
                 guard let decoded = try? decoder.decode(DiagnosticEvent.self, from: Data(line.utf8)),
                       let data = try? encoder.encode(decoded.sanitized()),
                       let string = String(data: data, encoding: .utf8) else { continue }

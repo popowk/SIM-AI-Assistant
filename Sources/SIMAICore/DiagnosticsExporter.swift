@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ExportContext {
+public struct ExportContext: Sendable {
     public let system: SystemSnapshot
     public let audio: AudioSnapshot
     public let sessionID: String
