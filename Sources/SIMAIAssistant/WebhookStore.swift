@@ -5,17 +5,6 @@ import SIMAICore
 
 /// Sensitive bot credentials never belong in UserDefaults, diagnostics or
 /// ADB command arguments. Only the user's local login Keychain stores them.
-struct WebhookSettings: Codable {
-    let webhook: String
-    let signingSecret: String
-    let enabled: Bool
-
-    var provider: WebhookProvider? { WebhookProvider.detect(webhook) }
-
-    static func validWebhook(_ input: String) -> Bool {
-        WebhookProvider.detect(input) != nil
-    }
-}
 
 enum WebhookStore {
     // Retain the original Keychain service so existing credentials are read in place.
@@ -61,6 +50,5 @@ enum WebhookStore {
 }
 
 // Legacy source aliases; persisted Keychain service/account and Codable keys remain unchanged.
-typealias FeishuWebhookSettings = WebhookSettings
 typealias FeishuWebhookStore = WebhookStore
 #endif
