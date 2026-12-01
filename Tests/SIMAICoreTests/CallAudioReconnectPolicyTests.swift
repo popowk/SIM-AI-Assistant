@@ -2,6 +2,12 @@ import XCTest
 @testable import SIMAICore
 
 final class CallAudioReconnectPolicyTests: XCTestCase {
+    func testLocalTakeoverRequiresOwnedCallAndReadyEngine() {
+        XCTAssertTrue(CallAudioReconnectPolicy.mayResumeLocal(ownedCall: true, localEngineReady: true))
+        XCTAssertFalse(CallAudioReconnectPolicy.mayResumeLocal(ownedCall: false, localEngineReady: true))
+        XCTAssertFalse(CallAudioReconnectPolicy.mayResumeLocal(ownedCall: true, localEngineReady: false))
+        XCTAssertFalse(CallAudioReconnectPolicy.mayResumeLocal(ownedCall: false, localEngineReady: false))
+    }
     func testGPTRecoveryRequiresPreviouslyEnabledRoute() {
         func allowed(configured: Bool = true, local: Bool = false,
                      forwarding: Bool = true, recovering: Bool = false) -> Bool {

@@ -3,6 +3,12 @@ import Foundation
 public enum CallAudioReconnectPolicy {
     public static let maxAttempts = 2
 
+    /// Initial GPT and local sessions have the same ownership rule. A local
+    /// takeover is eligible only after its engine has actually become ready.
+    public static func mayResumeLocal(ownedCall: Bool, localEngineReady: Bool) -> Bool {
+        ownedCall && localEngineReady
+    }
+
     /// A user-muted, unverified or already suspended GPT route must not
     /// start a new recovery attempt or forward previously queued speech.
     public static func mayResumeGPT(configured: Bool, localEngineActive: Bool,

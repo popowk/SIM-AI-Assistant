@@ -396,6 +396,7 @@ final class AssistantModel: ObservableObject {
     private var recentCallerSignalAt = Date.distantPast
     private var recentReplySignalAt = Date.distantPast
     private var voiceRecovery = VoiceRecoveryPolicy()
+    private var userStoppedReceptionForCall = false
     private var voiceRecoveryDeadline: Date?
     private var gptTransportRecovering = false
     private var gptInputRebindAttempted = false
@@ -902,7 +903,8 @@ final class AssistantModel: ObservableObject {
 
     private func onEmbeddedVoiceCapture(_ active: Bool) {
         embeddedVoiceCaptureActive = active
-        guard useEmbeddedVoiceBrowser, !localFallbackForCurrentRing, !gptTransportRecovering else { return }
+        guard useEmbeddedVoiceBrowser, !localFallbackForCurrentRing, !gptTransportRecovering,
+              !userStoppedReceptionForCall else { return }
         if active {
             voiceStopCheckGeneration += 1
             if automaticAnswerAcknowledged { autoVoiceCaptureObserved = true }
@@ -1032,7 +1034,7 @@ final class AssistantModel: ObservableObject {
     }
     private func checkGPTRecovery() {
         guard useEmbeddedVoiceBrowser, isolatedChatGPTOutputEnabled, !localFallbackForCurrentRing,
-              !gptTransportRecovering, autoCallAudioRequested, automaticAnswerAcknowledged,
+              !userStoppedReceptionForCall, !gptTransportRecovering, autoCallAudioRequested, automaticAnswerAcknowledged,
               livePhoneState == "OFFHOOK", liveVoiceActive,
               embeddedVoiceBrowser.automaticVoiceButtonEnabled,
               !autoHangupAttempted else { return }
@@ -1079,7 +1081,8 @@ final class AssistantModel: ObservableObject {
     }
 
     private func checkEmbeddedVoiceHealth() {
-        guard useEmbeddedVoiceBrowser, !localFallbackForCurrentRing, !gptTransportRecovering else { return }
+        guard useEmbeddedVoiceBrowser, !localFallbackForCurrentRing, !gptTransportRecovering,
+              !userStoppedReceptionForCall else { return }
         // Never auto-start Voice merely because a WebKit page is loaded at idle.
         guard incomingVoicePending else {
             if liveVoiceActive || (automaticAnswerAcknowledged &&
@@ -1384,7 +1387,7 @@ final class AssistantModel: ObservableObject {
     /// Android independently verifies both the originating bridge session
     /// and the exact OFFHOOK sequence before accepting the hang-up request.
     private func scheduleAutomaticHangupAfterVoiceEnds() {
-        guard automaticAnswerAcknowledged && autoVoiceCaptureObserved &&
+        guard !userStoppedReceptionForCall, automaticAnswerAcknowledged && autoVoiceCaptureObserved &&
               livePhoneState == "OFFHOOK" &&
               embeddedVoiceBrowser.voiceSessionActuallyEnded &&
               !autoHangupAttempted, voiceRecoveryDeadline == nil else { return }
@@ -1407,7 +1410,7 @@ final class AssistantModel: ObservableObject {
     }
 
     private func requestAutomaticHangup(reason: String) {
-        guard automaticAnswerAcknowledged && !autoHangupBusy &&
+        guard !userStoppedReceptionForCall, automaticAnswerAcknowledged && !autoHangupBusy &&
               !autoHangupAttempted && livePhoneState == "OFFHOOK",
               automaticOffhookSequence > 0 &&
               !automaticAnswerSession.isEmpty &&
@@ -1880,6 +1883,10 @@ final class AssistantModel: ObservableObject {
     }
 
     private func reactToAutomaticCallState(_ state: String) {
+        // An explicit stop applies to this call only. Do not restart an
+        // engine or answer again due to a delayed callback from this call.
+        if state == "IDLE" { userStoppedReceptionForCall = false }
+        else if userStoppedReceptionForCall { return }
         if localFallbackForCurrentRing {
             reactToLocalReception(state)
             if state == "IDLE" {
@@ -2075,7 +2082,12 @@ final class AssistantModel: ObservableObject {
     private func recoverAfterMacWake() {
         nextADBScanAt = .distantPast
         let stale = liveBridgeLastSync.map { Date().timeIntervalSince($0) > 20 } ?? true
-        if stale && liveSyncEnabled {
+        if stale && liveSyncEnabled && (liveVoiceStarting || liveVoiceActive) {
+            // PCM recovery owns the existing session and bridge credentials.
+            // Do not dismantle its ADB forward or reset call identity on wake.
+            log(.info, .call, "Mac 唤醒时电话音频仍在运行，保留原通话连接",
+                details: ["stage": "WAKE_PRESERVE_ACTIVE_CALL"])
+        } else if stale && liveSyncEnabled {
             closeLiveBridge()
             resetBridgeRetry()
             livePhoneState = "未连接"
@@ -2489,6 +2501,7 @@ final class AssistantModel: ObservableObject {
         if snapshot.state == "RINGING" &&
            (observedRingingSession != snapshot.session ||
             observedRingingSequence != snapshot.seq) {
+            userStoppedReceptionForCall = false
             localFallbackForCurrentRing = false
             observedRingingSession = snapshot.session
             observedRingingSequence = snapshot.seq
@@ -2934,7 +2947,7 @@ final class AssistantModel: ObservableObject {
     /// Mac's potentially stale OFFHOOK event; Android checks its real call mode.
     /// Must only be invoked following the user's explicit two-party consent.
     func startLiveVoice() {
-        guard !liveVoiceStarting, !liveVoiceActive, !adbInstalling else { return }
+        guard !userStoppedReceptionForCall, !liveVoiceStarting, !liveVoiceActive, !adbInstalling else { return }
         let wifiAudio = useShizukuWiFi ? shizukuTransport : nil
         if useShizukuWiFi && (wifiAudio == nil || !phoneAudioTransportReady || livePhoneState != "OFFHOOK") {
             liveVoiceStatus = "Shizuku Wi-Fi 音频服务或通话状态未就绪"; return
@@ -3027,7 +3040,10 @@ final class AssistantModel: ObservableObject {
                                       localReception: localEngine, localCapture: capture,
                                       gptCaptureEngine: gptEngine,
                                       capturePreauthorized: automaticCapture,
-                                      allowOwnedLocalReconnect: localEngine != nil && (useShizukuWiFi || bridgeLink != nil) &&
+                                      // Ownership is established before PCM, independently
+                                      // of which engine is currently speaking. A later
+                                      // authorized local fallback keeps this same identity.
+                                      allowOwnedLocalReconnect: (useShizukuWiFi || bridgeLink != nil) &&
                                           ownedAutomaticCall,
                                       allowOwnedGPTReconnect: localEngine == nil && (useShizukuWiFi || bridgeLink != nil) &&
                                           autoCallAudioRequested && ownedAutomaticCall &&
@@ -3040,6 +3056,7 @@ final class AssistantModel: ObservableObject {
                 case .status(let message):
                     self.liveVoiceStatus = message
                 case .gptTransportInterrupted:
+                    guard !self.userStoppedReceptionForCall else { break }
                     self.gptTransportRecovering = true
                     self.voiceStopCheckGeneration += 1
                     self.voiceRecoveryDeadline = nil
@@ -3053,7 +3070,7 @@ final class AssistantModel: ObservableObject {
                     self.autoCallStatus = "GPT 电话音频中断，正在恢复原通话"
                     self.embeddedVoiceBrowser.stopVoiceSessionIfActive()
                 case .gptTransportRecovered:
-                    guard self.gptTransportRecovering else { break }
+                    guard self.gptTransportRecovering, !self.userStoppedReceptionForCall else { break }
                     self.gptTransportRecovering = false
                     guard self.autoCallAudioRequested, self.automaticAnswerAcknowledged,
                           self.livePhoneState == "OFFHOOK", self.automaticAnswerSession == self.bridgeCursor.session,
@@ -3071,6 +3088,10 @@ final class AssistantModel: ObservableObject {
                 case .handshakeAttempts(let count):
                     self.liveVoiceHandshakeAttempts = count
                 case .active:
+                    guard !self.userStoppedReceptionForCall else {
+                        self.voiceStream?.stop()
+                        break
+                    }
                     self.liveVoiceActive = true
                     self.liveVoiceStarting = false
                     if automaticCapture, let capture, capture.isAuthorized {
@@ -3383,7 +3404,8 @@ final class AssistantModel: ObservableObject {
     /// Second distinct opt-in required before any captured AI audio can
     /// enter the PSTN. Disabling restores silence rather than re-enabling mic.
     func setAIReplyToPhone(_ enabled: Bool) {
-        guard liveVoiceActive, let voiceStream, !enabled || !gptTransportRecovering else { return }
+        guard liveVoiceActive, let voiceStream,
+              !enabled || (!gptTransportRecovering && !userStoppedReceptionForCall) else { return }
         if !enabled {
             resumeAIForwardAfterIsolationRestored = false
             resumeAIForwardAfterMicrophoneRestored = false
@@ -3426,7 +3448,7 @@ final class AssistantModel: ObservableObject {
     /// or automatically answer calls. User first verifies the official Voice
     /// session is open with BlackHole 2ch input / 16ch output.
     func enableGPTTwoWayPhoneBridge() {
-        guard !localFallbackForCurrentRing, !gptTransportRecovering else { return }
+        guard !localFallbackForCurrentRing, !gptTransportRecovering, !userStoppedReceptionForCall else { return }
         guard liveVoiceActive, voiceStream != nil else {
             aiReplyReturnStatus = "请先接听真实电话，并建立实时通话音频"
             return
@@ -3460,6 +3482,37 @@ final class AssistantModel: ObservableObject {
         aiReplyReturnStatus = "GPT 双向电话桥接已人工开启；正在转发 Voice 输出，可随时一键停止"
         log(.info, .audio, "用户确认开启双向 GPT 电话语音路由",
             details: ["mode": "MANUAL_CONSENT_GATED_BRIDGE"])
+    }
+
+    /// Explicit dashboard stop: halt this reception without hanging up
+    /// the cellular call or changing the next-call automation preference.
+    func stopReceptionForCurrentCall() {
+        guard liveVoiceActive || liveVoiceStarting else { return }
+        userStoppedReceptionForCall = true
+        voiceStopCheckGeneration += 1
+        incomingVoicePending = false
+        incomingVoiceDeadline = nil
+        incomingPreflightPassed = false
+        incomingVoiceBlockedUntilIdle = true
+        voiceSessionPrepared = false
+        let closeOwnedBrowser = autoStartedWebVoiceForRing || autoCallAudioRequested
+        autoCallAudioRequested = false
+        automaticAnswerRequested = false
+        automaticAnswerAcknowledged = false
+        autoVoiceCaptureObserved = false
+        automaticAnswerSession = ""
+        automaticOffhookSequence = 0
+        autoCallState.reset()
+        stopGPTTwoWayPhoneBridge()
+        stopLiveVoice()
+        if closeOwnedBrowser && useEmbeddedVoiceBrowser {
+            embeddedVoiceBrowser.preservePageAfterCall(reason: "USER_STOPPED_RECEPTION")
+            hideEmbeddedVoiceWindow(force: true)
+        }
+        restoreAutomaticGPTOutput(forceInput: true)
+        autoCallStatus = "已停止本次接待；下一通按原设置处理"
+        log(.info, .call, "用户停止本次接待，取消本次自动恢复与自动挂机资格",
+            details: ["stage": "USER_STOP_RECEPTION"])
     }
 
     func stopGPTTwoWayPhoneBridge() {
