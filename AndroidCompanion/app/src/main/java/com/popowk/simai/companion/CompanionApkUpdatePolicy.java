@@ -27,6 +27,14 @@ final class CompanionApkUpdatePolicy {
         return value != null && value.matches("[a-fA-F0-9]{64}");
     }
 
+    static String authenticatedVersionDecision(long installedVersionCode, long candidateVersionCode,
+                                               boolean sameSigners) {
+        String decision = versionDecision(installedVersionCode, candidateVersionCode);
+        if (("CURRENT".equals(decision) || "UPDATE".equals(decision)) && !sameSigners)
+            return "SIGNATURE_MISMATCH";
+        return decision;
+    }
+
     static String versionDecision(long installedVersionCode, long candidateVersionCode) {
         if (candidateVersionCode <= 0) return "INVALID";
         if (installedVersionCode < 0) return "NOT_INSTALLED";
