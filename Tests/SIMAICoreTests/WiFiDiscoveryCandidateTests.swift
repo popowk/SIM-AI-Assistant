@@ -11,6 +11,27 @@ final class WiFiDiscoveryCandidateTests: XCTestCase {
         XCTAssertNil(WiFiDiscoveryCandidate.nextHost(trustedPin: pin, current: "192.168.1.10", failed: false, candidates: [a]))
         XCTAssertEqual(WiFiDiscoveryCandidate.nextHost(trustedPin: pin, current: "192.168.1.10", failed: true, candidates: [a]), a.host)
     }
+    func testWirelessSnapshotSequenceRejectsRollbackAndAllowsRestart() {
+        XCTAssertFalse(BridgeRetryPolicy.acceptsWirelessSequence(
+            session: "a", sequence: 9, previousSession: "a", previousSequence: 10))
+        XCTAssertTrue(BridgeRetryPolicy.acceptsWirelessSequence(
+            session: "a", sequence: 10, previousSession: "a", previousSequence: 10))
+        XCTAssertTrue(BridgeRetryPolicy.acceptsWirelessSequence(
+            session: "a", sequence: 11, previousSession: "a", previousSequence: 10))
+        XCTAssertTrue(BridgeRetryPolicy.acceptsWirelessSequence(
+            session: "b", sequence: 0, previousSession: "a", previousSequence: 10))
+        XCTAssertFalse(BridgeRetryPolicy.acceptsWirelessSequence(
+            session: "b", sequence: -1, previousSession: "a", previousSequence: 10))
+    }
+
+    func testWirelessRetryRemainsResponsiveAndBounded() {
+        XCTAssertEqual(BridgeRetryPolicy.wirelessDelay(after: 0), 1)
+        XCTAssertEqual(BridgeRetryPolicy.wirelessDelay(after: 1), 1)
+        XCTAssertEqual(BridgeRetryPolicy.wirelessDelay(after: 2), 2)
+        XCTAssertEqual(BridgeRetryPolicy.wirelessDelay(after: 5), 5)
+        XCTAssertEqual(BridgeRetryPolicy.wirelessDelay(after: Int.max), 5)
+    }
+
     func testRejectInvalidDiscovery() {
         XCTAssertNil(WiFiDiscoveryCandidate(host: "127.0.0.1", pin: String(repeating: "a", count: 64)))
         XCTAssertNil(WiFiDiscoveryCandidate(host: "192.168.1.10", pin: "invalid"))
