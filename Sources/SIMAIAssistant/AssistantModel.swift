@@ -202,7 +202,7 @@ final class AssistantModel: ObservableObject {
             if localSendTranscript {
                 guard let saved = FeishuWebhookStore.load(),
                       FeishuWebhookSettings.validWebhook(saved.webhook) else {
-                    alertText = "请先保存Webhook，再启用预先授权的自动转发。"
+                    alertText = "请先保存 Webhook，再启用预先授权的自动转发。"
                     return
                 }
             }
@@ -2252,8 +2252,39 @@ final class AssistantModel: ObservableObject {
         }
     }
 
+    private var canChangeWebhookSettings: Bool {
+        !feishuSyncBusy && !appUpdating && !adbInstalling && !webhookDrainBusy &&
+        !liveVoiceActive && !liveVoiceStarting && !answerCallBusy &&
+        pendingCaptureFinalizations == 0 &&
+        livePhoneState != "RINGING" && livePhoneState != "OFFHOOK"
+    }
+
+    func testSavedWebhook() {
+        guard canChangeWebhookSettings, let saved = FeishuWebhookStore.load(),
+              let provider = saved.provider else { return }
+        feishuSyncBusy = true
+        feishuSyncStatus = "正在测试\(provider.label)机器人……"
+        Task { [weak self] in
+            let result = await LocalCallCapture.sendWebhookOnce(
+                "SIM AI Assistant · Webhook 测试通知（不包含个人信息）", settings: saved)
+            guard let self else { return }
+            self.feishuSyncBusy = false
+            switch result {
+            case .confirmed:
+                self.feishuSyncStatus = "\(provider.label)测试发送成功"
+            case .retryable:
+                self.feishuSyncStatus = "\(provider.label)测试失败，请检查网络及机器人配置"
+            case .uncertain:
+                self.feishuSyncStatus = "测试送达未确认，请查看机器人群；未自动重试"
+            }
+        }
+    }
+
     func saveFeishuSettings() {
-        guard !feishuSyncBusy, !appUpdating else { return }
+        guard canChangeWebhookSettings else {
+            feishuSyncStatus = "接待、更新或消息处理中，请空闲后保存"
+            return
+        }
         let value = FeishuWebhookSettings(
             webhook: feishuWebhookDraft.trimmingCharacters(in: .whitespacesAndNewlines),
             signingSecret: WebhookProvider.detect(feishuWebhookDraft) == .wecom ? "" : feishuSigningSecretDraft,

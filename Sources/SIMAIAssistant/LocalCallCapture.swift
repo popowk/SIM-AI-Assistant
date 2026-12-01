@@ -471,10 +471,12 @@ final class LocalCallCapture {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { return .uncertain }
             if http.statusCode == 429 { return .retryable }
-            guard http.statusCode == 200, data.count <= 65536,
-                  let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let code = (provider == .wecom ? result["errcode"] as? Int : (result["code"] as? Int ?? result["StatusCode"] as? Int)) else { return .uncertain }
-            return code == 0 ? .confirmed : .retryable
+            guard http.statusCode == 200 else { return .uncertain }
+            switch WebhookAcknowledgment.parse(data, provider: provider) {
+            case .confirmed: return .confirmed
+            case .rejected: return .retryable
+            case .uncertain: return .uncertain
+            }
         } catch let error as URLError {
             switch error.code {
             case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:

@@ -26,4 +26,20 @@ final class WebhookProviderTests: XCTestCase {
         XCTAssertEqual(WebhookProvider.wecom.boundedText(String(repeating: "a", count: 2048)).utf8.count, 2048)
         XCTAssertEqual(WebhookProvider.feishu.boundedText(input), input)
     }
+
+    func testStrictAcknowledgment() {
+        func parse(_ json: String, _ provider: WebhookProvider) -> WebhookAcknowledgment {
+            WebhookAcknowledgment.parse(Data(json.utf8), provider: provider)
+        }
+        XCTAssertEqual(parse(#"{"errcode":0}"#, .wecom), .confirmed)
+        XCTAssertEqual(parse(#"{"errcode":40013}"#, .wecom), .rejected)
+        XCTAssertEqual(parse(#"{"code":0}"#, .wecom), .uncertain)
+        XCTAssertEqual(parse(#"{"errcode":false}"#, .wecom), .uncertain)
+        XCTAssertEqual(parse(#"{"errcode":"0"}"#, .wecom), .uncertain)
+        XCTAssertEqual(parse(#"{"code":0}"#, .feishu), .confirmed)
+        XCTAssertEqual(parse(#"{"StatusCode":0}"#, .feishu), .confirmed)
+        XCTAssertEqual(parse(#"{"code":0,"StatusCode":1}"#, .feishu), .uncertain)
+        XCTAssertEqual(parse(#"{"code":false}"#, .feishu), .uncertain)
+        XCTAssertEqual(parse("{}", .feishu), .uncertain)
+    }
 }

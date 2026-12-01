@@ -472,16 +472,17 @@ struct DashboardView: View {
             HStack {
                 Button("保存并同步") { model.saveFeishuSettings() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.feishuSyncBusy || model.appUpdating)
+                    .disabled(model.feishuSyncBusy || model.appUpdating || callBusy)
                 if model.feishuSavedOnMac {
                     Menu("更多") {
                         Button("同步已保存配置") { model.syncFeishuSettings() }
+                        Button("测试已保存机器人") { model.testSavedWebhook() }
                     }.disabled(model.feishuSyncBusy || model.appUpdating || callBusy)
                 }
             }
 
             if model.feishuSyncBusy {
-                ProgressView("正在安全同步手机配置……").controlSize(.small)
+                ProgressView().controlSize(.small)
             }
             Text(model.feishuSyncStatus)
                 .font(.caption.weight(.medium))
