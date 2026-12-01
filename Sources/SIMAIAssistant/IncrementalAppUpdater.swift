@@ -5,7 +5,7 @@ import AppKit
 import SIMAICore
 
 enum AppUpdateFailure: Error {
-    case invalidManifest, invalidFile, invalidInstall, invalidSignature, network
+    case invalidManifest, invalidFile, invalidInstall, invalidSignature, network, releaseNotReady
     var message: String {
         switch self {
         case .invalidManifest: return "发行清单无效或不兼容"
@@ -13,12 +13,22 @@ enum AppUpdateFailure: Error {
         case .invalidInstall: return "请先将 App 放到可写的应用程序目录"
         case .invalidSignature: return "完整 App 代码签名验证失败"
         case .network: return "无法从官方 GitHub 发行页下载更新"
+        case .releaseNotReady: return "发行清单尚未同步，无法确认最新版，请稍后重试"
         }
     }
 }
 
 enum IncrementalAppUpdater {
     private static let release = URL(string: "https://github.com/popowk/SIM-AI-Assistant/releases/download/dev-latest/")!
+    private static let releaseAPI = URL(string: "https://api.github.com/repos/popowk/SIM-AI-Assistant/releases/tags/dev-latest")!
+    private static let manifestSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 8
+        configuration.timeoutIntervalForResource = 12
+        return URLSession(configuration: configuration)
+    }()
 
     struct Prepared {
         let original: URL
@@ -90,11 +100,22 @@ enum IncrementalAppUpdater {
                 "github-releases.githubusercontent.com"].contains(host)
     }
 
-    private static func fetch(_ name: String) async throws -> URL {
-        var request = URLRequest(url: release.appendingPathComponent(name),
-                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
+    private static func uncachedRequest(_ url: URL) -> URLRequest {
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "simai_check", value: UUID().uuidString)]
+        var request = URLRequest(url: components.url!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        request.setValue("no-cache, no-store, max-age=0", forHTTPHeaderField: "Cache-Control")
+        request.setValue("no-cache", forHTTPHeaderField: "Pragma")
+        return request
+    }
+
+    private static func fetch(_ name: String, freshManifest: Bool = false) async throws -> URL {
+        let url = release.appendingPathComponent(name)
+        var request = freshManifest ? uncachedRequest(url) :
+            URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
         request.httpMethod = "GET"
-        let (file, response) = try await URLSession.shared.download(for: request)
+        let session = freshManifest ? manifestSession : URLSession.shared
+        let (file, response) = try await session.download(for: request)
         guard responseOK(response) else {
             try? FileManager.default.removeItem(at: file)
             throw AppUpdateFailure.network
@@ -102,19 +123,59 @@ enum IncrementalAppUpdater {
         return file
     }
 
+    private static func advertisedManifest() async throws -> UpdateReleaseCatalog.Candidate? {
+        let (data, response) = try await manifestSession.data(for: uncachedRequest(releaseAPI))
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.url?.scheme == "https", http.url?.host == "api.github.com",
+              data.count <= 1024 * 1024 else { throw AppUpdateFailure.network }
+        guard let catalog = try? JSONDecoder().decode(UpdateReleaseCatalog.self, from: data) else {
+            throw AppUpdateFailure.invalidManifest
+        }
+        return catalog.latestManifest
+    }
+
+    private static func loadManifest(_ candidate: UpdateReleaseCatalog.Candidate?) async throws -> IncrementalUpdateManifest {
+        let file = try await fetch(candidate?.name ?? "SIMAI-update-manifest.json", freshManifest: true)
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size > 0, size <= 256 * 1024,
+              let manifest = try? JSONDecoder().decode(IncrementalUpdateManifest.self, from: Data(contentsOf: file)),
+              manifest.isValid else { throw AppUpdateFailure.invalidManifest }
+        if let candidate, manifest.build != candidate.build { throw AppUpdateFailure.releaseNotReady }
+        return manifest
+    }
+
+    private static func latestManifest(current: Int) async throws -> IncrementalUpdateManifest? {
+        var advertisedBuild = current
+        var lastError: Error = AppUpdateFailure.releaseNotReady
+        for attempt in 0..<3 {
+            try Task.checkCancellation()
+            if attempt > 0 { try await Task.sleep(nanoseconds: UInt64(attempt) * 1_000_000_000) }
+            do {
+                let advertised = try? await advertisedManifest()
+                if let advertised { advertisedBuild = max(advertisedBuild, advertised.build) }
+                let manifest = try await loadManifest(advertised)
+                if manifest.build < advertisedBuild || manifest.build < current {
+                    throw AppUpdateFailure.releaseNotReady
+                }
+                if manifest.build > current { return manifest }
+                // A single current-version response may come from an old CDN
+                // edge; recheck with a fresh URL before reporting no update.
+                if attempt == 2 { return nil }
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
     static func prepare() async throws -> Prepared? {
         let fm = FileManager.default
-        let manifestFile = try await fetch("SIMAI-update-manifest.json")
-        defer { try? fm.removeItem(at: manifestFile) }
-        guard let size = try? manifestFile.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-              size > 0, size <= 256 * 1024,
-              let manifest = try? JSONDecoder().decode(IncrementalUpdateManifest.self, from: Data(contentsOf: manifestFile)),
-              manifest.isValid else { throw AppUpdateFailure.invalidManifest }
         let original = Bundle.main.bundleURL.standardizedFileURL
-        guard Bundle.main.bundleIdentifier == manifest.bundleIdentifier,
+        guard Bundle.main.bundleIdentifier == "com.simai.assistant",
               let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
               let current = Int(build), current > 0 else { throw AppUpdateFailure.invalidInstall }
-        guard manifest.build > current else { return nil }
+        guard let manifest = try await latestManifest(current: current) else { return nil }
         guard original.pathExtension == "app",
               original.resolvingSymlinksInPath().path == original.path,
               !original.path.contains("/AppTranslocation/"),

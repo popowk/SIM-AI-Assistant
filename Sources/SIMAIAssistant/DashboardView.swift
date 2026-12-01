@@ -364,7 +364,10 @@ struct DashboardView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Spacer()
-
+                if model.liveVoiceActive || model.liveVoiceStarting {
+                    Button("停止接待") { model.stopGPTTwoWayPhoneBridge(); model.stopLiveVoice() }
+                        .buttonStyle(.bordered)
+                }
             }
             .padding(10)
             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
