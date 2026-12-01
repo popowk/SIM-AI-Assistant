@@ -28,7 +28,7 @@ final class AssistantModel: ObservableObject {
         !adbInstalling && !answerCallBusy && !liveVoiceActive && !liveVoiceStarting &&
         !localModelDownloading && !phoneDiagnosticsCollecting && !feishuSyncBusy &&
         pendingCaptureFinalizations == 0 && !recordingRecoveryBusy &&
-        !webhookDrainBusy && !updateBackupMaintenanceBusy &&
+        !webhookDrainBusy && !updateBackupMaintenanceBusy && !recordingMaintenanceBusy &&
         livePhoneState != "RINGING" && livePhoneState != "OFFHOOK"
     }
 
@@ -283,7 +283,7 @@ final class AssistantModel: ObservableObject {
     // Never recover a checkpoint created or modified during this app launch.
     let recordingRecoveryCutoff = Date().addingTimeInterval(-5)
     func recoverEmergencyRecording(_ candidate: EmergencyRecordingRecovery.Candidate) {
-        guard !recordingRecoveryBusy, !appUpdating, pendingCaptureFinalizations == 0,
+        guard !recordingRecoveryBusy, !recordingMaintenanceBusy, !appUpdating, pendingCaptureFinalizations == 0,
               !liveVoiceActive, !liveVoiceStarting, livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         recordingRecoveryBusy = true
         let cutoff = recordingRecoveryCutoff
@@ -314,7 +314,8 @@ final class AssistantModel: ObservableObject {
         nextRecordingMaintenance = .distantPast
     }
     private func maintainRecordingsIfNeeded() {
-        guard recordingRetentionDays > 0, !recordingMaintenanceBusy,
+        guard recordingRetentionDays > 0, !recordingMaintenanceBusy, !appUpdating,
+              !recordingRecoveryBusy, pendingCaptureFinalizations == 0, !phoneDiagnosticsCollecting,
               Date() >= nextRecordingMaintenance, !liveVoiceActive, !liveVoiceStarting,
               livePhoneState == "IDLE" else { return }
         let days = recordingRetentionDays
