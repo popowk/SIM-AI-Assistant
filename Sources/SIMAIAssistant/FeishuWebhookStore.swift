@@ -59,9 +59,8 @@ enum WebhookStore {
         }
     }
 }
-#endif
-
 
 // Legacy source aliases; persisted Keychain service/account and Codable keys remain unchanged.
 typealias FeishuWebhookSettings = WebhookSettings
 typealias FeishuWebhookStore = WebhookStore
+#endif
