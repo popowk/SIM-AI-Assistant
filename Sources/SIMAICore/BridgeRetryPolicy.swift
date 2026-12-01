@@ -29,6 +29,19 @@ public enum BridgeRetryPolicy {
         authorizedDevices == 1 && recentlySynced ? 45 : 12
     }
 
+    /// A restarted monitor may use a new session and restart its sequence.
+    /// The same session may repeat a snapshot, but must not roll backwards.
+    public static func acceptsWirelessSequence(session: String, sequence: Int,
+                                               previousSession: String, previousSequence: Int) -> Bool {
+        sequence >= 0 && (session != previousSession || sequence >= previousSequence)
+    }
+
+    /// Keep early call-status retries responsive, while limiting sustained
+    /// failures to one attempt per five seconds.
+    public static func wirelessDelay(after consecutiveFailures: Int) -> TimeInterval {
+        TimeInterval(min(5, max(1, consecutiveFailures)))
+    }
+
     public static func delay(after consecutiveFailures: Int) -> TimeInterval {
         let capped = min(5, max(1, consecutiveFailures))
         return TimeInterval(min(30, 2 * (1 << (capped - 1))))
