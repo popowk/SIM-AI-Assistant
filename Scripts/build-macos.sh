@@ -136,6 +136,14 @@ shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
 if [[ "${CI:-}" == true && "$ARCH" == arm64 ]]; then
   python3 "$ROOT/Scripts/prepare-incremental-update.py" "$APP" "$DIST"
 fi
+# Keep only the latest successful local archive for this architecture.
+# Never remove user files outside dist or the currently built archive.
+for old in "$DIST"/SIM-AI-Assistant-v*-macos-"$ARCH".zip; do
+  [[ -f "$old" && "$old" != "$ARCHIVE" ]] || continue
+  name="$(basename "$old")"
+  [[ "$name" =~ ^SIM-AI-Assistant-v[0-9]+\.[0-9]+\.[0-9]+-macos-(arm64|x86_64)\.zip$ ]] || continue
+  rm -f -- "$old" "$old.sha256"
+done
 echo "构建完成：$APP"
 echo "发行包：$ARCHIVE"
 echo "打开 App：open \"$APP\""
