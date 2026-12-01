@@ -88,23 +88,7 @@ if [[ "$old_tag" != "$sha" ]]; then
   git push --force-with-lease="refs/tags/dev-latest:$old_tag" origin "$sha:refs/tags/dev-latest"
 fi
 gh release edit dev-latest --title "SIM AI Assistant v$MAC_VERSION" --notes "$notes" --prerelease
-while IFS=
-  [[ -n "$id" && -n "$name" ]] || continue
-  keep=false
-  for expected in "${files[@]}"; do
-    if [[ "$name" == "$expected" ]]; then keep=true; break; fi
-  done
-  if [[ "$keep" == false ]]; then
-    current_main || { echo "Skip stale cleanup"; exit 0; }
-    echo "Removing obsolete asset: $name"
-    gh api --method DELETE "repos/$repo/releases/assets/$id"
-  fi
-done <<< "$assets"
-actual="$(gh api --paginate "repos/$repo/releases/$release_id/assets?per_page=100" --jq '.[].name' | sort)"
-expected="$(printf '%s\n' "${files[@]}" | sort)"
-[[ "$actual" == "$expected" ]] || { echo "::error::Unexpected remaining release assets"; exit 1; }
-echo "Latest release verified: Mac $MAC_VERSION / Android $ANDROID_VERSION"
-\t' read -r id name size state digest; do
+while IFS=$'\t' read -r id name size state digest; do
   [[ -n "$id" && -n "$name" ]] || continue
   keep=false
   for expected in "${files[@]}"; do
