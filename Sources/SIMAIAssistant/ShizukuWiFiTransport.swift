@@ -171,6 +171,11 @@ struct ShizukuWiFiTransport: Sendable {
                                                expectedSize: size)
             }.value
             if status != 200 && status != 202 {
+                if let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
+                    let label = "v\(verified.versionName) (Build \(verified.versionCode))"
+                    return .init(succeeded: true, status: "更新后已确认手机版本：\(label)",
+                                 installedVersion: label, didInstall: true)
+                }
                 return .init(succeeded: false, status: Self.updateFailureMessage(status: status, data: data))
             }
             if let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
