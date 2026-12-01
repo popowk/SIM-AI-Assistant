@@ -444,15 +444,15 @@ final class LocalCallCapture {
     // One network attempt. The durable outbox controls retries so a timeout
     // after a POST cannot immediately cause a second copy of the transcript.
     static func sendWebhookOnce(_ text: String, settings: FeishuWebhookSettings) async -> WebhookDelivery {
-        guard FeishuWebhookSettings.validWebhook(settings.webhook), let url = URL(string: settings.webhook.trimmingCharacters(in: .whitespacesAndNewlines)) else { return .retryable }
-        // Conservative UTF-8-size bound for the Feishu text message.
-        var bounded = ""
-        for ch in text {
-            if bounded.utf8.count + String(ch).utf8.count > 12_000 { bounded += "\n（文字过长，已截断）"; break }
-            bounded.append(ch)
+        guard let provider = settings.provider, let url = URL(string: settings.webhook.trimmingCharacters(in: .whitespacesAndNewlines)) else { return .retryable }
+        let bounded = provider.boundedText(text)
+        var payload: [String: Any]
+        if provider == .wecom {
+            payload = ["msgtype": "text", "text": ["content": bounded]]
+        } else {
+            payload = ["msg_type": "text", "content": ["text": bounded]]
         }
-        var payload: [String: Any] = ["msg_type": "text", "content": ["text": bounded]]
-        if !settings.signingSecret.isEmpty {
+        if provider == .feishu && !settings.signingSecret.isEmpty {
             let timestamp = String(Int(Date().timeIntervalSince1970))
             let key = SymmetricKey(data: Data((timestamp + "\n" + settings.signingSecret).utf8))
             payload["timestamp"] = timestamp
@@ -473,7 +473,7 @@ final class LocalCallCapture {
             if http.statusCode == 429 { return .retryable }
             guard http.statusCode == 200, data.count <= 65536,
                   let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let code = result["code"] as? Int ?? result["StatusCode"] as? Int else { return .uncertain }
+                  let code = (provider == .wecom ? result["errcode"] as? Int : (result["code"] as? Int ?? result["StatusCode"] as? Int)) else { return .uncertain }
             return code == 0 ? .confirmed : .retryable
         } catch let error as URLError {
             switch error.code {

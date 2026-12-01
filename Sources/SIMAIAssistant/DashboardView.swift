@@ -38,7 +38,7 @@ struct DashboardView: View {
                         quickSetupPanel.padding(.top, 8)
                     }
                 }
-                DisclosureGroup("飞书 Webhook 配置", isExpanded: $showFeishuSettings) {
+                DisclosureGroup("Webhook 配置", isExpanded: $showFeishuSettings) {
                     feishuPanel
                         .padding(.top, 8)
                 }
@@ -84,7 +84,7 @@ struct DashboardView: View {
             Button("确认已取得必要授权") { model.setPreauthorizedCallCapture(true) }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("仅用于你有权录音和转发、且已完成必要告知或授权的通话。启用后自动接待无需逐通确认，录音保存在本机，文字按设置发送到已配置的飞书群。对方要求停止时仍会停止。")
+            Text("仅用于你有权录音和转发、且已完成必要告知或授权的通话。启用后自动接待无需逐通确认，录音保存在本机，文字按设置发送到已配置的机器人群。对方要求停止时仍会停止。")
         }
         .sheet(isPresented: $showPhoneDiagnostics) {
             VStack(alignment: .leading, spacing: 12) {
@@ -437,14 +437,14 @@ struct DashboardView: View {
 
     // MARK: - 飞书短信配置
     private var feishuPanel: some View {
-        panel("飞书 Webhook · 短信自动转发", symbol: "message.badge") {
+        panel("Webhook · 短信自动转发", symbol: "message.badge") {
             HStack {
                 if showFeishuWebhook {
-                    TextField("https://open.feishu.cn/open-apis/bot/v2/hook/…",
+                    TextField("飞书或企业微信 Webhook 地址",
                               text: $model.feishuWebhookDraft)
                         .textFieldStyle(.roundedBorder)
                 } else {
-                    SecureField("粘贴飞书自定义机器人 Webhook 地址",
+                    SecureField("粘贴飞书或企业微信 Webhook 地址",
                                 text: $model.feishuWebhookDraft)
                         .textFieldStyle(.roundedBorder)
                 }
@@ -454,9 +454,18 @@ struct DashboardView: View {
                 .buttonStyle(.borderless)
             }
 
-            SecureField("飞书机器人签名密钥（可选，未设置加签留空）",
-                        text: $model.feishuSigningSecretDraft)
-                .textFieldStyle(.roundedBorder)
+            if let provider = WebhookProvider.detect(model.feishuWebhookDraft) {
+                Text("已识别：\(provider.label)")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if !model.feishuWebhookDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("请输入官方飞书或企业微信机器人地址")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if WebhookProvider.detect(model.feishuWebhookDraft) != .wecom {
+                SecureField("飞书机器人签名密钥（可选）",
+                            text: $model.feishuSigningSecretDraft)
+                    .textFieldStyle(.roundedBorder)
+            }
 
             Toggle("自动转发手机新短信（含验证码）", isOn: $model.feishuForwardEnabled)
 

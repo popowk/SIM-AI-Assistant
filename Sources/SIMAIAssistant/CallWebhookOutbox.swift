@@ -57,29 +57,29 @@ actor CallWebhookOutbox {
     }
     private func status(_ item: Item) -> String {
         switch item.deliveryState {
-        case "confirmed": return "飞书文字发送成功"
-        case "sending", "uncertain": return "飞书送达未确认；为避免重复推送已暂停重试"
-        default: return "飞书消息已进入本地重试队列"
+        case "confirmed": return "Webhook文字发送成功"
+        case "sending", "uncertain": return "Webhook送达未确认；为避免重复推送已暂停重试"
+        default: return "Webhook消息已进入本地重试队列"
         }
     }
     func enqueue(id: String, text: String, settings: FeishuWebhookSettings) async -> String {
         guard UUID(uuidString: id) != nil, FeishuWebhookSettings.validWebhook(settings.webhook) else {
-            return "飞书配置无效，未发送"
+            return "Webhook配置无效，未发送"
         }
         let url = file(id)
         // Duplicate finalization must not replace a previous send marker or
         // reset its attempts, even while the actor awaits network I/O.
         if fm.fileExists(atPath: url.path) {
-            guard let existing = load(url) else { return "飞书消息状态无法确认，未重复发送" }
+            guard let existing = load(url) else { return "Webhook消息状态无法确认，未重复发送" }
             return status(existing)
         }
-        guard files().count < 256 else { return "飞书待发送队列已满，未重复发送；请检查连接" }
+        guard files().count < 256 else { return "Webhook待发送队列已满，未重复发送；请检查连接" }
         let item = Item(id: id, text: String(text.prefix(12000)), destination: destination(settings),
                         created: Date(), nextAttempt: Date(), attempts: 0)
         do { try save(item) }
-        catch { return "飞书待发送消息无法保存，请检查本机存储" }
+        catch { return "Webhook待发送消息无法保存，请检查本机存储" }
         _ = await drain(settings: settings)
-        return load(url).map(status) ?? "飞书消息状态无法确认，请检查飞书"
+        return load(url).map(status) ?? "Webhook消息状态无法确认，请检查Webhook"
     }
     @discardableResult
     func drain(settings: FeishuWebhookSettings) async -> (confirmed: Int, uncertain: Int, retried: Int) {

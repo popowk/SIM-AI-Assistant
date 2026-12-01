@@ -190,7 +190,7 @@ public final class MainActivity extends Activity {
         maintenance.addView(stayAwake);
 
         // 4. SMS Forwarding Section
-        LinearLayout smsPanel = collapsible(column, "飞书短信");
+        LinearLayout smsPanel = collapsible(column, "Webhook 短信");
         CheckBox smsEnabled = new CheckBox(this);
         smsEnabled.setText("转发新短信");
         smsEnabled.setChecked(SmsWebhookForwarder.isEnabled(this));
@@ -201,7 +201,7 @@ public final class MainActivity extends Activity {
         smsPanel.addView(smsEnabled);
 
         EditText webhookInput = new EditText(this);
-        webhookInput.setHint("飞书 Webhook 地址 (https://open.feishu.cn/...)");
+        webhookInput.setHint("飞书或企业微信 Webhook 地址");
         webhookInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         webhookInput.setSingleLine(true);
         smsPanel.addView(webhookInput);
@@ -211,6 +211,20 @@ public final class MainActivity extends Activity {
         signatureInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         signatureInput.setSingleLine(true);
         smsPanel.addView(signatureInput);
+        TextView providerHint = new TextView(this);
+        smsPanel.addView(providerHint);
+        webhookInput.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                WebhookProvider provider = WebhookProvider.detect(s.toString());
+                providerHint.setText(provider == null ? (s.length() == 0 ? "" : "请输入官方机器人地址") :
+                        "已识别：" + provider.label());
+                signatureInput.setVisibility(provider == WebhookProvider.WECOM
+                        ? android.view.View.GONE : android.view.View.VISIBLE);
+                if (provider == WebhookProvider.WECOM) signatureInput.setText("");
+            }
+            @Override public void afterTextChanged(android.text.Editable s) {}
+        });
 
         LinearLayout smsButtonRow = new LinearLayout(this);
         smsButtonRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -223,12 +237,12 @@ public final class MainActivity extends Activity {
             String url = webhookInput.getText().toString().trim();
             String secret = signatureInput.getText().toString();
             if (!SmsWebhookForwarder.configure(this, url, secret, !secret.isEmpty())) {
-                Toast.makeText(this, "地址格式无效：必须是官方飞书 HTTPS Webhook", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "地址格式无效：必须是官方飞书或企业微信 HTTPS Webhook", Toast.LENGTH_LONG).show();
                 return;
             }
             webhookInput.setText("");
             signatureInput.setText("");
-            Toast.makeText(this, "飞书配置已安全保存", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Webhook 配置已安全保存", Toast.LENGTH_SHORT).show();
             refresh();
         });
         smsButtonRow.addView(saveWebhook);
@@ -462,7 +476,7 @@ public final class MainActivity extends Activity {
 
         if (smsStatus != null) {
             smsStatus.setText("转发状态: " + (SmsWebhookForwarder.isEnabled(this) ? "开启" : "关闭") +
-                    " · 地址: " + (SmsWebhookForwarder.hasConfiguration(this) ? "已配置" : "未配置") +
+                    " · 地址: " + SmsWebhookForwarder.configuredProvider(this) +
                     " · 累计接收: " + SmsWebhookForwarder.receivedBroadcastCount(this) + " 条\n" +
                     "最近结果: " + SmsWebhookForwarder.status(this));
         }

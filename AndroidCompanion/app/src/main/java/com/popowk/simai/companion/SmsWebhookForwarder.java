@@ -19,12 +19,10 @@ import java.io.FileInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
-import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -40,7 +38,7 @@ import javax.crypto.spec.SecretKeySpec;
  *
  * Configuration is stored in Android's app-private SharedPreferences. The
  * switch defaults ON, but real forwarding requires an on-device SMS runtime
- * grant and a separately configured, strictly validated HTTPS Feishu webhook.
+ * grant and a separately configured, strictly validated official bot HTTPS webhook.
  */
 public final class SmsWebhookForwarder extends BroadcastReceiver {
     static final String PREFS = "simai_sms_feishu";
@@ -61,7 +59,7 @@ public final class SmsWebhookForwarder extends BroadcastReceiver {
     private static final ThreadPoolExecutor SENDER = new ThreadPoolExecutor(
             1, 1, 10L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(4),
             runnable -> {
-                Thread worker = new Thread(runnable, "SIMAI-Feishu-SMS");
+                Thread worker = new Thread(runnable, "SIMAI-Webhook-SMS");
                 worker.setDaemon(true);
                 return worker;
             });
@@ -83,9 +81,13 @@ public final class SmsWebhookForwarder extends BroadcastReceiver {
     }
 
     static boolean configure(Context context, String webhook, String secret, boolean updateSecret) {
-        if (!validWebhook(webhook)) return false;
-        SharedPreferences.Editor edit = prefs(context).edit().putString(KEY_WEBHOOK, webhook.trim());
-        if (updateSecret) edit.putString(KEY_SECRET, secret == null ? "" : secret);
+        WebhookProvider provider = WebhookProvider.detect(webhook);
+        if (provider == null || (secret != null && secret.getBytes(StandardCharsets.UTF_8).length > 256)) return false;
+        SharedPreferences previous = prefs(context);
+        SharedPreferences.Editor edit = previous.edit().putString(KEY_WEBHOOK, webhook.trim());
+        if (provider == WebhookProvider.WECOM) edit.remove(KEY_SECRET);
+        else if (updateSecret || !webhook.trim().equals(previous.getString(KEY_WEBHOOK, "")))
+            edit.putString(KEY_SECRET, secret == null ? "" : secret);
         boolean saved = edit.commit();
         if (saved) new File(context.getFilesDir(), ADB_PENDING_CONFIG).delete();
         return saved;
@@ -130,7 +132,7 @@ public final class SmsWebhookForwarder extends BroadcastReceiver {
         try {
             SENDER.execute(() -> {
                 try {
-                    send(app, null, "SIM AI Companion 飞书测试通知（不包含短信或验证码）", true);
+                    send(app, null, "SIM AI Companion Webhook 测试通知（不包含短信或验证码）", true, null);
                 } finally {
                     if (finished != null) finished.run();
                 }
@@ -150,7 +152,7 @@ public final class SmsWebhookForwarder extends BroadcastReceiver {
             return;
         }
         if (!hasConfiguration(context)) {
-            record(context, "收到短信广播，但飞书 Webhook 未配置");
+            record(context, "收到短信广播，但Webhook 未配置");
             return;
         }
         if (context.checkSelfPermission(Manifest.permission.RECEIVE_SMS)
@@ -191,12 +193,13 @@ public final class SmsWebhookForwarder extends BroadcastReceiver {
             }
         }
         final String finalSender = sender == null ? "(未知发送方)" : sender;
+        final String expectedWebhook = prefs(context).getString(KEY_WEBHOOK, "");
         Context app = context.getApplicationContext();
         PendingResult pending = goAsync();
         try {
             SENDER.execute(() -> {
                 try {
-                    send(app, finalSender, text, false);
+                    send(app, finalSender, text, false, expectedWebhook);
                 } finally {
                     pending.finish();
                 }
@@ -246,7 +249,7 @@ public final class SmsWebhookForwarder extends BroadcastReceiver {
                 }
                 SharedPreferences.Editor editor = prefs(context).edit()
                         .putString(KEY_WEBHOOK, webhook.trim())
-                        .putString(KEY_SECRET, secret)
+                        .putString(KEY_SECRET, WebhookProvider.detect(webhook) == WebhookProvider.WECOM ? "" : secret)
                         .putBoolean(KEY_ENABLED, (Boolean) enabled);
                 if (editor.commit()) pending.delete();
             } catch (Exception ignored) {
@@ -260,40 +263,30 @@ public final class SmsWebhookForwarder extends BroadcastReceiver {
         return context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    /**
-     * Restrict the destination to an official Feishu/Lark custom-bot HTTPS URL.
-     * Never follow redirects, accept a different host, cleartext, credentials,
-     * nonstandard ports, or query-string redirects.
-     */
     static boolean validWebhook(String input) {
-        if (input == null || input.length() > 512) return false;
-        try {
-            URI uri = new URI(input.trim());
-            String host = uri.getHost();
-            String path = uri.getPath();
-            return "https".equalsIgnoreCase(uri.getScheme())
-                    && host != null
-                    && ("open.feishu.cn".equalsIgnoreCase(host)
-                        || "open.larksuite.com".equalsIgnoreCase(host))
-                    && (uri.getPort() == -1 || uri.getPort() == 443)
-                    && uri.getUserInfo() == null && uri.getQuery() == null
-                    && uri.getFragment() == null
-                    && path != null
-                    && path.matches("/open-apis/bot/v2/hook/[a-zA-Z0-9-]{8,100}");
-        } catch (Exception invalid) {
-            return false;
-        }
+        return WebhookProvider.detect(input) != null;
     }
 
-    private static void send(Context context, String sender, String text, boolean test) {
+    static String configuredProvider(Context context) {
+        applyPendingADBSettings(context);
+        WebhookProvider provider = WebhookProvider.detect(prefs(context).getString(KEY_WEBHOOK, ""));
+        return provider == null ? "未配置" : provider.label();
+    }
+
+    private static void send(Context context, String sender, String text, boolean test, String expectedWebhook) {
         applyPendingADBSettings(context);
         if (!test && (!isEnabled(context) ||
                 context.checkSelfPermission(Manifest.permission.RECEIVE_SMS)
                         != PackageManager.PERMISSION_GRANTED)) return;
         SharedPreferences p = prefs(context);
         String webhook = p.getString(KEY_WEBHOOK, "");
-        if (!validWebhook(webhook)) {
+        WebhookProvider provider = WebhookProvider.detect(webhook);
+        if (provider == null) {
             record(context, "Webhook 未配置");
+            return;
+        }
+        if (!test && !webhook.equals(expectedWebhook)) {
+            record(context, "Webhook 配置已更改，未发送旧消息");
             return;
         }
         HttpURLConnection connection = null;
@@ -302,11 +295,16 @@ public final class SmsWebhookForwarder extends BroadcastReceiver {
             // breaks, intact. Only the display heading/sender are added.
             String content = test ? text : "【SIM AI 短信通知】\n发送方：" + sender + "\n短信全文：\n" + text;
             JSONObject payload = new JSONObject();
-            payload.put("msg_type", "text");
-            payload.put("content", new JSONObject().put("text", content));
+            if (provider == WebhookProvider.WECOM) {
+                payload.put("msgtype", "text");
+                payload.put("text", new JSONObject().put("content", provider.boundedText(content)));
+            } else {
+                payload.put("msg_type", "text");
+                payload.put("content", new JSONObject().put("text", content));
+            }
 
             String signingSecret = p.getString(KEY_SECRET, "");
-            if (signingSecret != null && !signingSecret.isEmpty()) {
+            if (provider == WebhookProvider.FEISHU && signingSecret != null && !signingSecret.isEmpty()) {
                 String timestamp = Long.toString(System.currentTimeMillis() / 1000);
                 Mac mac = Mac.getInstance("HmacSHA256");
                 mac.init(new SecretKeySpec((timestamp + "\n" + signingSecret)
@@ -342,10 +340,10 @@ public final class SmsWebhookForwarder extends BroadcastReceiver {
                 response = n > 0 ? new String(buffer, 0, n, StandardCharsets.UTF_8) : "";
             }
             JSONObject result = new JSONObject(response);
-            int code = result.has("code") ? result.optInt("code", -1) :
-                    result.optInt("StatusCode", -1);
+            int code = provider == WebhookProvider.WECOM ? result.optInt("errcode", -1) :
+                    (result.has("code") ? result.optInt("code", -1) : result.optInt("StatusCode", -1));
             record(context, code == 0 ? (test ? "测试发送成功" : "短信已转发") :
-                    "飞书拒绝请求（代码 " + code + "）");
+                    provider.label() + "拒绝请求（代码 " + code + "）");
         } catch (Exception error) {
             // Never log URL, signing secret, sender, SMS text or response body.
             record(context, "发送失败：" + error.getClass().getSimpleName());
