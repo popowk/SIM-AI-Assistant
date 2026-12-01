@@ -472,6 +472,7 @@ final class AssistantModel: ObservableObject {
     private var autoVoiceCaptureObserved = false
     private var voiceStopCheckGeneration = 0
     private var autoHangupBusy = false
+    private var autoHangupRequestID: UUID?
     private var autoHangupAttempted = false
     private var resumeAIForwardAfterVoicePause = false
     private var resumeAIForwardAfterIsolationRestored = false
@@ -1158,6 +1159,15 @@ final class AssistantModel: ObservableObject {
         }
     }
 
+    private func isCurrentAutomaticHangup(_ id: UUID, session: String, sequence: Int) -> Bool {
+        autoHangupRequestID == id && !userStoppedReceptionForCall &&
+            automaticAnswerAcknowledged && automaticAnswerSession == session &&
+            automaticOffhookSequence == sequence &&
+            AutomaticHangupPolicy.matchesConnectedCall(
+                state: livePhoneState, session: bridgeCursor.session, sequence: bridgeCursor.lastSequence,
+                expectedSession: session, expectedSequence: sequence)
+    }
+
     private func requestAutomaticHangup(reason: String) {
         guard AutomaticHangupPolicy.mayRequest(
             userStoppedReception: userStoppedReceptionForCall,
@@ -1168,9 +1178,11 @@ final class AssistantModel: ObservableObject {
             offhookSequence: automaticOffhookSequence,
             answerSession: automaticAnswerSession,
             currentBridgeSession: bridgeCursor.session
-        ) else {
+        ), automaticOffhookSequence == bridgeCursor.lastSequence else {
             return
         }
+        let requestID = UUID()
+        autoHangupRequestID = requestID
         autoHangupBusy = true
         autoHangupAttempted = true
         let expectedSession = automaticAnswerSession
@@ -1182,18 +1194,28 @@ final class AssistantModel: ObservableObject {
             details: ["trigger": reason, "guard": "AUTO_ANSWER_SESSION_SEQUENCE"])
         Task { [weak self] in
             guard let self else { return }
+            defer {
+                if self.autoHangupRequestID == requestID {
+                    self.autoHangupRequestID = nil
+                    self.autoHangupBusy = false
+                }
+            }
+            guard self.isCurrentAutomaticHangup(requestID, session: expectedSession,
+                sequence: expectedSequence) else { return }
             if self.useShizukuWiFi {
-                defer { self.autoHangupBusy = false }
-                guard self.automaticAnswerAcknowledged, self.livePhoneState == "OFFHOOK",
-                      self.automaticAnswerSession == expectedSession,
-                      self.automaticOffhookSequence == expectedSequence,
-                      let transport = self.shizukuTransport else { return }
+                guard let transport = self.shizukuTransport else { return }
                 do {
                     let (status, data) = try await transport.request("/call/hangup", method: "POST", session: expectedSession, sequence: expectedSequence)
+                    guard self.isCurrentAutomaticHangup(requestID, session: expectedSession,
+                        sequence: expectedSequence) else { return }
                     let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                     self.autoCallStatus = status == 200 && result?["result"] as? String == "hangup_requested"
                         ? "Shizuku 自动挂断请求成功" : "Shizuku 自动挂断未确认"
-                } catch { self.autoCallStatus = "Shizuku 自动挂断请求失败" }
+                } catch {
+                    guard self.isCurrentAutomaticHangup(requestID, session: expectedSession,
+                        sequence: expectedSequence) else { return }
+                    self.autoCallStatus = "Shizuku 自动挂断请求失败"
+                }
                 return
             }
             var link = existingLink
@@ -1211,17 +1233,14 @@ final class AssistantModel: ObservableObject {
                         ADBInspector.closeBridge(at: adb, link: link)
                     }
                 }
-                self.autoHangupBusy = false
             }
             // Never send a termination request for a call which has already
             // changed on Mac, or after losing its original Android session.
-            guard self.automaticAnswerAcknowledged,
-                  self.livePhoneState == "OFFHOOK",
-                  self.automaticAnswerSession == expectedSession,
-                  self.automaticOffhookSequence == expectedSequence,
-                  let link,
+            guard self.isCurrentAutomaticHangup(requestID, session: expectedSession,
+                sequence: expectedSequence) else { return }
+            guard let link,
                   let url = URL(string: "http://127.0.0.1:\(link.localPort)/call/hangup") else {
-                self.autoCallStatus = "自动挂断已取消：手机通话或连接状态已改变"
+                self.autoCallStatus = "自动挂断未确认：手机连接不可用"
                 return
             }
             var request = URLRequest(url: url)
@@ -1244,21 +1263,18 @@ final class AssistantModel: ObservableObject {
                 if status == 200 && json?["result"] as? String == "hangup_requested" {
                     result = "HANGUP_REQUESTED"
                 } else {
-                    result = await Task.detached(priority: .userInitiated) {
-                        ADBInspector.hangupCall(at: adb)
-                    }.value
+                    result = "HANGUP_HTTP_REJECTED"
                 }
             } catch {
-                result = await Task.detached(priority: .userInitiated) {
-                    ADBInspector.hangupCall(at: adb)
-                }.value
+                // Never fall back to an unguarded system end-call command.
+                result = "HANGUP_HTTP_UNAVAILABLE"
             }
-            self.log(result.contains("SUCCESS") || result == "HANGUP_REQUESTED" ||
-                     result == "ENDCALL_KEY_SENT_UNCONFIRMED" ? .info : .warn,
+            guard self.isCurrentAutomaticHangup(requestID, session: expectedSession,
+                sequence: expectedSequence) else { return }
+            self.log(result == "HANGUP_REQUESTED" ? .info : .warn,
                      .call, "手机端 Voice 自动挂断结果",
                      details: ["result": result, "trigger": reason])
-            if result.contains("SUCCESS") || result == "HANGUP_REQUESTED" ||
-               result == "ENDCALL_KEY_SENT_UNCONFIRMED" {
+            if result == "HANGUP_REQUESTED" {
                 self.autoCallStatus = "已向手机发送挂断请求，等待 Android 确认 IDLE"
                 if self.liveVoiceActive || self.liveVoiceStarting {
                     self.stopLiveVoice()
@@ -1944,6 +1960,7 @@ final class AssistantModel: ObservableObject {
             automaticAnswerRequested = false
             automaticAnswerAcknowledged = false
             autoVoiceCaptureObserved = false
+            autoHangupRequestID = nil
             autoHangupBusy = false
             autoHangupAttempted = false
             answerRequestID = nil
