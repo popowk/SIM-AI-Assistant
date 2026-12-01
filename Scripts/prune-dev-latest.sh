@@ -33,17 +33,25 @@ read_assets() {
 # Never use size alone to decide reuse: the remote digest must exactly
 # match the local bytes. This also preserves URLs for unchanged assets.
 asset_matches() {
-  local name="$1" size hash
-  size="$(wc -c < "dist/$name" | tr -d '[:space:]')"
-  hash="sha256:$(shasum -a 256 "dist/$name" | awk '{print $1}')"
+  local name="$1" size="$2" hash="$3"
   printf '%s\n' "$assets" | awk -F '\t' -v n="$name" -v s="$size" -v h="$hash" '$2==n && $3==s && $4=="uploaded" && $5==h { found=1 } END { exit !found }'
 }
 publish_files() {
-  local name pending_count=0
-  local pending=()
+  local name size hash i pending_count=0
+  local pending=() names=("$@") sizes=() hashes=()
   assets="$(read_assets)"
   for name in "$@"; do
-    if asset_matches "$name"; then
+    size="$(wc -c < "dist/$name" | tr -d '[:space:]')"
+    hash="sha256:$(shasum -a 256 "dist/$name" | awk '{print $1}')"
+    if [[ "$name" =~ ^SIMAI-file-([0-9a-f]{64})\.bin$ ]]; then
+      if [[ "$hash" != "sha256:${BASH_REMATCH[1]}" ]]; then
+        echo "::error::Content-addressed asset digest mismatch: $name"
+        return 1
+      fi
+    fi
+    sizes+=("$size")
+    hashes+=("$hash")
+    if asset_matches "$name" "$size" "$hash"; then
       echo "Reusing verified asset: $name"
     else
       pending+=("dist/$name")
@@ -58,8 +66,9 @@ publish_files() {
   for attempt in 1 2 3; do
     assets="$(read_assets)"
     valid=true
-    for name in "$@"; do
-      if ! asset_matches "$name"; then valid=false; break; fi
+    for (( i=0; i<${#names[@]}; i++ )); do
+      name="${names[i]}"
+      if ! asset_matches "$name" "${sizes[i]}" "${hashes[i]}"; then valid=false; break; fi
     done
     if [[ "$valid" == true ]]; then return 0; fi
     if [[ "$attempt" != 3 ]]; then sleep 2; fi
