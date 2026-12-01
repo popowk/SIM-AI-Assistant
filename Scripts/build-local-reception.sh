@@ -9,9 +9,24 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$OUT/lib" "$WORK/models" "$WORK/runtime"
 RUNTIME="https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-osx-arm64-shared-no-tts-lib.tar.bz2"
 MODEL="https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23/resolve/204ad334e2e683fd295359930cc16fc0432a23ac"
-download() { curl --fail --location --retry 3 --connect-timeout 20 --max-time 240 "$1" -o "$2"; }
-download "$RUNTIME" "$WORK/runtime.tar.bz2"
-printf '%s  %s\n' f3e0cbd86cc3f38dad30c97921b40e9a8bcc6f2c943777eb76ad77176993e417 "$WORK/runtime.tar.bz2" | shasum -a 256 -c -
+source "$ROOT/Scripts/download-build-dependency.sh"
+download() { download_build_dependency "$@"; }
+RUNTIME_SHA=f3e0cbd86cc3f38dad30c97921b40e9a8bcc6f2c943777eb76ad77176993e417
+verify_runtime() { printf '%s  %s\n' "$RUNTIME_SHA" "$1" | shasum -a 256 -c -; }
+CACHE_DIR="${SIMAI_RUNTIME_CACHE:-}"
+CACHE_FILE="$CACHE_DIR/$RUNTIME_SHA.tar.bz2"
+if [[ -n "$CACHE_DIR" && -f "$CACHE_FILE" ]] && verify_runtime "$CACHE_FILE"; then
+  cp "$CACHE_FILE" "$WORK/runtime.tar.bz2"
+  echo "Using verified local ASR runtime cache"
+else
+  download "$RUNTIME" "$WORK/runtime.tar.bz2"
+fi
+verify_runtime "$WORK/runtime.tar.bz2"
+if [[ -n "$CACHE_DIR" ]]; then
+  mkdir -p "$CACHE_DIR"
+  cp "$WORK/runtime.tar.bz2" "$CACHE_FILE.tmp"
+  mv -f "$CACHE_FILE.tmp" "$CACHE_FILE"
+fi
 tar -xjf "$WORK/runtime.tar.bz2" -C "$WORK/runtime"
 API="$(find "$WORK/runtime" -name 'libsherpa-onnx-c-api.dylib' -print -quit)"
 test -n "$API" && test -f "$API"
