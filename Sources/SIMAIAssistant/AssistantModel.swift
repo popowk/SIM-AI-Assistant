@@ -238,7 +238,7 @@ final class AssistantModel: ObservableObject {
     // Never recover a checkpoint created or modified during this app launch.
     let recordingRecoveryCutoff = Date().addingTimeInterval(-5)
 
-    private lazy var directBridgeSession: URLSession = {
+    lazy var directBridgeSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
         config.timeoutIntervalForRequest = 3
