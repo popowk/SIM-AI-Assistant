@@ -1,0 +1,593 @@
+#if os(macOS)
+import Foundation
+import AppKit
+import AVFoundation
+import SIMAICore
+
+@MainActor
+extension AssistantModel {
+    func startLiveSyncTimer() {
+        guard bridgeTimer == nil else { return }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.bridgeTimer != nil else { return }
+                self.recoverAfterMacWake()
+            }
+        }
+        bridgeTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.bridgeTimer != nil else { return }
+                if self.useShizukuWiFi {
+                    self.autoDiscoverWiFiCompanionIfNeeded()
+                } else {
+                    self.autoInspectADBIfNeeded()
+                }
+                self.pollLiveBridge()
+                self.refreshPendingBlackHoleInstall()
+                self.checkEmbeddedVoiceHealth()
+                self.checkIsolatedReturnSafety()
+                self.expirePendingWebhookRestore()
+                if Date() >= self.nextIdleMaintenanceAt {
+                    self.nextIdleMaintenanceAt = Date().addingTimeInterval(5)
+                    self.drainCallWebhookIfNeeded()
+                    self.maintainRecordingsIfNeeded()
+                    self.maintainUpdateBackupsIfNeeded()
+                }
+                self.checkIdleOwnedVoiceCleanup()
+            }
+        }
+        bridgeTimer?.tolerance = 0.1
+        // Never race two independent "adb devices" launches on startup.
+        // Bridge connection begins once the initial authorized-device scan
+        // returns, after the Android monitor gets one bounded warm-up.
+        if autoADBDetectionEnabled && !useShizukuWiFi {
+            autoInspectADBIfNeeded(force: true)
+        } else {
+            pollLiveBridge()
+        }
+    }
+
+
+    private func checkIdleOwnedVoiceCleanup() {
+        guard let deadline = idleOwnedVoiceCleanupAfter, Date() >= deadline,
+              livePhoneState == "IDLE", !liveVoiceActive, !liveVoiceStarting,
+              !incomingVoicePending, !incomingPreflightRunning else { return }
+        idleOwnedVoiceCleanupAfter = nil
+        // Only clean up a page owned by a completed automated call. Do not
+        // unload manually opened login/debug windows or healthy warm pages.
+        guard useEmbeddedVoiceBrowser, !embeddedVoiceWindowOpenedByUser,
+              embeddedVoiceBrowser.loaded, !embeddedVoiceBrowser.voiceSessionActuallyEnded else { return }
+        embeddedVoiceBrowser.releaseForIdle()
+        if autoCallEnabled { embeddedVoiceBrowser.loadIfNeeded() }
+        log(.warn, .audio, "通话结束后网页采集仍未释放，已重新初始化空闲网页",
+            details: ["stage": "IDLE_VOICE_CAPTURE_CLEANUP"])
+    }
+
+    private func recoverAfterMacWake() {
+        nextADBScanAt = .distantPast
+        let stale = liveBridgeLastSync.map { Date().timeIntervalSince($0) > 20 } ?? true
+        if stale && liveSyncEnabled && (liveVoiceStarting || liveVoiceActive) {
+            // PCM recovery owns the existing session and bridge credentials.
+            // Do not dismantle its ADB forward or reset call identity on wake.
+            log(.info, .call, "Mac 唤醒时电话音频仍在运行，保留原通话连接",
+                details: ["stage": "WAKE_PRESERVE_ACTIVE_CALL"])
+        } else if stale && liveSyncEnabled {
+            closeLiveBridge()
+            resetBridgeRetry()
+            if useShizukuWiFi {
+                wifiDirectActive = false
+                shizukuAudioReady = false
+                isShizukuReady = false
+                connectionTransport = "DISCONNECTED"
+                nextWiFiDiscoveryAttempt = .distantPast
+            }
+            livePhoneState = "未连接"
+            liveBridgeStatus = "Mac 唤醒，正在自动检测并恢复来电状态……"
+            log(.info, .call, "Mac 唤醒，重建可能过期的电话状态通道")
+        }
+        if useShizukuWiFi {
+            autoDiscoverWiFiCompanionIfNeeded()
+        } else {
+            autoInspectADBIfNeeded(force: true)
+        }
+        if liveSyncEnabled { pollLiveBridge() }
+    }
+
+    /// Read-only automatic discovery. Never polls or pushes audio, changes
+    /// Android permissions or connects to multiple devices. Rate limits are
+    /// deliberately long while live calls are streaming.
+
+
+    /// Save locally in macOS Keychain, never in UserDefaults or diagnostics.
+    /// Forwarding cannot begin until the user separately grants RECEIVE_SMS
+    /// on Android. If the phone is connected, also attempt an explicit sync.
+
+
+    /// One quick, non-invasive diagnostic. Does not modify Android state or
+    /// restart global ADB, and does not expose raw device identifiers.
+
+
+    /// When the Android foreground monitor is stale, request a bounded,
+    /// permission-preserving wake instead of waiting for a user to reopen it.
+    /// The Companion's explicit "stop listening" preference is respected.
+
+
+    /// Existing phone-event decoder is shared by HTTP and shell-file paths,
+    /// so there is exactly one state cursor across transport switches.
+    func applyBridgeSnapshot(_ snapshot: PhoneBridgeSnapshot, source: String) {
+        guard snapshot.session != bridgeCursor.session || snapshot.seq >= bridgeCursor.lastSequence else { return }
+        consecutivePollFailures = 0
+        let priorSession = bridgeCursor.session
+        let received = bridgeCursor.consume(snapshot)
+        if priorSession != bridgeCursor.session {
+            liveCallEvents.removeAll()
+            log(.info, .call, "Android 电话状态桥接会话已建立",
+                details: ["bridgeSchema": "1", "newSession": "true"])
+        }
+        for event in received {
+            let displayTime = Date(timeIntervalSince1970: Double(event.at) / 1000)
+                .formatted(date: .omitted, time: .standard)
+            liveCallEvents.insert("\(displayTime) · \(event.state)", at: 0)
+            liveCallEvents = Array(liveCallEvents.prefix(16))
+            log(.info, .call, "收到 Android 实时电话状态",
+                details: ["state": event.state, "sequence": "\(event.seq)",
+                          "source": source])
+        }
+        if snapshot.state == "RINGING" &&
+           (observedRingingSession != snapshot.session ||
+            observedRingingSequence != snapshot.seq) {
+            userStoppedReceptionForCall = false
+            localFallbackForCurrentRing = false
+            observedRingingSession = snapshot.session
+            observedRingingSequence = snapshot.seq
+            manualPickupFromTrackedRing = false
+            manualPickupPCMStarts = 0
+            manualPickupPCMRetryAfter = .distantPast
+            autoCallState.reset()
+            incomingVoiceBlockedUntilIdle = false
+            voiceSessionPrepared = false
+            incomingVoicePending = false
+            incomingPreflightRunning = false
+            autoStartedWebVoiceForRing = false
+            automaticAnswerRequested = false
+            automaticAnswerAcknowledged = false
+            automaticAnswerSession = ""
+            automaticOffhookSequence = 0
+            autoVoiceCaptureObserved = false
+            autoHangupRequestID = nil
+            autoHangupBusy = false
+            autoHangupAttempted = false
+            answerRequestID = nil
+            answerCallBusy = false
+
+            // No time-based answer before the voice engine is ready.
+        }
+        if snapshot.state == "IDLE" &&
+           received.contains(where: { $0.state == "OFFHOOK" }) {
+            log(.warn, .call, "接通与挂机事件延迟到同一轮才收到，已经错过可用的电话 PCM 时间窗",
+                details: ["diagnosis": "OFFHOOK_IDLED_BEFORE_POLL"])
+        }
+        // Track this specific OFFHOOK transition, never reuse a prior call's
+        // timestamp. A phone-relative estimate avoids cross-device clock skew.
+        if snapshot.state == "OFFHOOK" {
+            if observedConnectionSession != snapshot.session || observedConnectionSequence != snapshot.seq {
+                observedConnectionSession = snapshot.session
+                observedConnectionSequence = snapshot.seq
+                let receipt = ProcessInfo.processInfo.systemUptime
+                observedConnectionUptime = receipt
+                let event = snapshot.events.last { $0.seq == snapshot.seq && $0.state == "OFFHOOK" }
+                estimatedConnectionUptime = CallRecordingTiming.estimatedConnectionUptime(
+                    eventMilliseconds: event?.at, snapshotMilliseconds: snapshot.updatedAt, receiptUptime: receipt)
+            }
+        } else {
+            observedConnectionSession = ""
+            observedConnectionSequence = -1
+            observedConnectionUptime = nil
+            estimatedConnectionUptime = nil
+        }
+        if livePhoneState != snapshot.state { livePhoneState = snapshot.state }
+        liveBridgeLastSync = Date()
+        if let granted = snapshot.answerPermissionGranted,
+           lastAndroidAnswerPermission != granted {
+            lastAndroidAnswerPermission = granted
+            log(granted ? .info : .warn, .call,
+                granted ? "Android 已确认授予接听电话权限" : "Android 未授予接听电话权限",
+                details: ["diagnosis": granted ? "ANSWER_PERMISSION_GRANTED" : "ANSWER_PERMISSION_MISSING"])
+        }
+        if let result = snapshot.privateAnswerResult,
+           let transport = snapshot.lastAnswerTransport,
+           let seq = snapshot.privateAnswerSequence, seq > 0 {
+            let key = "\(snapshot.session)|\(seq)|\(transport)|\(result)"
+            if key != lastAndroidAnswerDiagnostic {
+                lastAndroidAnswerDiagnostic = key
+                log(.info, .call, "Android 端接听执行阶段",
+                    details: ["result": result, "transport": transport, "sequence": "\(seq)"])
+            }
+        }
+        let realStateFresh = snapshot.realPhoneStateAt.map { stamp in
+            guard let updated = snapshot.updatedAt else { return false }
+            return stamp > 0 && updated >= stamp && updated - stamp < 4000
+        } ?? false
+        if stateMismatch.observe(session: snapshot.session, sequence: snapshot.seq, cached: snapshot.state,
+                actual: snapshot.realPhoneState, fresh: realStateFresh,
+                now: ProcessInfo.processInfo.systemUptime) {
+            log(.warn, .call, "手机实际通话状态与缓存事件持续不一致",
+                details: ["diagnosis": "TELEPHONY_CALLBACK_DELAYED",
+                          "actual": snapshot.realPhoneState ?? "UNKNOWN", "cache": snapshot.state])
+        }
+        if let close = pendingAudioClose {
+            let resolution = CallQualityDiagnostics.closeResolution(
+                originalSession: close.session, originalSequence: close.sequence,
+                snapshot: snapshot, elapsed: ProcessInfo.processInfo.systemUptime - close.at)
+            if resolution != .pending {
+                pendingAudioClose = nil
+                var fields = ["stage": resolution.rawValue]
+                if resolution == .normalEnd,
+                   let duration = CallQualityDiagnostics.phoneConnectedDurationMs(originalSession: close.session,
+                       originalSequence: close.sequence, snapshot: snapshot) {
+                    fields["phoneEventConnectedMs"] = String(duration)
+                    fields["streamReceivedFrames"] = String(close.rx)
+                    fields["streamSentFrames"] = String(close.tx)
+                    fields["phoneEventMinusReceivedPCMMs"] = String(duration - close.rx * 20)
+                    fields["phoneEventMinusSentPCMMs"] = String(duration - close.tx * 20)
+                    fields["timingScope"] = "PHONE_STATE_EVENT_INTERVAL_VS_STREAM_PCM_NOT_PROOF_OF_AUDIO_LOSS"
+                }
+                log(resolution == .stillConnected ? .warn : .info, .audio,
+                    resolution == .normalEnd ? "已确认原通话正常结束" :
+                    resolution == .stillConnected ? "音频已断开，但原通话仍接通" : "音频结束原因未能确认",
+                    details: fields)
+            }
+        }
+        if source == "WIFI_DIRECT" {
+            if !wifiDirectActive { wifiDirectActive = true }
+            let shizuku = snapshot.shizukuReady == true
+            let audioReady = snapshot.shizukuAudioReady == true
+            if isShizukuReady != shizuku { isShizukuReady = shizuku }
+            if shizukuAudioReady != audioReady { shizukuAudioReady = audioReady }
+            let readiness = String(isShizukuReady) + "|" + String(shizukuAudioReady)
+            if readiness != lastWiFiReadinessLog {
+                lastWiFiReadinessLog = readiness
+                log(.info, .call, "无线音频就绪状态变化", details: [
+                    "shizuku": String(isShizukuReady), "audio": String(shizukuAudioReady)])
+            }
+            let pairStatus: String
+            if shizukuAudioReady {
+                pairStatus = "安全 Wi-Fi 与 Shizuku 音频已就绪"
+            } else if snapshot.shizukuAudioStartupStage == "MANAGER_REQUIRED" {
+                pairStatus = "Shizuku 音频启动失败；打开手机 Shizuku 后返回 Companion，必要时手动重新授权"
+            } else if snapshot.shizukuAudioStartupStage == "PROBE_FAILED" {
+                pairStatus = "Shizuku 已绑定；音频能力检测未通过，请导出诊断"
+            } else {
+                pairStatus = "安全 Wi-Fi 已连接；等待手机 Shizuku 音频服务"
+            }
+            if wifiPairStatus != pairStatus { wifiPairStatus = pairStatus }
+        }
+        reactToAutomaticCallState(snapshot.state)
+        if source == "WIFI_DIRECT" { tryPendingWebhookRestore() }
+        let transportHealth = source == "WIFI_DIRECT" ? "Shizuku Wi-Fi 模式不使用 ADB" : "ADB 已授权"
+        let shellHealth = source == "WIFI_DIRECT" ? "手机端 Shizuku" : "命令正常"
+        let forwardHealth = source == "WIFI_DIRECT" ? "TLS 局域网通道" : (source == "ADB_FILE" ? "HTTP 备用路径" : "工作正常")
+        let bridgeDetail = source == "ADB_FILE"
+            ? "HTTP 连接暂不可靠，已使用 ADB 私有状态快照"
+            : (source == "WIFI_DIRECT" ? "Wi-Fi 局域网极速直连中" : "HTTP 状态桥接正常")
+        if adbTransportHealth != transportHealth { adbTransportHealth = transportHealth }
+        if adbShellHealth != shellHealth { adbShellHealth = shellHealth }
+        if adbForwardHealth != forwardHealth { adbForwardHealth = forwardHealth }
+        if adbBridgeHealthDetail != bridgeDetail { adbBridgeHealthDetail = bridgeDetail }
+        if bridgeConsecutiveFailures > 0 {
+            log(.info, .call, "电话状态同步已恢复",
+                details: ["failedAttempts": "\(bridgeConsecutiveFailures)",
+                          "transport": source])
+        }
+        resetBridgeRetry()
+        startupBridgeGraceUntil = .distantPast
+        let bridgeStatus: String
+        if source == "WIFI_DIRECT" {
+            bridgeStatus = shizukuAudioReady ? "Shizuku 安全 Wi-Fi · 状态与音频就绪" : "Shizuku 安全 Wi-Fi · 音频服务等待中"
+        } else if source == "ADB_HTTP" {
+            bridgeStatus = "已连接 · USB ADB HTTP 自动同步"
+        } else {
+            bridgeStatus = "已连接 · ADB 私有状态快照"
+        }
+        if connectionTransport != source { connectionTransport = source }
+        if liveBridgeStatus != bridgeStatus { liveBridgeStatus = bridgeStatus }
+    }
+
+    private func pollPrivateSnapshot(generation: Int) {
+        let adb = selectedADBPath
+        let authorizedSerial = bridgeLink?.serial
+        Task.detached(priority: .utility) { [weak self] in
+            let result = ADBInspector.readPrivateStateSnapshot(
+                at: adb, authorizedSerial: authorizedSerial)
+            await MainActor.run {
+                guard let self else { return }
+                guard self.liveSyncEnabled, generation == self.bridgeGeneration else { return }
+                self.bridgeBusy = false
+                if let snapshot = result.snapshot {
+                    self.applyBridgeSnapshot(snapshot, source: "ADB_FILE")
+                    self.bridgeUsingFileFallback = true
+                } else {
+                    self.bridgeUsingFileFallback = true
+                    if self.nextHTTPRecoveryAttempt <= Date() {
+                        self.nextHTTPRecoveryAttempt = Date().addingTimeInterval(20)
+                    }
+                    self.consecutivePollFailures += 1
+                    if self.consecutivePollFailures >= self.maxPollFailuresBeforeDisconnect {
+                        self.livePhoneState = "未连接"
+                        self.connectionTransport = "DISCONNECTED"
+                        self.wifiDirectActive = false
+                        self.schedulePhoneMonitorWakeIfNeeded(reason: result.reason)
+                        self.noteBridgeFailure(code: result.reason, domain: "SIMAI.ADBFile")
+                    } else {
+                        self.liveBridgeStatus = "已连接 · 正在同步手机状态（重试 \(self.consecutivePollFailures)/\(self.maxPollFailuresBeforeDisconnect)）"
+                    }
+                }
+            }
+        }
+    }
+
+    func pollLiveBridge() {
+        // Realtime PCM has priority over noncritical ADB status polling.
+        // The Android audio helper independently detects call hang-up.
+        // Resume state sync after the explicit audio preview ends.
+        guard !liveVoiceStarting, !liveVoiceActive,
+              liveSyncEnabled, !adbInstalling, !bridgeBusy,
+              Date() >= bridgeRetryAfter else { return }
+        bridgeBusy = true
+        let generation = bridgeGeneration
+        let since = bridgeCursor.lastSequence
+
+        if useShizukuWiFi {
+            guard let transport = shizukuTransport else {
+                bridgeBusy = false
+                wifiDirectActive = false; shizukuAudioReady = false
+                liveBridgeStatus = wifiCredentials == nil ? "等待首次 ADB 信任（USB 或已配对的无线 ADB）" : "正在自动发现已信任的 Shizuku 手机"
+                return
+            }
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let (status, data) = try await transport.request("/events?since=\(since)")
+                    guard self.liveSyncEnabled, generation == self.bridgeGeneration, self.useShizukuWiFi else { return }
+                    guard status == 200 else {
+                        if status == 403 {
+                            self.wifiPairStatus = "手机已撤销信任；可连接已授权 USB 或无线 ADB 并重新建立信任"
+                            self.log(.warn, .call, "手机拒绝无线设备认证", details: ["diagnosis": "WIFI_AUTH_REJECTED"])
+                        }
+                        throw URLError(.userAuthenticationRequired)
+                    }
+                    let snapshot = try JSONDecoder().decode(PhoneBridgeSnapshot.self, from: data)
+                    guard snapshot.schema == 1, snapshot.running, UUID(uuidString: snapshot.session) != nil,
+                          ["IDLE", "RINGING", "OFFHOOK"].contains(snapshot.state),
+                          snapshot.isFresh(referenceMilliseconds: Int64(Date().timeIntervalSince1970 * 1000), maxAgeMilliseconds: 20_000, maxFutureSkewMilliseconds: 5_000) else {
+                        throw URLError(.badServerResponse)
+                    }
+                    guard BridgeRetryPolicy.acceptsWirelessSequence(
+                        session: snapshot.session, sequence: snapshot.seq,
+                        previousSession: self.bridgeCursor.session,
+                        previousSequence: self.bridgeCursor.lastSequence) else {
+                        throw URLError(.badServerResponse)
+                    }
+                    self.applyBridgeSnapshot(snapshot, source: "WIFI_DIRECT")
+                    self.bridgeBusy = false
+                } catch {
+                    guard self.liveSyncEnabled, generation == self.bridgeGeneration, self.useShizukuWiFi else { return }
+                    self.bridgeBusy = false
+                    self.consecutivePollFailures += 1
+                    self.bridgeRetryAfter = Date().addingTimeInterval(
+                        BridgeRetryPolicy.wirelessDelay(after: self.consecutivePollFailures))
+                    self.wifiDirectActive = false; self.shizukuAudioReady = false; self.isShizukuReady = false
+                    let reason = (error as? WiFiControlError)?.rawValue ?? "HTTP_OR_SNAPSHOT"
+                    self.liveBridgeStatus = (error as? WiFiControlError)?.errorDescription ?? "无线状态同步失败，请检查手机服务"
+                    if self.consecutivePollFailures == 1 || self.consecutivePollFailures % 15 == 0 {
+                        self.log(.warn, .call, "Shizuku Wi-Fi 状态连接失败", details: ["diagnosis": reason])
+                    }
+                    if self.consecutivePollFailures >= 3 {
+                        self.connectionTransport = "DISCONNECTED"; self.livePhoneState = "未连接"
+                    }
+                }
+            }
+            return
+        }
+
+        // Use a working file snapshot without spending 2.5 seconds on a
+        // known-broken HTTP forward every poll; periodically probe HTTP again.
+        if bridgeUsingFileFallback, bridgeLink != nil, Date() < nextHTTPRecoveryAttempt {
+            pollPrivateSnapshot(generation: generation)
+        } else {
+            pollLiveBridgeViaADB(generation: generation, since: since)
+        }
+    }
+
+    private func pollLiveBridgeViaADB(generation: Int, since: Int) {
+        if let link = bridgeLink {
+            Task { [weak self] in
+                guard let self else { return }
+                var request = URLRequest(url: URL(
+                    string: "http://127.0.0.1:\(link.localPort)/events?since=\(since)")!)
+                request.httpMethod = "GET"
+                request.timeoutInterval = 2.5
+                request.setValue(link.token, forHTTPHeaderField: "X-SIMAI-Token")
+                request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+                do {
+                    let (data, response) = try await self.directBridgeSession.data(for: request)
+                    guard self.liveSyncEnabled, generation == self.bridgeGeneration else {
+                        return
+                    }
+                    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    guard status == 200 else {
+                        throw NSError(domain: "SIMAI.ADBBridge.HTTP", code: status)
+                    }
+                    let snapshot = try JSONDecoder().decode(PhoneBridgeSnapshot.self, from: data)
+                    guard snapshot.schema == 1, snapshot.running,
+                          ["IDLE", "RINGING", "OFFHOOK"].contains(snapshot.state),
+                          snapshot.isFresh(referenceMilliseconds: Int64(Date().timeIntervalSince1970 * 1000), maxAgeMilliseconds: 20_000, maxFutureSkewMilliseconds: 5_000) else {
+                        throw NSError(domain: "SIMAI.ADBBridge", code: 422)
+                    }
+                    self.applyBridgeSnapshot(snapshot, source: "ADB_HTTP")
+                    self.bridgeUsingFileFallback = false
+                    self.consecutivePollFailures = 0
+                } catch {
+                    guard self.liveSyncEnabled, generation == self.bridgeGeneration else {
+                        return
+                    }
+                    let adb = self.selectedADBPath
+                    let fallback = await Task.detached(priority: .utility) {
+                        ADBInspector.readPrivateStateSnapshot(
+                            at: adb, authorizedSerial: link.serial)
+                    }.value
+                    guard self.liveSyncEnabled, generation == self.bridgeGeneration else {
+                        return
+                    }
+                    if let snapshot = fallback.snapshot {
+                        self.bridgeUsingFileFallback = true
+                        self.nextHTTPRecoveryAttempt = Date().addingTimeInterval(8)
+                        self.applyBridgeSnapshot(snapshot, source: "ADB_FILE")
+                    } else {
+                        self.consecutivePollFailures += 1
+                        if self.consecutivePollFailures >= self.maxPollFailuresBeforeDisconnect {
+                            self.livePhoneState = "未连接"
+                            self.connectionTransport = "DISCONNECTED"
+                            self.schedulePhoneMonitorWakeIfNeeded(reason: fallback.reason)
+                            self.noteBridgeFailure(code: fallback.reason, domain: "SIMAI.ADBFile")
+                            if self.bridgeConsecutiveFailures == 4 {
+                                self.inspectBridgeHealth()
+                            }
+                            if self.bridgeConsecutiveFailures >= 5 &&
+                               self.adbTransientMissingScans >= 3 &&
+                               ["ADB_NOT_READY", "ADB_ENUMERATION_FAILED",
+                                "ADB_ENUMERATION_TIMEOUT"].contains(fallback.reason) {
+                                self.closeLiveBridge()
+                            }
+                        } else {
+                            self.liveBridgeStatus = "已连接 · 正在同步手机状态（重试 \(self.consecutivePollFailures)/\(self.maxPollFailuresBeforeDisconnect)）"
+                        }
+                    }
+                }
+                self.bridgeBusy = false
+            }
+        } else {
+            guard Date() >= nextBridgeForwardAttempt else {
+                bridgeBusy = false
+                return
+            }
+            nextBridgeForwardAttempt = Date().addingTimeInterval(2)
+            let path = selectedADBPath
+            Task { [weak self] in
+                let result = await Task.detached(priority: .userInitiated) {
+                    ADBInspector.openBridge(at: path)
+                }.value
+                guard let self else { return }
+                guard self.liveSyncEnabled, generation == self.bridgeGeneration else {
+                    if let link = result.link {
+                        Task.detached(priority: .utility) {
+                            ADBInspector.closeBridge(at: path, link: link)
+                        }
+                    }
+                    return
+                }
+                self.bridgeBusy = false
+                if let link = result.link {
+                    self.bridgeLink = link
+                    self.adbStatus = "ADB 已自动识别 1 台已授权手机"
+                    self.adbDiscoveryDescription = ADBInspector.discoveryLabel(at: path)
+                    self.adbWasAuthorized = true
+                    self.liveBridgeStatus = result.message
+                    if self.bridgeConsecutiveFailures == 0 {
+                        self.log(.info, .call, "ADB 端口转发连接建立（未读取设备序列号）")
+                    }
+                    self.pollLiveBridge()
+                } else {
+                    if self.bridgeConsecutiveFailures == 0 { self.inspectBridgeHealth() }
+                    self.consecutivePollFailures += 1
+                    if self.consecutivePollFailures >= self.maxPollFailuresBeforeDisconnect {
+                        self.livePhoneState = "未连接"
+                        self.connectionTransport = "DISCONNECTED"
+                        self.noteBridgeFailure(code: "ADB_UNAVAILABLE", domain: "SIMAI.ADB")
+                        self.liveBridgeStatus = "\(result.message)；自动重连已退避"
+                    }
+                }
+            }
+        }
+    }
+
+    func testWiFiConnection() {
+        guard useShizukuWiFi else { wifiPingStatus = "当前使用 ADB；请选择 Shizuku Wi-Fi 模式"; return }
+        guard !wifiPingTesting, let transport = shizukuTransport else {
+            wifiPingStatus = "等待自动发现及首次 ADB 信任"; return
+        }
+        wifiPingTesting = true
+        wifiPingStatus = "正在核验 TLS 证书及身份……"
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.wifiPingTesting = false }
+            do {
+                let (status, _) = try await transport.request("/ping")
+                self.wifiPingStatus = status == 200 ? "手机安全连接成功，正在检测 Shizuku 音频" : "手机信任已失效；请通过已授权 USB 或无线 ADB 重新建立信任"
+                self.log(status == 200 ? .info : .warn, .call, "Shizuku Wi-Fi 安全连接测试", details: ["httpStatus": "\(status)"])
+            } catch {
+                self.wifiPingStatus = (error as? WiFiControlError)?.errorDescription ?? "无线连接失败，请检查手机服务"
+                self.log(.warn, .call, "Shizuku Wi-Fi 安全连接测试失败", details: ["diagnosis": (error as? WiFiControlError)?.rawValue ?? "UNKNOWN"])
+            }
+            self.resetBridgeRetry(); self.pollLiveBridge()
+        }
+    }
+
+    func autoDiscoverWiFiCompanionIfNeeded() {
+        guard useShizukuWiFi, liveSyncEnabled, !liveVoiceActive, !liveVoiceStarting,
+              !answerCallBusy, !bridgeBusy, !adbInstalling,
+              livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
+        guard let credentials = wifiCredentials else { importWiFiTrustIfNeeded(); return }
+        guard !wifiDirectActive, Date() >= nextWiFiDiscoveryAttempt else { return }
+        if let ip = WiFiDiscoveryCandidate.nextHost(trustedPin: credentials.pin, current: wifiHost,
+                failed: consecutivePollFailures >= 2, candidates: wifiDiscovery.candidates) {
+            nextWiFiDiscoveryAttempt = Date().addingTimeInterval(5)
+            wifiHost = ip
+            wifiPairStatus = "已发现信任手机，正在验证加密连接"
+        }
+    }
+
+    func launchShizukuOnPhone() {
+        guard !shizukuLaunching, !liveVoiceActive, !liveVoiceStarting,
+              livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
+        shizukuLaunching = true
+        shizukuStatusMessage = "正在打开官方 Shizuku……"
+        let path = selectedADBPath
+        let serial = useShizukuWiFi ? nil : bridgeLink?.serial
+        let credentials = useShizukuWiFi ? wifiCredentials : nil
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let res = ADBInspector.openShizukuManager(at: path, serial: serial, trustedWiFi: credentials)
+            await MainActor.run {
+                guard let self else { return }
+                self.shizukuLaunching = false
+                self.shizukuStatusMessage = (res.success ? "✅ " : "⚠️ ") + res.message
+                self.log(.info, .system, self.shizukuStatusMessage)
+                self.pollLiveBridge()
+            }
+        }
+    }
+
+    func restartADB() {
+        log(.info, .system, "正在重启 ADB 守护进程以清理冲突……")
+        let path = selectedADBPath
+        resetBridgeRetry()
+        adbWasAuthorized = false
+        adbTransientMissingScans = 0
+        nextADBScanAt = .distantPast
+        liveBridgeStatus = "正在重启 ADB 并重新扫描已授权设备……"
+        Task.detached(priority: .userInitiated) { [weak self] in
+            _ = ADBInspector.restartADBServer(at: path)
+            // Allow adb server and USB device enumeration 1.2 seconds to settle
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            await MainActor.run {
+                guard let self else { return }
+                self.resetBridgeRetry()
+                self.nextADBScanAt = .distantPast
+                self.inspectADB()
+            }
+        }
+    }
+}
+#endif
