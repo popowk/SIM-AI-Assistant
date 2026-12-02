@@ -27,15 +27,20 @@ public struct IncrementalUpdateManifest: Decodable {
               version.range(of: "^[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}$", options: .regularExpression) != nil,
               (1...256).contains(entries.count) else { return false }
         var paths = Set<String>(), total = 0
+        var sizesByHash: [String: Int] = [:]
+        var entriesByPath: [String: Entry] = [:]
         for entry in entries {
             let parts = entry.path.components(separatedBy: "/")
             guard parts.count >= 2, parts.count <= 12, parts.first == "Contents",
                   parts.allSatisfy(Self.safeComponent),
                   paths.insert(entry.path.lowercased()).inserted else { return false }
+            entriesByPath[entry.path] = entry
             if entry.kind == "file" {
                 guard let hash = entry.sha256, hash.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil,
                       let size = entry.size, (0...268_435_456).contains(size),
                       entry.mode == 420 || entry.mode == 493, entry.target == nil else { return false }
+                if let previous = sizesByHash[hash], previous != size { return false }
+                sizesByHash[hash] = size
                 total += size
                 guard total <= 536_870_912 else { return false }
             } else if entry.kind == "symlink" {
@@ -54,7 +59,7 @@ public struct IncrementalUpdateManifest: Decodable {
                 var visited: Set<String> = [entry.path]
                 while true {
                     guard visited.insert(next).inserted,
-                          let item = entries.first(where: { $0.path == next }) else { return false }
+                          let item = entriesByPath[next] else { return false }
                     if item.kind == "file" { break }
                     guard let link = item.target else { return false }
                     next = parent + link

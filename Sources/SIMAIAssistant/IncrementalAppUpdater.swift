@@ -189,7 +189,11 @@ enum IncrementalAppUpdater {
         defer { if !keep { try? fm.removeItem(at: workspace) } }
         try fm.createDirectory(at: candidate, withIntermediateDirectories: false)
         var count = 0, bytes = 0
+        // Reuse already verified content across different bundle paths.
+        // Copy rather than hard-link: each destination owns its mode bits.
+        var verifiedFiles: [String: URL] = [:]
         for entry in manifest.entries where entry.kind == "file" {
+            try Task.checkCancellation()
             guard let hash = entry.sha256, let length = entry.size, let mode = entry.mode else {
                 throw AppUpdateFailure.invalidManifest
             }
@@ -197,7 +201,9 @@ enum IncrementalAppUpdater {
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             let currentFile = original.appendingPathComponent(entry.path)
             // Never follow old-bundle symlinks to copy data outside the app.
-            if currentFile.resolvingSymlinksInPath().path == currentFile.path && sameFile(currentFile, size: length, hash: hash) {
+            if let verified = verifiedFiles[hash] {
+                try fm.copyItem(at: verified, to: destination)
+            } else if currentFile.resolvingSymlinksInPath().path == currentFile.path && sameFile(currentFile, size: length, hash: hash) {
                 try fm.copyItem(at: currentFile, to: destination)
             } else {
                 let downloaded = try await fetch("SIMAI-file-" + hash + ".bin")
@@ -208,8 +214,10 @@ enum IncrementalAppUpdater {
             }
             try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: destination.path)
             guard sameFile(destination, size: length, hash: hash) else { throw AppUpdateFailure.invalidFile }
+            verifiedFiles[hash] = destination
         }
         for entry in manifest.entries where entry.kind == "symlink" {
+            try Task.checkCancellation()
             guard let target = entry.target else { throw AppUpdateFailure.invalidManifest }
             let destination = candidate.appendingPathComponent(entry.path)
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)

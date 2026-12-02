@@ -280,7 +280,7 @@ final class AssistantModel: ObservableObject {
     @Published var chatGPTVoiceRouteEnabled = false
     @Published var chatGPTVoiceRouteStatus = "尚未开启（仅将电话下行送入 ChatGPT）"
     @Published var chatGPTVoiceRouteDropped = 0
-    private var monitorSelectionIsAutomatic = false
+    var monitorSelectionIsAutomatic = false
     @Published var selectedVoiceMonitorOutputID = "" {
         didSet {
             // A temporary Bluetooth/HDMI disconnect must NOT overwrite the
@@ -355,7 +355,7 @@ final class AssistantModel: ObservableObject {
     @Published var phoneDiagnosticsPreview = ""
     let logger = Logger(subsystem: "com.simai.assistant", category: "diagnostics")
     let logs: LogStore
-    private var audioInspector = AudioInspector()
+    var audioInspector = AudioInspector()
     let voiceOutputRouter = AutoVoiceOutputRouter()
     let voiceInputRouter = AutoVoiceInputRouter()
     let embeddedVoiceBrowser = EmbeddedChatGPTVoiceBrowser()
@@ -437,7 +437,7 @@ final class AssistantModel: ObservableObject {
         log(.info, .audio, "已在手机通话结束后停止 Voice 采集并保留页面就绪状态",
             details: ["reason": reason])
     }
-    private let microphoneProbe = MicrophoneLevelProbe()
+    let microphoneProbe = MicrophoneLevelProbe()
     private(set) var voiceStream: PhoneAudioStream?
     private var autoCallState = AutoCallStateMachine()
     private var autoCallAudioRequested = false
@@ -476,7 +476,7 @@ final class AssistantModel: ObservableObject {
     private var resumeAIForwardAfterVoicePause = false
     private var resumeAIForwardAfterIsolationRestored = false
     private var voiceSessionID = ""
-    private var pendingBlackHoleInstallChannels: Int?
+    var pendingBlackHoleInstallChannels: Int?
     private var bridgeTimer: Timer?
     private var nextIdleMaintenanceAt = Date.distantPast
     private var wakeObserver: NSObjectProtocol?
@@ -498,7 +498,7 @@ final class AssistantModel: ObservableObject {
     var bridgeConsecutiveFailures = 0
     var adbTransientMissingScans = 0
     var nextBridgeForwardAttempt = Date.distantPast
-    private var lastDefaultOutputID = ""
+    var lastDefaultOutputID = ""
     var nextPhoneMonitorWakeAt = Date.distantPast
     var startupBridgeGraceUntil = Date().addingTimeInterval(30)
     private(set) var sessionID = UUID().uuidString
@@ -646,94 +646,6 @@ final class AssistantModel: ObservableObject {
         case .error: logger.error("\(event.message, privacy: .private)")
         }
     }
-
-    /// Download the vendor's unmodified .pkg after user confirmation.
-    /// The macOS Installer—not this application—requests administrator
-    /// approval. No silent installation or privileged shell command.
-    func openOfficialBlackHoleInstaller(channels: Int) {
-        guard !blackHoleInstallerBusy, channels == 2 || channels == 16 else { return }
-        refresh()
-        if audio.devices.contains(where: {
-            $0.displayName.caseInsensitiveCompare("BlackHole \(channels)ch") == .orderedSame
-        }) {
-            blackHoleInstallerStatus = "BlackHole \(channels)ch 已安装，无需重复安装"
-            return
-        }
-        blackHoleInstallerBusy = true
-        blackHoleInstallerStatus = "正在从开发者官网下载并验证 BlackHole \(channels)ch 官方安装包……"
-        log(.info, .audio, "用户主动获取 BlackHole 官方安装程序",
-            details: ["channels": "\(channels)"])
-        Task { [weak self] in
-            do {
-                let file = try await OfficialBlackHoleInstaller.prepareOfficialInstaller(channels: channels)
-                guard let self else { return }
-                self.blackHoleInstallerBusy = false
-                if NSWorkspace.shared.open(file) {
-                    self.pendingBlackHoleInstallChannels = channels
-                    self.blackHoleInstallerStatus = "BlackHole \(channels)ch 安装器已打开。请完成 macOS 管理员授权；程序会自动检测安装结果，可能仍需重启 Mac。"
-                } else {
-                    self.blackHoleInstallerStatus = "安装包已通过校验但系统安装器未打开。请检查 macOS 安全提示并重试。"
-                }
-            } catch {
-                guard let self else { return }
-                self.blackHoleInstallerBusy = false
-                let reason: String
-                if case OfficialBlackHoleInstaller.Failure.checksumMismatch = error {
-                    reason = "官方安装包 SHA-256 不匹配；已拒绝安装。请检查官网是否更新了版本"
-                } else if case OfficialBlackHoleInstaller.Failure.invalidResponse = error {
-                    reason = "官网返回了无效下载响应"
-                } else if case OfficialBlackHoleInstaller.Failure.oversizedFile = error {
-                    reason = "官网文件大小异常，已拒绝安装"
-                } else {
-                    reason = "下载或访问安装包失败；请检查网络、官方网页与磁盘空间"
-                }
-                self.blackHoleInstallerStatus = reason
-                self.log(.warn, .audio, "BlackHole 官方安装程序未能准备",
-                    details: ["channels": "\(channels)", "category": "OFFICIAL_PKG_SETUP_FAILED"])
-            }
-        }
-    }
-
-    private func refreshPendingBlackHoleInstall() {
-        guard let channels = pendingBlackHoleInstallChannels else { return }
-        let snapshot = audioInspector.inspect()
-        guard snapshot.devices.contains(where: {
-            $0.displayName.caseInsensitiveCompare("BlackHole \(channels)ch") == .orderedSame
-        }) else { return }
-        pendingBlackHoleInstallChannels = nil
-        audio = snapshot
-        blackHoleInstallerStatus = "BlackHole \(channels)ch 已被 macOS 识别，可直接使用自动声音路由"
-        log(.info, .audio, "已检测到新安装的虚拟音频设备",
-            details: ["channels": "\(channels)"])
-    }
-
-    func refresh() {
-        audio = audioInspector.inspect()
-        // A playback device can change while watching video (Bluetooth,
-        // HDMI, AirPlay). CoreAudio numeric IDs are not stable. Prefer the
-        // saved physical hardware UID, otherwise use a real output device
-        // with an actual stream. Never select a microphone as the monitor.
-        if let newOutput = audio.devices.first(where: { $0.isDefaultOutput })?.id {
-            if !lastDefaultOutputID.isEmpty && newOutput != lastDefaultOutputID {
-                log(.info, .audio, "检测到 macOS 外部默认输出设备变化（本应用未修改）",
-                    details: ["reason": "SYSTEM_DEFAULT_OUTPUT_CHANGED_EXTERNALLY"])
-            }
-            lastDefaultOutputID = newOutput
-        }
-        if let recommended = AudioInspector.recommendedMonitorOutput(
-            from: audio, previousID: selectedVoiceMonitorOutputID
-        ), recommended != selectedVoiceMonitorOutputID {
-            monitorSelectionIsAutomatic = true
-            selectedVoiceMonitorOutputID = recommended
-            monitorSelectionIsAutomatic = false
-            log(.info, .audio, "已自动恢复有效的 Mac 通话监听设备",
-                details: ["selection": "PHYSICAL_OUTPUT_UID_OR_FALLBACK"])
-        }
-        if audio.microphonePermission == "已拒绝" {
-            log(.warn, .audio, "麦克风权限被拒绝", code: .microphoneDenied)
-        }
-    }
-
 
     /// Enable only after the owner chooses to sign in to chatgpt.com in
     /// the app. Voice launches are UI experiments, not an official API.
@@ -3375,54 +3287,6 @@ final class AssistantModel: ObservableObject {
         }
     }
 
-    /// Separate opt-in action because uninstall permanently removes companion app data.
-
-
-    func runMicrophoneTest() {
-        let state = AVCaptureDevice.authorizationStatus(for: .audio)
-        switch state {
-        case .authorized: startProbe()
-        case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
-                Task { @MainActor in
-                    guard let self else { return }
-                    if granted { self.startProbe() }
-                    else { self.handleMicDenied() }
-                }
-            }
-        default: handleMicDenied()
-        }
-    }
-
-    private func handleMicDenied() {
-        probeStatus = "麦克风权限未授权"
-        audio.microphonePermission = AudioInspector.microphonePermission()
-        log(.error, .audio, "用户未授权麦克风输入测试", code: .microphoneDenied)
-    }
-
-    private func startProbe() {
-        guard !isAudioTestRunning else { return }
-        isAudioTestRunning = true
-        probeStatus = "测量中（1.5 秒，不录音）"
-        log(.info, .audio, "用户发起麦克风电平测试（不会保存音频）")
-        microphoneProbe.run { [weak self] result in
-            Task { @MainActor in
-                guard let self else { return }
-                self.isAudioTestRunning = false
-                switch result {
-                case .success(let value):
-                    self.audio.lastProbePeak = value
-                    self.audio.microphonePermission = "已授权"
-                    self.probeStatus = String(format: "麦克风峰值 RMS %.4f（非 HFP 验证）", value)
-                    self.log(.info, .audio, "麦克风电平测试完成", details: ["peakRMS": String(format: "%.4f", value)])
-                case .failure(let error):
-                    self.probeStatus = "麦克风测试失败"
-                    self.log(.error, .audio, "CoreAudio 测试初始化失败", code: .audioTestFailed,
-                             details: ["errorDomain": (error as NSError).domain, "errorCode": "\((error as NSError).code)"])
-                }
-            }
-        }
-    }
 
 
 }
