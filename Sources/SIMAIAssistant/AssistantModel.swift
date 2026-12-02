@@ -52,7 +52,7 @@ final class AssistantModel: ObservableObject {
     var shizukuTransport: ShizukuWiFiTransport? {
         ShizukuWiFiTransport(host: wifiHost, credentials: wifiCredentials)
     }
-    private var phoneAudioTransportReady: Bool {
+    var phoneAudioTransportReady: Bool {
         PhoneTransportReadiness.ready(wifi: useShizukuWiFi, adbAuthorized: adbWasAuthorized, authenticatedWiFi: wifiDirectActive, shizukuAuthorized: isShizukuReady, shizukuAudioReady: shizukuAudioReady)
     }
     func selectPhoneTransport(_ wifi: Bool) {
@@ -138,13 +138,13 @@ final class AssistantModel: ObservableObject {
     let maxPollFailuresBeforeDisconnect: Int = 3
 
     @Published var answerCallBusy = false
-    private var answerRequestID: UUID?
+    var answerRequestID: UUID?
     @Published var answerCallStatus = ""
     @Published var autoCallEnabled =
         UserDefaults.standard.object(forKey: "SIMAI_AUTO_CALL") as? Bool ?? true
     @Published var localReceptionEnabled = UserDefaults.standard.bool(forKey: "SIMAI_LOCAL_RECEPTION")
     @Published private(set) var localFallbackEnabled = UserDefaults.standard.bool(forKey: "SIMAI_LOCAL_FALLBACK")
-    private var localFallbackForCurrentRing = false
+    var localFallbackForCurrentRing = false
     @Published private(set) var gptCaptureEnabled = UserDefaults.standard.bool(forKey: "SIMAI_GPT_CAPTURE")
     @Published private(set) var callCaptureAwaitingApproval = false
     @Published private(set) var callCaptureApproved = false
@@ -250,16 +250,16 @@ final class AssistantModel: ObservableObject {
     var recordingMaintenanceBusy = false
 
 
-    private var localReceptionEngine: LocalReceptionEngine?
+    var localReceptionEngine: LocalReceptionEngine?
     private var localEngineGeneration = UUID()
-    private var localRingSession = ""
-    private var localRingSequence = 0
-    private var manualLocalRingSession = ""
-    private var manualLocalRingSequence = 0
+    var localRingSession = ""
+    var localRingSequence = 0
+    var manualLocalRingSession = ""
+    var manualLocalRingSequence = 0
     private var lastLocalReceptionBlock = ""
     private var lastWiFiReadinessLog = ""
     private var localCallAudioRequested = false
-    private var localAudioAttemptedForRing = false
+    var localAudioAttemptedForRing = false
     @Published var voiceSessionPrepared = false
     @Published var useEmbeddedVoiceBrowser =
         UserDefaults.standard.object(forKey: "SIMAI_EMBEDDED_VOICE_MODE") as? Bool ?? true
@@ -312,8 +312,8 @@ final class AssistantModel: ObservableObject {
     private var recentCallerSignalAt = Date.distantPast
     private var recentReplySignalAt = Date.distantPast
     private var voiceRecovery = VoiceRecoveryPolicy()
-    private var userStoppedReceptionForCall = false
-    private var voiceRecoveryDeadline: Date?
+    var userStoppedReceptionForCall = false
+    var voiceRecoveryDeadline: Date?
     private var gptTransportRecovering = false
     private var gptInputRebindAttempted = false
     private var gptInputRebindAt = Date.distantPast
@@ -439,7 +439,7 @@ final class AssistantModel: ObservableObject {
     }
     let microphoneProbe = MicrophoneLevelProbe()
     private(set) var voiceStream: PhoneAudioStream?
-    private var autoCallState = AutoCallStateMachine()
+    var autoCallState = AutoCallStateMachine()
     private var autoCallAudioRequested = false
     private(set) var incomingVoicePending = false
     /// The current ringing session owns this WebKit Voice page even if the
@@ -458,21 +458,21 @@ final class AssistantModel: ObservableObject {
     private var manualPickupPCMRetryAfter = Date.distantPast
     private var incomingVoiceBlockedUntilIdle = false
     private var incomingPreflightRunning = false
-    private var incomingPreflightPassed = false
+    var incomingPreflightPassed = false
     private var incomingVoiceDeadline: Date?
     private var previousObservedPhoneState = ""
     // A hang-up is permitted only for this app's acknowledged auto-answer.
     // The Android service independently checks its current session/sequence.
-    private var automaticAnswerRequested = false
-    private var automaticAnswerAcknowledged = false
-    private var automaticAnswerSession = ""
-    private var automaticOffhookSequence = 0
-    private var autoVoiceCaptureObserved = false
-    private var voiceStopCheckGeneration = 0
-    private var autoHangupBusy = false
-    private var autoHangupRequestID: UUID?
-    private var scheduledVoiceEndGeneration: Int?
-    private var autoHangupAttempted = false
+    var automaticAnswerRequested = false
+    var automaticAnswerAcknowledged = false
+    var automaticAnswerSession = ""
+    var automaticOffhookSequence = 0
+    var autoVoiceCaptureObserved = false
+    var voiceStopCheckGeneration = 0
+    var autoHangupBusy = false
+    var autoHangupRequestID: UUID?
+    var scheduledVoiceEndGeneration: Int?
+    var autoHangupAttempted = false
     private var resumeAIForwardAfterVoicePause = false
     private var resumeAIForwardAfterIsolationRestored = false
     private var voiceSessionID = ""
@@ -486,7 +486,7 @@ final class AssistantModel: ObservableObject {
     var adbWasAuthorized = false
     var bridgeLink: ADBBridgeLink?
     var bridgeBusy = false
-    private var bridgeCursor = PhoneBridgeCursor()
+    var bridgeCursor = PhoneBridgeCursor()
     var bridgeGeneration = 0
     var bridgeUsingFileFallback = false
     private var lastAndroidAnswerPermission: Bool?
@@ -1040,167 +1040,6 @@ final class AssistantModel: ObservableObject {
         restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
     }
 
-    /// A brief WebKit capture interruption must not hang up a caller.
-    /// Android independently verifies both the originating bridge session
-    /// and the exact OFFHOOK sequence before accepting the hang-up request.
-    private func scheduleAutomaticHangupAfterVoiceEnds() {
-        guard !userStoppedReceptionForCall, automaticAnswerAcknowledged && autoVoiceCaptureObserved &&
-              livePhoneState == "OFFHOOK" &&
-              embeddedVoiceBrowser.voiceSessionActuallyEnded &&
-              !autoHangupAttempted, voiceRecoveryDeadline == nil else { return }
-        guard scheduledVoiceEndGeneration != voiceStopCheckGeneration else { return }
-        voiceStopCheckGeneration += 1
-        let generation = voiceStopCheckGeneration
-        scheduledVoiceEndGeneration = generation
-        autoCallStatus = "Voice 已停止采集；正在确认是否结束电话（4 秒保护）"
-        Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
-            guard let self else { return }
-            defer {
-                if self.scheduledVoiceEndGeneration == generation {
-                    self.scheduledVoiceEndGeneration = nil
-                }
-            }
-            guard self.voiceStopCheckGeneration == generation,
-                  self.automaticAnswerAcknowledged,
-                  self.livePhoneState == "OFFHOOK", self.voiceRecoveryDeadline == nil else { return }
-            // Synchronize once; Voice could have resumed during this pause.
-            self.embeddedVoiceBrowser.checkMicrophoneCapture()
-            guard self.voiceStopCheckGeneration == generation,
-                  !self.embeddedVoiceCaptureActive,
-                  self.embeddedVoiceBrowser.voiceSessionActuallyEnded else { return }
-            self.requestAutomaticHangup(reason: "VOICE_CAPTURE_ENDED")
-        }
-    }
-
-    private func isCurrentAutomaticHangup(_ id: UUID, session: String, sequence: Int) -> Bool {
-        autoHangupRequestID == id && !userStoppedReceptionForCall &&
-            automaticAnswerAcknowledged && automaticAnswerSession == session &&
-            automaticOffhookSequence == sequence &&
-            AutomaticHangupPolicy.matchesConnectedCall(
-                state: livePhoneState, session: bridgeCursor.session, sequence: bridgeCursor.lastSequence,
-                expectedSession: session, expectedSequence: sequence)
-    }
-
-    private func requestAutomaticHangup(reason: String) {
-        guard AutomaticHangupPolicy.mayRequest(
-            userStoppedReception: userStoppedReceptionForCall,
-            automaticAnswerAcknowledged: automaticAnswerAcknowledged,
-            requestInProgress: autoHangupBusy,
-            alreadyAttempted: autoHangupAttempted,
-            phoneState: livePhoneState,
-            offhookSequence: automaticOffhookSequence,
-            answerSession: automaticAnswerSession,
-            currentBridgeSession: bridgeCursor.session
-        ), automaticOffhookSequence == bridgeCursor.lastSequence else {
-            return
-        }
-        let requestID = UUID()
-        autoHangupRequestID = requestID
-        autoHangupBusy = true
-        autoHangupAttempted = true
-        let expectedSession = automaticAnswerSession
-        let expectedSequence = automaticOffhookSequence
-        let adb = selectedADBPath
-        let existingLink = bridgeLink
-        autoCallStatus = "Voice 已结束，正在请求手机挂断自动接听的电话……"
-        log(.info, .call, "已触发 Voice 自动挂断保护",
-            details: ["trigger": reason, "guard": "AUTO_ANSWER_SESSION_SEQUENCE"])
-        Task { [weak self] in
-            guard let self else { return }
-            defer {
-                if self.autoHangupRequestID == requestID {
-                    self.autoHangupRequestID = nil
-                    self.autoHangupBusy = false
-                }
-            }
-            guard self.isCurrentAutomaticHangup(requestID, session: expectedSession,
-                sequence: expectedSequence) else { return }
-            if self.useShizukuWiFi {
-                guard let transport = self.shizukuTransport else { return }
-                do {
-                    let (status, data) = try await transport.request("/call/hangup", method: "POST", session: expectedSession, sequence: expectedSequence)
-                    guard self.isCurrentAutomaticHangup(requestID, session: expectedSession,
-                        sequence: expectedSequence) else { return }
-                    let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                    self.autoCallStatus = status == 200 && result?["result"] as? String == "hangup_requested"
-                        ? "Shizuku 自动挂断请求成功" : "Shizuku 自动挂断未确认"
-                } catch {
-                    guard self.isCurrentAutomaticHangup(requestID, session: expectedSession,
-                        sequence: expectedSequence) else { return }
-                    self.autoCallStatus = "Shizuku 自动挂断请求失败"
-                }
-                return
-            }
-            var link = existingLink
-            var temporary = false
-            if link == nil {
-                let opened = await Task.detached(priority: .utility) {
-                    ADBInspector.openBridge(at: adb)
-                }.value
-                link = opened.link
-                temporary = link != nil
-            }
-            defer {
-                if temporary, let link {
-                    Task.detached(priority: .utility) {
-                        ADBInspector.closeBridge(at: adb, link: link)
-                    }
-                }
-            }
-            // Never send a termination request for a call which has already
-            // changed on Mac, or after losing its original Android session.
-            guard self.isCurrentAutomaticHangup(requestID, session: expectedSession,
-                sequence: expectedSequence) else { return }
-            guard let link,
-                  let url = URL(string: "http://127.0.0.1:\(link.localPort)/call/hangup") else {
-                self.autoCallStatus = "自动挂断未确认：手机连接不可用"
-                return
-            }
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.timeoutInterval = 5
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-            request.setValue(link.token, forHTTPHeaderField: "X-SIMAI-Token")
-            request.setValue(expectedSession, forHTTPHeaderField: "X-SIMAI-Expected-Session")
-            request.setValue(String(expectedSequence), forHTTPHeaderField: "X-SIMAI-Expected-Sequence")
-            request.setValue("0", forHTTPHeaderField: "Content-Length")
-            let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 5
-            let session = URLSession(configuration: config)
-            defer { session.invalidateAndCancel() }
-            var result = "HANGUP_HTTP_UNAVAILABLE"
-            do {
-                let (body, response) = try await session.data(for: request)
-                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
-                if status == 200 && json?["result"] as? String == "hangup_requested" {
-                    result = "HANGUP_REQUESTED"
-                } else {
-                    result = "HANGUP_HTTP_REJECTED"
-                }
-            } catch {
-                // Never fall back to an unguarded system end-call command.
-                result = "HANGUP_HTTP_UNAVAILABLE"
-            }
-            guard self.isCurrentAutomaticHangup(requestID, session: expectedSession,
-                sequence: expectedSequence) else { return }
-            self.log(result == "HANGUP_REQUESTED" ? .info : .warn,
-                     .call, "手机端 Voice 自动挂断结果",
-                     details: ["result": result, "trigger": reason])
-            if result == "HANGUP_REQUESTED" {
-                self.autoCallStatus = "已向手机发送挂断请求，等待 Android 确认 IDLE"
-                if self.liveVoiceActive || self.liveVoiceStarting {
-                    self.stopLiveVoice()
-                }
-                self.restoreAutomaticGPTOutput(forceInput: true, userRequested: false)
-                self.pollLiveBridge()
-            } else {
-                self.autoCallStatus = "Voice 已结束，但自动挂断未成功；请点击「挂断电话」或在手机上手动挂断"
-            }
-        }
-    }
-
     // MARK: - Lightweight offline telephone reception
     func setGPTCaptureEnabled(_ enabled: Bool) {
         guard !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
@@ -1565,7 +1404,7 @@ final class AssistantModel: ObservableObject {
         startLiveVoice()
     }
 
-    private func reactToAutomaticCallState(_ state: String) {
+    func reactToAutomaticCallState(_ state: String) {
         // An explicit stop applies to this call only. Do not restart an
         // engine or answer again due to a delayed callback from this call.
         if state == "IDLE" { userStoppedReceptionForCall = false }
@@ -2915,297 +2754,6 @@ final class AssistantModel: ObservableObject {
         }
     }
 
-    /// Require same Android ring before acknowledging a private-file request.
-    private func recordPrivateAutomaticAnswer(expectedSession: String, expectedSequence: Int, viaWiFi: Bool = false) -> Bool {
-        guard CallAnswerReplyPolicy.matches(state: livePhoneState, session: bridgeCursor.session,
-            sequence: bridgeCursor.lastSequence, ringSession: expectedSession,
-            ringSequence: expectedSequence) else { return false }
-        automaticAnswerRequested = true
-        automaticAnswerAcknowledged = true
-        automaticAnswerSession = expectedSession
-        autoCallState.markAnswerAttempted()
-        autoVoiceCaptureObserved = autoVoiceCaptureObserved || embeddedVoiceCaptureActive
-        answerCallStatus = viaWiFi ? "Shizuku 接听请求已确认" : "Android 已通过独立私有通道请求接听；正在确认 OFFHOOK"
-        log(.info, .call, viaWiFi ? "Shizuku 安全 Wi-Fi 接听请求成功" : "Android 独立私有通道接听请求成功",
-            details: ["result": viaWiFi ? "SHIZUKU_ANSWER_REQUESTED" : "ANSWER_FALLBACK_REQUESTED"])
-        if livePhoneState == "OFFHOOK" {
-            automaticOffhookSequence = bridgeCursor.lastSequence
-            reactToAutomaticCallState("OFFHOOK")
-        }
-        return true
-    }
-
-    /// Ignore stale results even if a newer request has already begun.
-    private func isCurrentAnswerRequest(_ requestID: UUID, session: String, sequence: Int) -> Bool {
-        answerRequestID == requestID && CallAnswerReplyPolicy.matches(
-            state: livePhoneState, session: bridgeCursor.session, sequence: bridgeCursor.lastSequence,
-            ringSession: session, ringSequence: sequence)
-    }
-
-    /// User-authorized phone-answer request (manually or automatically). The Android
-    /// Companion re-checks its own call state, refuses all non-ringing calls,
-    /// and requires separate ANSWER_PHONE_CALLS permission.
-    func answerIncomingPhoneCall(automatic: Bool = false) {
-        guard !answerCallBusy && !adbInstalling, livePhoneState == "RINGING",
-              !bridgeCursor.session.isEmpty, bridgeCursor.lastSequence > 0 else { return }
-        if automatic {
-            let engineReady = (localReceptionEnabled || localFallbackForCurrentRing)
-                ? (localSpeechApproved && localReceptionReady && localReceptionEngine?.isReady == true &&
-                   localRingSession == bridgeCursor.session && localRingSequence == bridgeCursor.lastSequence)
-                : (voiceSessionPrepared && incomingPreflightPassed && useEmbeddedVoiceBrowser &&
-                   embeddedVoiceBrowser.microphoneActive && embeddedVoiceBrowser.isolatedMicrophoneReady &&
-                   (!isolatedChatGPTOutputEnabled || (embeddedVoiceBrowser.isolatedOutputReady && isSystemOutputSafeForIsolatedReturn())))
-            guard engineReady, phoneAudioTransportReady else {
-                autoCallStatus = "语音引擎或所选电话音频通道未就绪，不自动接听"
-                return
-            }
-            automaticAnswerRequested = true
-            automaticAnswerAcknowledged = false
-            // Preserve the ring's session ownership through HTTP failure,
-            // so a later IDLE always closes Voice and releases the mic.
-            automaticAnswerSession = ""
-            automaticOffhookSequence = 0
-            autoVoiceCaptureObserved = embeddedVoiceCaptureActive
-            autoHangupAttempted = false
-            autoCallState.markAnswerAttempted()
-        }
-        let requestID = UUID()
-        answerRequestID = requestID
-        answerCallBusy = true
-        answerCallStatus = "正在接听…"
-        log(.info, .call, "已请求接听电话", details: ["mode": automatic ? "AUTO" : "MANUAL", "transport": useShizukuWiFi ? "WIFI" : "USB"])
-        let expectedRingSession = bridgeCursor.session
-        let expectedRingSequence = bridgeCursor.lastSequence
-        if !automatic && (localReceptionEnabled || localFallbackForCurrentRing) {
-            manualLocalRingSession = expectedRingSession
-            manualLocalRingSequence = expectedRingSequence
-            localAudioAttemptedForRing = false
-        }
-        let existingLink = bridgeLink
-        let path = selectedADBPath
-        Task { [weak self] in
-            guard let self else { return }
-            defer {
-                if self.answerRequestID == requestID {
-                    self.answerRequestID = nil
-                    self.answerCallBusy = false
-                }
-            }
-            guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
-                sequence: expectedRingSequence) else { return }
-
-            if self.useShizukuWiFi {
-                guard let transport = self.shizukuTransport,
-                      self.bridgeCursor.session == expectedRingSession,
-                      self.bridgeCursor.lastSequence == expectedRingSequence,
-                      self.livePhoneState == "RINGING" else {
-                    self.answerCallStatus = "来电已变化或无线连接不可用"
-                    return
-                }
-                do {
-                    let (http, body) = try await transport.request("/call/answer", method: "POST", session: expectedRingSession, sequence: expectedRingSequence, manualAnswer: !automatic)
-                    guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
-                        sequence: expectedRingSequence) else { return }
-                    let parsed = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
-                    if http == 200 && parsed?["result"] as? String == "answer_requested" {
-                        if automatic { _ = self.recordPrivateAutomaticAnswer(expectedSession: expectedRingSession, expectedSequence: expectedRingSequence, viaWiFi: true) }
-                        self.answerCallStatus = "Shizuku 接听请求成功，等待 OFFHOOK"
-                        self.log(.info, .call, "已通过安全 Wi-Fi 请求接听", details: ["result": "SHIZUKU_ANSWER_REQUESTED"])
-                    } else {
-                        if automatic { self.automaticAnswerRequested = http == 202 }
-                        let raw = parsed?["error"] as? String ?? ""
-                        let known = ["shizuku_audio_not_ready", "PERMISSION_REQUIRED", "RING_CHANGED", "RING_EXPIRED", "ANSWER_IN_PROGRESS", "ANSWER_UNAVAILABLE", "SHIZUKU_ANSWER_FAILED", "forbidden", "missing_call_guard"]
-                        let reason = known.contains(raw) ? raw : "UNKNOWN"
-                        switch reason {
-                        case "shizuku_audio_not_ready": self.answerCallStatus = "音频未就绪，暂不自动接听"
-                        case "PERMISSION_REQUIRED": self.answerCallStatus = "手机缺少接听权限"
-                        case "RING_CHANGED", "RING_EXPIRED": self.answerCallStatus = "来电已变化或超时"
-                        case "ANSWER_IN_PROGRESS": self.answerCallStatus = "手机正在接听"
-                        default: self.answerCallStatus = "接听未确认（HTTP \(http)）"
-                        }
-                        self.log(.warn, .call, "无线接听未确认", details: ["httpStatus": "\(http)", "reason": reason])
-                    }
-                } catch {
-                    guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
-                        sequence: expectedRingSequence) else { return }
-                    if automatic { self.automaticAnswerRequested = false }
-                    self.answerCallStatus = "无线接听请求失败"
-                    self.log(.warn, .call, "无线接听请求失败", details: ["diagnosis": (error as? WiFiControlError)?.rawValue ?? "UNKNOWN"])
-                }
-                return
-            }
-
-            // On the new Companion or when status uses ADB_FILE (e.g. during vivo ringing),
-            // use the local guarded shell answer directly to avoid a 3s+ HTTP timeout.
-            if automatic, self.bridgeUsingFileFallback,
-               let existingLink {
-                self.log(.info, .call, "HTTP 状态不稳定，优先使用本地受控 Shell 接听",
-                         details: ["diagnosis": "ANSWER_ORDERED_BROADCAST_FIRST"])
-                let result = await Task.detached(priority: .userInitiated) {
-                    ADBInspector.answerRingingViaPrivateLocalShell(
-                        at: path, expectedSession: expectedRingSession,
-                        expectedSequence: expectedRingSequence, expectedSerial: existingLink.serial)
-                }.value
-                guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
-                    sequence: expectedRingSequence) else { return }
-                self.log(.info, .call, "手机端广播接听回执", details: ["result": result])
-                if result == "ANSWER_FALLBACK_REQUESTED" {
-                    _ = self.recordPrivateAutomaticAnswer(expectedSession: expectedRingSession,
-                        expectedSequence: expectedRingSequence)
-                    return
-                }
-                if ["ANSWER_FALLBACK_PERMISSION_REQUIRED", "ANSWER_FALLBACK_RING_CHANGED",
-                    "ANSWER_FALLBACK_WORKER_INACTIVE", "ANSWER_FALLBACK_IN_PROGRESS"].contains(result) {
-                    self.automaticAnswerRequested = result == "ANSWER_FALLBACK_IN_PROGRESS"
-                    self.answerCallStatus = "手机接听状态：" + result
-                    return
-                }
-            }
-            // Regression correction from the verified v0.4.21 path: never
-            // reuse a potentially stale/blocked polling TCP forward to answer
-            // a cellular call. Create a distinct authenticated ADB forward.
-            let dedicated = await Task.detached(priority: .userInitiated) {
-                ADBInspector.openBridge(at: path)
-            }.value.link
-            let temporaryLink = dedicated
-            defer {
-                if let disposable = temporaryLink {
-                    Task.detached(priority: .utility) {
-                        ADBInspector.closeBridge(at: path, link: disposable)
-                    }
-                }
-            }
-            guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
-                sequence: expectedRingSequence) else { return }
-            guard let link = dedicated ?? existingLink else {
-                if automatic { self.automaticAnswerRequested = false }
-                self.answerCallStatus = "无法连接手机电话监听服务；请确认 Companion 已启动且只有一台已授权手机"
-                self.log(.warn, .system, "手动接听未建立手机桥接",
-                         details: ["reason": "MANUAL_ANSWER_BRIDGE_UNAVAILABLE"])
-                return
-            }
-            self.log(.info, .call, "已选择接听专用 ADB 转发通道",
-                     details: ["diagnosis": dedicated == nil
-                        ? "ANSWER_SHARED_BRIDGE_ONLY" : "ANSWER_DEDICATED_BRIDGE"])
-             guard let url = URL(string: "http://127.0.0.1:\(link.localPort)/call/answer") else {
-                self.answerCallStatus = "本地接听请求地址无效"
-                return
-            }
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.timeoutInterval = 3
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-            request.setValue(link.token, forHTTPHeaderField: "X-SIMAI-Token")
-            request.setValue("0", forHTTPHeaderField: "Content-Length")
-            request.setValue(expectedRingSession, forHTTPHeaderField: "X-SIMAI-Expected-Session")
-            request.setValue(String(expectedRingSequence), forHTTPHeaderField: "X-SIMAI-Expected-Sequence")
-            let config = URLSessionConfiguration.ephemeral
-            config.connectionProxyDictionary = [:]
-            config.timeoutIntervalForRequest = 3
-            let session = URLSession(configuration: config)
-            defer { session.invalidateAndCancel() }
-            // Restore the successfully tested v0.4.21 order:
-            // 1. a fresh authenticated ADB HTTP answer request;
-            // 2. independent guarded Android fallback only if the fresh
-            // transport fails and the same ring is still active.
-            // A file fallback can consume an entire ringtone window while
-            // emitting NO_ACK; never run it *before* this HTTP call.
-            self.log(.info, .call, "尝试已验证的 HTTP 直接接听路径",
-                     details: ["diagnosis": "ANSWER_HTTP_FIRST"])
-            do {
-                let (body, response) = try await session.data(for: request)
-                guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
-                    sequence: expectedRingSequence) else { return }
-                let http = (response as? HTTPURLResponse)?.statusCode ?? 0
-                // Only these fixed status codes are interpreted. Never log
-                // raw server responses, phone identifiers, or bearer tokens.
-                let parsed = (try? JSONSerialization.jsonObject(with: body))
-                    as? [String: Any]
-                if http == 200 && parsed?["result"] as? String == "answer_requested" {
-                    if automatic {
-                        self.automaticAnswerAcknowledged = true
-                        self.automaticAnswerSession = self.bridgeCursor.session
-                        self.autoCallState.markAnswerAttempted()
-                        self.autoVoiceCaptureObserved =
-                            self.autoVoiceCaptureObserved || self.embeddedVoiceCaptureActive
-                        if self.livePhoneState == "OFFHOOK" {
-                            self.automaticOffhookSequence = self.bridgeCursor.lastSequence
-                            if !self.embeddedVoiceCaptureActive &&
-                               self.autoVoiceCaptureObserved &&
-                               self.embeddedVoiceBrowser.voiceSessionActuallyEnded {
-                                self.scheduleAutomaticHangupAfterVoiceEnds()
-                            }
-                        }
-                    }
-                    self.answerCallStatus = "已向 Android 发出接听请求；请确认手机状态转为 OFFHOOK，再启动 GPT 音频"
-                    self.log(.info, .system, "用户主动请求接听当前响铃电话",
-                             details: ["result": "ANSWER_REQUESTED"])
-                } else {
-                    if automatic { self.automaticAnswerRequested = http == 202 }
-                    switch http {
-                    case 202:
-                        self.answerCallStatus = "手机端接听 API 仍在执行，等待 OFFHOOK，不重复接听"
-                    case 403:
-                        self.answerCallStatus = "手机拒绝接听：请在 Companion 授权「接听电话」"
-                    case 404:
-                        self.answerCallStatus = "手机 Companion 不支持电话接听接口，请通过一键更新安装内置最新版"
-                    case 409:
-                        self.answerCallStatus = "手机当前并未响铃；不会接听其它通话"
-                    case 503:
-                        self.answerCallStatus = "手机系统暂不允许外部接听，请在手机屏幕上手动点击接听"
-                    default:
-                        self.answerCallStatus = "接听请求未成功；请在手机上检查通话状态"
-                    }
-                    self.log(.warn, .system, "Android 拒绝接听请求",
-                             details: ["reason": "MANUAL_ANSWER_REJECTED",
-                                       "http": "\(http)"])
-                }
-            } catch {
-                guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
-                    sequence: expectedRingSequence) else { return }
-                // The direct fresh-forward HTTP command failed. Only now try
-                // a single session/sequence-guarded Android-local fallback.
-                // Never send arbitrary headset keys or answer another ring.
-                if automatic && !expectedRingSession.isEmpty &&
-                   expectedRingSequence > 0 {
-                    let result = await Task.detached(priority: .userInitiated) {
-                        ADBInspector.answerRingingViaPrivateLocalShell(
-                            at: path, expectedSession: expectedRingSession,
-                            expectedSequence: expectedRingSequence,
-                            expectedSerial: link.serial)
-                    }.value
-                    guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
-                        sequence: expectedRingSequence) else { return }
-                    if result == "ANSWER_FALLBACK_REQUESTED" &&
-                       self.recordPrivateAutomaticAnswer(expectedSession: expectedRingSession, expectedSequence: expectedRingSequence) {
-                        return
-                    }
-                    self.automaticAnswerRequested = false
-                    self.answerCallStatus = result == "ANSWER_FALLBACK_PERMISSION_REQUIRED"
-                        ? "Android 未授予接听电话权限；请在手机 Companion 中允许电话权限"
-                        : result == "ANSWER_FALLBACK_WORKER_INACTIVE"
-                            ? "Android 私有接听服务未运行；需要恢复手机端监听服务"
-                            : result == "ANSWER_FALLBACK_RING_CHANGED"
-                                ? "这通来电已结束或改变，安全取消迟到的接听命令"
-                                : "接听转发失败，Android 本机路径也未确认；本次未自动接听"
-                    self.log(.warn, .call, "电话接听双路径失败",
-                             details: ["reason": "MANUAL_ANSWER_TIMEOUT",
-                                       "fallback": result,
-                                       "httpErrorDomain": (error as NSError).domain,
-                                       "httpErrorCode": "\((error as NSError).code)",
-                                       "transport": self.bridgeUsingFileFallback ? "ADB_FILE" : "ADB_HTTP"])
-                } else {
-                    if automatic { self.automaticAnswerRequested = false }
-                    self.answerCallStatus =
-                        "手机接听接口超时或连接中断；请核对手机当前状态"
-                    self.log(.warn, .system, "人工接听请求网络失败",
-                             details: ["reason": "MANUAL_ANSWER_TIMEOUT"])
-                }
-            }
-        }
-    }
-
-
     /// Embedded APK metadata is generated from Android build.gradle.kts
     /// during packaging and validated against the actual APK in CI.
 
@@ -3213,79 +2761,6 @@ final class AssistantModel: ObservableObject {
     @Published var installedCompanionVersion = "尚未查询"
 
 
-    /// Manual hangup or rejection, bound to the current authenticated event.
-    /// Never issue a second, unguarded system command after an uncertain reply.
-    func hangupCurrentCall() {
-        let expectedState = livePhoneState
-        let expectedSession = bridgeCursor.session
-        let expectedSequence = bridgeCursor.lastSequence
-        guard ["OFFHOOK", "RINGING"].contains(expectedState),
-              !expectedSession.isEmpty, expectedSequence > 0 else {
-            autoCallStatus = "电话状态未确认，请在手机上操作"
-            return
-        }
-        let endpoint = expectedState == "RINGING" ? "/call/reject" : "/call/hangup"
-        let wifi = useShizukuWiFi
-        let path = selectedADBPath
-        let existingLink = bridgeLink
-        let transport = shizukuTransport
-        let stillCurrent: (AssistantModel) -> Bool = { model in
-            model.useShizukuWiFi == wifi && model.livePhoneState == expectedState &&
-                model.bridgeCursor.session == expectedSession && model.bridgeCursor.lastSequence == expectedSequence
-        }
-        stopReceptionForCurrentCall()
-        autoCallStatus = "正在结束当前电话……"
-        Task { [weak self] in
-            guard let self, stillCurrent(self) else { return }
-            var temporaryLink: ADBBridgeLink?
-            defer {
-                if let link = temporaryLink {
-                    Task.detached(priority: .utility) { ADBInspector.closeBridge(at: path, link: link) }
-                }
-            }
-            do {
-                let status: Int
-                let data: Data
-                if wifi {
-                    guard let transport else { throw URLError(.notConnectedToInternet) }
-                    (status, data) = try await transport.request(endpoint, method: "POST", session: expectedSession, sequence: expectedSequence)
-                } else {
-                    if existingLink == nil {
-                        temporaryLink = await Task.detached(priority: .utility) {
-                            ADBInspector.openBridge(at: path)
-                        }.value.link
-                    }
-                    guard stillCurrent(self) else { return }
-                    guard let link = existingLink ?? temporaryLink,
-                          let url = URL(string: "http://127.0.0.1:\(link.localPort)\(endpoint)") else {
-                        throw URLError(.notConnectedToInternet)
-                    }
-                    var request = URLRequest(url: url)
-                    request.httpMethod = "POST"
-                    request.timeoutInterval = 3
-                    request.setValue(link.token, forHTTPHeaderField: "X-SIMAI-Token")
-                    request.setValue(expectedSession, forHTTPHeaderField: "X-SIMAI-Expected-Session")
-                    request.setValue(String(expectedSequence), forHTTPHeaderField: "X-SIMAI-Expected-Sequence")
-                    request.setValue("0", forHTTPHeaderField: "Content-Length")
-                    let config = URLSessionConfiguration.ephemeral
-                    config.connectionProxyDictionary = [:]
-                    let session = URLSession(configuration: config)
-                    defer { session.invalidateAndCancel() }
-                    let (body, response) = try await session.data(for: request)
-                    status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                    data = body
-                }
-                guard stillCurrent(self) else { return }
-                let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                self.autoCallStatus = status == 200 && result?["result"] as? String == "hangup_requested"
-                    ? "已请求挂断，等待手机确认" : "挂断未确认，请在手机上操作"
-            } catch {
-                guard stillCurrent(self) else { return }
-                self.autoCallStatus = "挂断请求失败，请在手机上操作"
-            }
-            self.pollLiveBridge()
-        }
-    }
 
 
 

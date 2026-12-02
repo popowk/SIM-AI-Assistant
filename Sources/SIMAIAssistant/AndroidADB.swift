@@ -844,41 +844,6 @@ enum ADBInspector {
         return (false, "未能自动启动 Shizuku；请确认手机已安装 Shizuku 并在应用内开启无线调试")
     }
 
-    /// Robust ADB call hangup. Tries `cmd telecom end-call` (Android 10+ Telecom Manager),
-    /// then legacy `telecom end-call`, and finally `input keyevent 6` (KEYCODE_ENDCALL).
-    static func hangupCall(at selected: String?) -> String {
-        guard let adb = executable(at: selected) else { return "HANGUP_NO_ADB" }
-        let devices: [(serial: String, state: String)]
-        switch run(adb, args: ["devices"], timeout: 6) {
-        case .completed(0, let text): devices = parseDevices(text)
-        default: return "HANGUP_DEVICE_UNAVAILABLE"
-        }
-        let authorized = devices.filter { $0.state == "device" }
-        guard authorized.count == 1 else { return "HANGUP_DEVICE_AMBIGUOUS" }
-        let serial = authorized[0].serial
-
-        // 1. Android 10+ Telecom Manager CLI (most reliable on Android 10-15+)
-        let cmdResult = run(adb, args: ["-s", serial, "shell", "cmd", "telecom", "end-call"], timeout: 4)
-        if case .completed(0, _) = cmdResult {
-            _ = run(adb, args: ["-s", serial, "shell", "input", "keyevent", "6"], timeout: 2)
-            return "HANGUP_SUCCESS"
-        }
-
-        // 2. Legacy telecom CLI (Android 9-)
-        let legacyResult = run(adb, args: ["-s", serial, "shell", "telecom", "end-call"], timeout: 4)
-        if case .completed(0, _) = legacyResult {
-            _ = run(adb, args: ["-s", serial, "shell", "input", "keyevent", "6"], timeout: 2)
-            return "HANGUP_SUCCESS"
-        }
-
-        // 3. Fallback to hardware end-call key event (KEYCODE_ENDCALL = 6)
-        switch run(adb, args: ["-s", serial, "shell", "input", "keyevent", "6"], timeout: 4) {
-        case .completed(0, _): return "ENDCALL_KEY_SENT_UNCONFIRMED"
-        case .timedOut: return "ENDCALL_KEY_TIMEOUT"
-        default: return "ENDCALL_KEY_REJECTED"
-        }
-    }
-
     static func closeBridge(at selected: String?, link: ADBBridgeLink) {
         guard let adb = executable(at: selected) else { return }
         _ = run(adb, args: ["-s", link.serial, "forward", "--remove",
@@ -923,6 +888,4 @@ enum ADBInspector {
     }
 }
 
-// Compatibility for older in-module callers; status codes remain unchanged.
-typealias ADBFeishuConfigResult = ADBWebhookConfigResult
 #endif
