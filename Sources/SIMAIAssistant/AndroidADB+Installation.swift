@@ -3,7 +3,7 @@ import Foundation
 import SIMAICore
 
 extension ADBInspector {
-    static func install(at selected: String?, apk: URL) -> ADBInstallOutcome {
+    static func install(at selected: String?, apk: URL, expectedSerial: String? = nil, expectedVersionCode: Int? = nil) -> ADBInstallOutcome {
         guard let executable = executable(at: selected) else {
             return .init(succeeded: false, status: "请先手动选择有效的 adb 可执行文件")
         }
@@ -38,6 +38,19 @@ extension ADBInspector {
         }
         // Serial remains in memory only. Never write it to logs, UI or diagnostics.
         let serial = authorized[0].serial
+        guard expectedSerial == nil || expectedSerial == serial else {
+            return .init(succeeded: false, status: "目标手机已变化，取消安装")
+        }
+        if let expectedVersionCode,
+           let installed = installedVersionForSerial(executable: executable, serial: serial)
+               .flatMap(CompanionVersionStatus.parseLabel),
+           installed.code >= expectedVersionCode {
+            return .init(succeeded: installed.code == expectedVersionCode,
+                         status: installed.code == expectedVersionCode ? "已是内置版本，无需安装" : "手机版本高于内置 APK，禁止降级")
+        }
+        guard confirmedIdleForInstall(executable: executable, serial: serial) else {
+            return .init(succeeded: false, status: "手机通话状态未确认空闲，已取消安装")
+        }
         let wireless = serial.contains(":") || serial.contains("._adb-tls-connect._tcp")
         switch run(executable, args: ["-s", serial, "install", "-r", "-g", apk.path], timeout: 150) {
         case .completed(0, let output) where output.contains("Success"):
@@ -49,12 +62,11 @@ extension ADBInspector {
                 "android.permission.POST_NOTIFICATIONS",
                 "moe.shizuku.manager.permission.API_V23"
             ]
-            var granted = 0
             for permission in permissions {
                 switch run(executable, args: ["-s", serial, "shell", "pm",
                                               "grant", packageName, permission],
                            timeout: 6) {
-                case .completed(0, _): granted += 1
+                case .completed(0, _): break
                 default: break
                 }
             }
@@ -70,13 +82,18 @@ extension ADBInspector {
             if case .completed(0, _) = launch { launched = true } else { launched = false }
             let version = Self.installedVersionForSerial(
                 executable: executable, serial: serial) ?? "版本查询未完成"
-            let permissionStatus = granted >= 2
-                ? "已自动授予全部系统权限（电话监听、接听、短信及后台常驻）"
-                : "已配置权限；若系统提示请点击允许"
-            return .init(succeeded: true,
-                status: "已通过\(wireless ? "无线 ADB" : "ADB")安装 SIM AI Companion \(version)；\(permissionStatus)；" +
+            let observed = CompanionVersionStatus.parseLabel(version)
+            let versionStatus: String
+            if let observed, let expectedVersionCode {
+                versionStatus = observed.code == expectedVersionCode ? "版本已核验" : "版本与目标不符"
+            } else {
+                versionStatus = "版本未确认"
+            }
+            let permissionStatus = permissionSnapshot(executable: executable, serial: serial).summary(wifi: false)
+            return .init(succeeded: observed != nil && (expectedVersionCode == nil || observed?.code == expectedVersionCode),
+                status: "已通过\(wireless ? "无线 ADB" : "ADB")安装 SIM AI Companion \(version)；\(versionStatus)；\(permissionStatus)；" +
                     (launched
-                        ? "已启动伴侣端，电话监听自动运行。"
+                        ? "已请求启动伴侣端；请检查监听状态。"
                         : "请打开 Companion 完成初始化。"))
         case .completed(_, let output) where output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"):
             return .init(succeeded: false,
@@ -132,6 +149,57 @@ extension ADBInspector {
             ?? "版本未确认"
     }
 
+    /// Query the unique current device, never infer package absence from a failed command.
+    static func inspectCompanion(at selected: String?, expectedSerial: String?) -> (String, CompanionPermissions) {
+        guard let adb = executable(at: selected),
+              case .completed(0, let raw) = run(adb, args: ["devices"], timeout: 8) else {
+            return ("版本未确认", .init())
+        }
+        let phones = parseDevices(raw).filter { $0.state == "device" }
+        guard phones.count == 1, expectedSerial == nil || expectedSerial == phones[0].serial else {
+            return ("设备未确认", .init())
+        }
+        let serial = phones[0].serial
+        guard case .completed(0, let userText) = run(adb, args: ["-s", serial, "shell", "am", "get-current-user"], timeout: 4),
+              let user = Int(userText.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            return ("版本未确认", .init())
+        }
+        let package = "com.popowk.simai.companion"
+        guard case .completed(0, let listing) = run(adb, args: ["-s", serial, "shell", "pm", "list", "packages", "--user", String(user), package], timeout: 5) else {
+            return ("版本未确认", .init())
+        }
+        let packages = listing.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if packages.isEmpty { return ("未安装", .init()) }
+        guard packages.contains("package:" + package) else { return ("版本未确认", .init()) }
+        return (installedVersionForSerial(executable: adb, serial: serial) ?? "版本未确认",
+                permissionSnapshot(executable: adb, serial: serial))
+    }
+
+    private static func permissionSnapshot(executable adb: URL, serial: String) -> CompanionPermissions {
+        let prefix = ["-s", serial, "shell"]
+        guard case .completed(0, let userText) = run(adb, args: prefix + ["am", "get-current-user"], timeout: 4),
+              let user = Int(userText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              case .completed(0, let dump) = run(adb, args: prefix + [
+                  "dumpsys package com.popowk.simai.companion | grep -E '^[[:space:]]*(User [0-9]+:|android\.permission\.(READ_PHONE_STATE|ANSWER_PHONE_CALLS|RECEIVE_SMS|POST_NOTIFICATIONS): granted=)'"
+              ], timeout: 5) else { return .init() }
+        var exempt: Bool?
+        if case .completed(0, let whitelist) = run(adb, args: prefix + ["dumpsys deviceidle whitelist"], timeout: 5) {
+            let lines = whitelist.split(whereSeparator: \.isNewline)
+            // A recognized whitelist format is required to confirm absence.
+            if !lines.isEmpty && lines.allSatisfy({ $0.split(separator: ",").count == 3 }) {
+                exempt = lines.contains { $0.split(separator: ",")[1] == "com.popowk.simai.companion" }
+            }
+        }
+        return CompanionPermissions.fromADBDump(dump, user: user, batteryExempt: exempt)
+    }
+
+    private static func confirmedIdleForInstall(executable adb: URL, serial: String) -> Bool {
+        guard case .completed(0, let text) = run(adb, args: ["-s", serial, "shell",
+              "dumpsys telephony.registry | grep -E '^[[:space:]]*mCallState=[0-9]+[[:space:]]*$'"], timeout: 4) else { return false }
+        let states = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return !states.isEmpty && states.allSatisfy { $0 == "mCallState=0" }
+    }
+
     /// Explicit one-time recovery for Android debug signing changes.
     /// This NEVER runs as a fallback from normal install, only after separate UI confirmation.
     static func reinstallAfterSignatureChange(at selected: String?, apk: URL) -> ADBInstallOutcome {
@@ -152,6 +220,7 @@ extension ADBInspector {
             return .init(succeeded: false, status: "重装要求恰好 1 台已授权手机")
         }
         let serial = authorized[0].serial
+        guard confirmedIdleForInstall(executable: adb, serial: serial) else { return .init(succeeded: false, status: "手机通话状态未确认空闲，取消重装") }
         switch run(adb, args: ["-s", serial, "uninstall",
                                "com.popowk.simai.companion"], timeout: 30) {
         case .completed(0, let output) where output.contains("Success"):
