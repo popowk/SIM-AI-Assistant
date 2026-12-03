@@ -274,6 +274,7 @@ final class AssistantModel: ObservableObject {
     @Published var embeddedVoiceStatus = "内嵌 ChatGPT Voice 未启用；登录后将通过 WebKit 验证麦克风采集"
     @Published var autoCallStatus = "自动接听已设为默认，但需要先准备可用的语音会话，避免来电被接起后无人回答"
     @Published var liveBridgeLastSync: Date?
+    var lastAdvancingPhoneObservation: Date?
     @Published var adbTransportHealth = "尚未检查"
     @Published var adbShellHealth = "尚未检查"
     @Published var adbForwardHealth = "尚未检查"
