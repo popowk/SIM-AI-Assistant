@@ -11,11 +11,13 @@ struct ShizukuAPKUpdateOutcome: Sendable {
     let status: String
     let installedVersion: String?
     let didInstall: Bool
-    init(succeeded: Bool, status: String, installedVersion: String? = nil, didInstall: Bool = false) {
+    let permissions: CompanionPermissions?
+    init(succeeded: Bool, status: String, installedVersion: String? = nil, didInstall: Bool = false, permissions: CompanionPermissions? = nil) {
         self.succeeded = succeeded
         self.status = status
         self.installedVersion = installedVersion
         self.didInstall = didInstall
+        self.permissions = permissions
     }
 }
 
@@ -124,32 +126,28 @@ struct ShizukuWiFiTransport: Sendable {
         guard size > 0, size <= 80 * 1024 * 1024 else {
             return .init(succeeded: false, status: "APK 文件大小异常，已取消更新")
         }
-        let before: (versionName: String, versionCode: Int)
+        let before: CompanionInspectionPolicy.WiFiInspection
         do {
             let (versionStatus, versionData) = try await request("/app/version")
             if versionStatus == 404 {
                 return .init(succeeded: false,
                              status: "手机 Companion 版本过旧；请先通过 USB ADB 安装一次 v0.3.45，之后即可使用 Shizuku Wi-Fi 更新")
             }
-            guard versionStatus == 200,
-                  let json = try JSONSerialization.jsonObject(with: versionData) as? [String: Any],
-                  json["packageName"] as? String == "com.popowk.simai.companion",
-                  let name = json["versionName"] as? String,
-                  let code = json["versionCode"] as? Int else {
+            guard let observed = CompanionInspectionPolicy.decodeWiFi(status: versionStatus, data: versionData) else {
                 return .init(succeeded: false, status: "无法确认手机 Companion 版本；请检查 Shizuku Wi-Fi 连接")
             }
-            before = (name, code)
+            before = observed
         } catch {
             return .init(succeeded: false,
                          status: (error as? WiFiControlError)?.errorDescription ?? "无法读取手机 Companion 版本")
         }
-        if before.versionCode >= expectedVersionCode {
-            let label = "v\(before.versionName) (Build \(before.versionCode))"
-            return .init(succeeded: true,
-                         status: before.versionCode == expectedVersionCode
-                            ? "手机已是最新版本：\(label)"
+        if before.version.code >= expectedVersionCode {
+            let label = before.version.label
+            return .init(succeeded: before.version.code == expectedVersionCode,
+                         status: before.version.code == expectedVersionCode
+                            ? "手机已是内置版本：\(label)"
                             : "手机版本高于 Mac 内置 APK：\(label)，为防止降级未安装",
-                         installedVersion: label)
+                         installedVersion: label, permissions: before.permissions)
         }
 
         let digest: String
@@ -175,57 +173,42 @@ struct ShizukuWiFiTransport: Sendable {
                     return .init(succeeded: false, status: Self.updateFailureMessage(status: status, data: data))
                 }
                 if let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
-                    let label = "v\(verified.versionName) (Build \(verified.versionCode))"
+                    let label = verified.version.label
                     return .init(succeeded: true, status: "更新后已确认手机版本：\(label)",
-                                 installedVersion: label, didInstall: true)
+                                 installedVersion: label, didInstall: true, permissions: verified.permissions)
                 }
                 return .init(succeeded: false, status: Self.updateFailureMessage(status: status, data: data))
             }
             if let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
-                let label = "v\(verified.versionName) (Build \(verified.versionCode))"
+                let label = verified.version.label
                 return .init(succeeded: true, status: "Shizuku Wi-Fi 更新成功：\(label)",
-                             installedVersion: label, didInstall: true)
+                             installedVersion: label, didInstall: true, permissions: verified.permissions)
             }
             return .init(succeeded: false,
                          status: "手机已收到更新请求，但尚未确认安装版本；请等待手机服务恢复后重新检查，勿重复卸载或清除数据")
         } catch {
             if uploadStarted,
                let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
-                let label = "v\(verified.versionName) (Build \(verified.versionCode))"
+                let label = verified.version.label
                 return .init(succeeded: true, status: "更新后已重新连接并确认版本：\(label)",
-                             installedVersion: label, didInstall: true)
+                             installedVersion: label, didInstall: true, permissions: verified.permissions)
             }
             let reason = (error as? WiFiControlError)?.errorDescription ?? "Shizuku Wi-Fi 连接中断"
             return .init(succeeded: false, status: reason + "；尚未确认安装结果，请打开手机 Companion 恢复连接后再次检查版本")
         }
     }
 
-    func inspectCompanion() async -> (version: CompanionVersionStatus, permissions: CompanionPermissions)? {
-        struct Response: Decodable {
-            let packageName: String
-            let versionName: String
-            let versionCode: Int
-            let permissions: CompanionPermissions?
-        }
+    func inspectCompanion() async -> CompanionInspectionPolicy.WiFiInspection? {
         do {
             let (status, data) = try await request("/app/version")
-            guard status == 200, data.count <= 16_384,
-                  let response = try? JSONDecoder().decode(Response.self, from: data),
-                  response.packageName == "com.popowk.simai.companion",
-                  let version = CompanionVersionStatus(name: response.versionName, code: response.versionCode) else { return nil }
-            return (version, response.permissions ?? .init())
+            return CompanionInspectionPolicy.decodeWiFi(status: status, data: data)
         } catch { return nil }
     }
 
-    func installedCompanionVersion() async -> (versionName: String, versionCode: Int)? {
-        guard let observed = await inspectCompanion() else { return nil }
-        return (observed.version.name, observed.version.code)
-    }
-
-    private func waitForInstalledVersion(expectedVersionCode: Int) async -> (versionName: String, versionCode: Int)? {
+    private func waitForInstalledVersion(expectedVersionCode: Int) async -> CompanionInspectionPolicy.WiFiInspection? {
         for attempt in 0..<8 {
-            if let installed = await installedCompanionVersion(),
-               installed.versionCode == expectedVersionCode { return installed }
+            if let installed = await inspectCompanion(),
+               installed.version.code == expectedVersionCode { return installed }
             if attempt < 7 { try? await Task.sleep(nanoseconds: 1_500_000_000) }
         }
         return nil

@@ -41,12 +41,20 @@ extension ADBInspector {
         guard expectedSerial == nil || expectedSerial == serial else {
             return .init(succeeded: false, status: "目标手机已变化，取消安装")
         }
-        if let expectedVersionCode,
-           let installed = installedVersionForSerial(executable: executable, serial: serial)
-               .flatMap(CompanionVersionStatus.parseLabel),
-           installed.code >= expectedVersionCode {
-            return .init(succeeded: installed.code == expectedVersionCode,
-                         status: installed.code == expectedVersionCode ? "已是内置版本，无需安装" : "手机版本高于内置 APK，禁止降级")
+        if let expectedVersionCode {
+            let version = inspectVersion(executable: executable, serial: serial)
+            let action = CompanionVersionStatus.action(installed: CompanionVersionStatus.parseLabel(version),
+                absent: version == "未安装", bundledCode: expectedVersionCode)
+            switch action {
+            case .current:
+                return .init(succeeded: true, status: "已是内置版本，无需安装", installedVersion: version)
+            case .newer:
+                return .init(succeeded: false, status: "手机版本高于内置 APK，禁止降级", installedVersion: version)
+            case .unknown:
+                return .init(succeeded: false, status: "当前 APK 版本无法确认，已取消安装；请刷新后重试")
+            case .install, .update:
+                break
+            }
         }
         guard confirmedIdleForInstall(executable: executable, serial: serial) else {
             return .init(succeeded: false, status: "手机通话状态未确认空闲，已取消安装")
@@ -89,12 +97,14 @@ extension ADBInspector {
             } else {
                 versionStatus = "版本未确认"
             }
-            let permissionStatus = permissionSnapshot(executable: executable, serial: serial).summary(wifi: false)
+            let checkedPermissions = permissionSnapshot(executable: executable, serial: serial)
+            let permissionStatus = checkedPermissions.summary(wifi: false)
             return .init(succeeded: observed != nil && (expectedVersionCode == nil || observed?.code == expectedVersionCode),
-                status: "已通过\(wireless ? "无线 ADB" : "ADB")安装 SIM AI Companion \(version)；\(versionStatus)；\(permissionStatus)；" +
+                status: "\(wireless ? "无线 ADB" : "ADB") 安装命令成功 · \(version)；\(versionStatus)；\(permissionStatus)；" +
                     (launched
                         ? "已请求启动伴侣端；请检查监听状态。"
-                        : "请打开 Companion 完成初始化。"))
+                        : "请打开 Companion 完成初始化。"),
+                installedVersion: observed?.label, permissions: checkedPermissions, didInstall: true)
         case .completed(_, let output) where output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"):
             return .init(succeeded: false,
                 status: "覆盖失败：新旧 APK 的签名不一致。没有卸载旧版本，也没有清除数据；请配置固定签名后重新构建。")
@@ -160,19 +170,25 @@ extension ADBInspector {
             return ("设备未确认", .init())
         }
         let serial = phones[0].serial
+        let version = inspectVersion(executable: adb, serial: serial)
+        guard CompanionVersionStatus.parseLabel(version) != nil else { return (version, .init()) }
+        return (version, permissionSnapshot(executable: adb, serial: serial))
+    }
+
+    private static func inspectVersion(executable adb: URL, serial: String) -> String {
         guard case .completed(0, let userText) = run(adb, args: ["-s", serial, "shell", "am", "get-current-user"], timeout: 4),
               let user = Int(userText.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            return ("版本未确认", .init())
+            return "版本未确认"
         }
         let package = "com.popowk.simai.companion"
         guard case .completed(0, let listing) = run(adb, args: ["-s", serial, "shell", "pm", "list", "packages", "--user", String(user), package], timeout: 5) else {
-            return ("版本未确认", .init())
+            return "版本未确认"
         }
-        let packages = listing.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        if packages.isEmpty { return ("未安装", .init()) }
-        guard packages.contains("package:" + package) else { return ("版本未确认", .init()) }
-        return (installedVersionForSerial(executable: adb, serial: serial) ?? "版本未确认",
-                permissionSnapshot(executable: adb, serial: serial))
+        switch CompanionInspectionPolicy.presence(packageList: listing, commandSucceeded: true) {
+        case .absent: return "未安装"
+        case .unknown: return "版本未确认"
+        case .installed: return installedVersionForSerial(executable: adb, serial: serial) ?? "版本未确认"
+        }
     }
 
     private static func permissionSnapshot(executable adb: URL, serial: String) -> CompanionPermissions {

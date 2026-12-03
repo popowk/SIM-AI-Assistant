@@ -95,44 +95,45 @@ extension AssistantModel {
         adbStatus = "检测 ADB 中……"
         let selectedPath = selectedADBPath
         let generation = adbScanGeneration
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let result = ADBInspector.inspect(at: selectedPath)
-            let description = ADBInspector.discoveryLabel(at: selectedPath)
-            await MainActor.run {
-                guard let self else { return }
-                guard generation == self.adbScanGeneration,
-                      selectedPath == self.selectedADBPath else { return }
-                self.adbChecking = false
-                self.adbStatus = result.status
-                self.adbDiscoveryDescription = description
-                self.lastADBScanAt = Date()
-                self.adbWasAuthorized = result.authorized == 1
-                if result.authorized == 1 { self.inspectInstalledCompanionVersion() }
-                else {
-                    self.companionVersionRequestID = nil
-                    self.nextCompanionVersionCheck = .distantPast
-                    self.installedCompanionVersion = "待连接"
-                    self.companionPermissions = .init()
-                }
-                self.adbScanSignature = "\(result.installed)/\(result.authorized)/\(result.unauthorized)/\(result.offline)/\(description)"
-                self.nextADBScanAt = Date().addingTimeInterval(
-                    self.bridgeLink == nil ? (result.offline > 0 ? 1.0 : 2.5) :
-                    BridgeRetryPolicy.adbScanInterval(authorizedDevices: result.authorized,
-                                                       recentlySynced: false))
-                if result.authorized == 1 && self.liveSyncEnabled && self.bridgeLink == nil {
-                    self.resetBridgeRetry()
-                    self.pollLiveBridge()
-                } else if result.offline > 0 && result.authorized == 0 {
-                    Task.detached(priority: .utility) {
-                        _ = ADBInspector.reconnectOffline(at: selectedPath)
-                    }
-                }
-                self.log(.info, .system, "Android ADB 自检完成（不读取设备序列号和电话音频）",
-                    details: ["adbInstalled": "\(result.installed)",
-                              "authorizedCount": "\(result.authorized)",
-                              "unauthorizedCount": "\(result.unauthorized)",
-                              "offlineCount": "\(result.offline)"])
+        Task { [weak self] in
+            let (result, description) = await Task.detached(priority: .userInitiated) {
+                let result = ADBInspector.inspect(at: selectedPath)
+                let description = ADBInspector.discoveryLabel(at: selectedPath)
+                return (result, description)
+            }.value
+            guard let self else { return }
+            guard generation == self.adbScanGeneration,
+                  selectedPath == self.selectedADBPath else { return }
+            self.adbChecking = false
+            self.adbStatus = result.status
+            self.adbDiscoveryDescription = description
+            self.lastADBScanAt = Date()
+            self.adbWasAuthorized = result.authorized == 1
+            if result.authorized == 1 { self.inspectInstalledCompanionVersion() }
+            else {
+                self.companionVersionRequestID = nil
+                self.nextCompanionVersionCheck = .distantPast
+                self.installedCompanionVersion = "待连接"
+                self.companionPermissions = .init()
             }
+            self.adbScanSignature = "\(result.installed)/\(result.authorized)/\(result.unauthorized)/\(result.offline)/\(description)"
+            self.nextADBScanAt = Date().addingTimeInterval(
+                self.bridgeLink == nil ? (result.offline > 0 ? 1.0 : 2.5) :
+                BridgeRetryPolicy.adbScanInterval(authorizedDevices: result.authorized,
+                                                   recentlySynced: false))
+            if result.authorized == 1 && self.liveSyncEnabled && self.bridgeLink == nil {
+                self.resetBridgeRetry()
+                self.pollLiveBridge()
+            } else if result.offline > 0 && result.authorized == 0 {
+                Task.detached(priority: .utility) {
+                    _ = ADBInspector.reconnectOffline(at: selectedPath)
+                }
+            }
+            self.log(.info, .system, "Android ADB 自检完成（不读取设备序列号和电话音频）",
+                details: ["adbInstalled": "\(result.installed)",
+                          "authorizedCount": "\(result.authorized)",
+                          "unauthorizedCount": "\(result.unauthorized)",
+                          "offlineCount": "\(result.offline)"])
         }
     }
 
@@ -231,15 +232,16 @@ extension AssistantModel {
     func openPhonePermissionSettings() {
         guard canPerformPhoneMaintenance, !useShizukuWiFi else { return }
         let path = selectedADBPath
-        Task.detached(priority: .utility) { [weak self] in
-            let outcome = ADBInspector.openCompanionSettings(at: path)
-            await MainActor.run {
-                guard let self else { return }
-                self.apkInstallStatus = outcome.status
-                self.log(outcome.succeeded ? .info : .warn, .system,
-                         "用户要求打开手机应用系统权限页面",
-                         details: ["success": "\(outcome.succeeded)"])
-            }
+        Task { [weak self] in
+            let outcome = await Task.detached(priority: .utility) {
+                let outcome = ADBInspector.openCompanionSettings(at: path)
+                return outcome
+            }.value
+            guard let self else { return }
+            self.apkInstallStatus = outcome.status
+            self.log(outcome.succeeded ? .info : .warn, .system,
+                     "用户要求打开手机应用系统权限页面",
+                     details: ["success": "\(outcome.succeeded)"])
         }
     }
 
@@ -282,6 +284,9 @@ extension AssistantModel {
                 if let version = outcome.installedVersion {
                     self.installedCompanionVersion = version
                 }
+                if let permissions = outcome.permissions {
+                    self.companionPermissions = permissions
+                }
                 self.log(outcome.succeeded ? .info : .warn, .system,
                     outcome.succeeded ? "Shizuku Wi-Fi APK 更新已确认" : "Shizuku Wi-Fi APK 更新未确认",
                     details: ["success": String(outcome.succeeded),
@@ -315,24 +320,27 @@ extension AssistantModel {
         log(.info, .system, "用户确认开始安装或覆盖 Android 伴侣 APK",
             details: ["bundleVersion": embeddedAPKVersionLabel,
                       "scope": "PHONE_STATUS_AND_ANSWER_HANGUP"])
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let outcome = ADBInspector.install(at: adb, apk: resource, expectedSerial: expectedSerial, expectedVersionCode: expectedVersionCode)
-            await MainActor.run {
-                guard let self else { return }
-                self.adbInstalling = false
-                self.apkInstallStatus = outcome.status
-                self.inspectInstalledCompanionVersion()
-                self.log(outcome.succeeded ? .info : .warn, .system,
-                    outcome.succeeded ? "Android APK 安装成功" : "Android APK 安装失败",
-                    details: ["success": "\(outcome.succeeded)",
-                              "reason": outcome.status])
-                self.alertText = outcome.status
-                self.inspectADB()
-                if outcome.succeeded && WebhookStore.load() != nil {
-                    self.restoreWebhookAfterAPKInstall()
-                }
-                self.pollLiveBridge()
+        Task { [weak self] in
+            let outcome = await Task.detached(priority: .userInitiated) {
+                let outcome = ADBInspector.install(at: adb, apk: resource, expectedSerial: expectedSerial, expectedVersionCode: expectedVersionCode)
+                return outcome
+            }.value
+            guard let self else { return }
+            self.adbInstalling = false
+            self.apkInstallStatus = outcome.status
+            if let version = outcome.installedVersion { self.installedCompanionVersion = version }
+            if let permissions = outcome.permissions { self.companionPermissions = permissions }
+            self.inspectInstalledCompanionVersion()
+            self.log(outcome.succeeded ? .info : .warn, .system,
+                outcome.succeeded ? "Android APK 版本已确认" : "Android APK 安装未确认或失败",
+                details: ["success": "\(outcome.succeeded)",
+                          "reason": outcome.status])
+            self.alertText = outcome.status
+            self.inspectADB()
+            if outcome.succeeded && outcome.didInstall && WebhookStore.load() != nil {
+                self.restoreWebhookAfterAPKInstall()
             }
+            self.pollLiveBridge()
         }
     }
 
@@ -352,28 +360,31 @@ extension AssistantModel {
         adbInstalling = true
         apkInstallStatus = "已确认清空旧版数据，正在重装；如有系统提示请在手机上确认……"
         let adbPath = selectedADBPath
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let outcome = ADBInspector.reinstallAfterSignatureChange(at: adbPath, apk: apk, expectedSerial: expectedSerial, expectedVersionCode: expectedVersionCode)
-            await MainActor.run {
-                guard let self else { return }
-                self.adbInstalling = false
-                self.apkInstallStatus = outcome.status
-                self.alertText = outcome.status
-                self.log(outcome.succeeded ? .info : .warn, .system,
-                         "用户确认的 Android 伴侣重装操作结束",
-                         details: ["success": "\(outcome.succeeded)"])
-                self.inspectADB()
-                if outcome.succeeded && WebhookStore.load() != nil {
-                    // A reinstall may replace phone trust. Never silently
-                    // transfer credentials to a newly paired phone.
-                    if self.useShizukuWiFi {
-                        self.webhookSyncStatus = "Mac 已保存；重装后请确认手机信任，再手动同步 Webhook 配置"
-                    } else {
-                        self.restoreWebhookAfterAPKInstall()
-                    }
+        Task { [weak self] in
+            let outcome = await Task.detached(priority: .userInitiated) {
+                let outcome = ADBInspector.reinstallAfterSignatureChange(at: adbPath, apk: apk, expectedSerial: expectedSerial, expectedVersionCode: expectedVersionCode)
+                return outcome
+            }.value
+            guard let self else { return }
+            self.adbInstalling = false
+            self.apkInstallStatus = outcome.status
+            if let version = outcome.installedVersion { self.installedCompanionVersion = version }
+            if let permissions = outcome.permissions { self.companionPermissions = permissions }
+            self.alertText = outcome.status
+            self.log(outcome.succeeded ? .info : .warn, .system,
+                     "用户确认的 Android 伴侣重装操作结束",
+                     details: ["success": "\(outcome.succeeded)"])
+            self.inspectADB()
+            if outcome.succeeded && outcome.didInstall && WebhookStore.load() != nil {
+                // A reinstall may replace phone trust. Never silently
+                // transfer credentials to a newly paired phone.
+                if self.useShizukuWiFi {
+                    self.webhookSyncStatus = "Mac 已保存；重装后请确认手机信任，再手动同步 Webhook 配置"
+                } else {
+                    self.restoreWebhookAfterAPKInstall()
                 }
-                self.pollLiveBridge()
             }
+            self.pollLiveBridge()
         }
     }
 }

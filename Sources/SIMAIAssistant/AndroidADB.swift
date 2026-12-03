@@ -10,9 +10,21 @@ struct ADBInspection {
     let status: String
 }
 
-struct ADBInstallOutcome {
+struct ADBInstallOutcome: Sendable {
     let succeeded: Bool
     let status: String
+    let installedVersion: String?
+    let permissions: CompanionPermissions?
+    let didInstall: Bool
+
+    init(succeeded: Bool, status: String, installedVersion: String? = nil,
+         permissions: CompanionPermissions? = nil, didInstall: Bool = false) {
+        self.succeeded = succeeded
+        self.status = status
+        self.installedVersion = installedVersion
+        self.permissions = permissions
+        self.didInstall = didInstall
+    }
 }
 
 struct ADBHealthReport {

@@ -984,40 +984,41 @@ final class AssistantModel: ObservableObject {
         let monitor = UInt32(selectedVoiceMonitorOutputID)
         let ringSession = observedRingingSession
         let ringSequence = observedRingingSequence
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let code = PhoneAudioStream.preflightOutputs(physicalOutputID: monitor)
-            await MainActor.run {
-                guard let self, self.observedRingingSession == ringSession,
-                      self.observedRingingSequence == ringSequence else { return }
-                self.incomingPreflightRunning = false
-                guard self.incomingVoicePending else { return }
-                guard self.livePhoneState == "RINGING" ||
-                    (self.livePhoneState == "OFFHOOK" &&
-                     self.manualPickupFromTrackedRing) else {
-                    self.incomingVoicePending = false
-                    self.restoreAutomaticGPTOutput(forceInput: true)
-                    return
-                }
-                guard code == "PREFLIGHT_OK" else {
-                    self.incomingVoicePending = false
-                    self.incomingVoiceBlockedUntilIdle = true
-                    self.voiceSessionPrepared = false
-                    self.autoCallStatus = "未接听：音频实际渲染预检失败"
-                    self.log(.warn, .audio, "来电前音频输出预检失败",
-                             details: ["reason": code])
-                    if !self.tryLocalFallbackBeforeAnswer(reason: "GPT_HAL_PREFLIGHT_FAILED") {
-                        self.restoreAutomaticGPTOutput(forceInput: true)
-                    }
-                    return
-                }
-                self.incomingPreflightPassed = true
-                self.autoCallStatus = "音频预检成功：正在加载网页并启动 Voice"
-                self.autoStartedWebVoiceForRing = true
-                self.showEmbeddedVoiceWindow(activate: false)
-                self.embeddedVoiceBrowser.resetStartAttemptThrottle()
-                self.embeddedVoiceBrowser.attemptVoiceStart()
-                self.checkEmbeddedVoiceHealth()
+        Task { [weak self] in
+            let code = await Task.detached(priority: .userInitiated) {
+                let code = PhoneAudioStream.preflightOutputs(physicalOutputID: monitor)
+                return code
+            }.value
+            guard let self, self.observedRingingSession == ringSession,
+                  self.observedRingingSequence == ringSequence else { return }
+            self.incomingPreflightRunning = false
+            guard self.incomingVoicePending else { return }
+            guard self.livePhoneState == "RINGING" ||
+                (self.livePhoneState == "OFFHOOK" &&
+                 self.manualPickupFromTrackedRing) else {
+                self.incomingVoicePending = false
+                self.restoreAutomaticGPTOutput(forceInput: true)
+                return
             }
+            guard code == "PREFLIGHT_OK" else {
+                self.incomingVoicePending = false
+                self.incomingVoiceBlockedUntilIdle = true
+                self.voiceSessionPrepared = false
+                self.autoCallStatus = "未接听：音频实际渲染预检失败"
+                self.log(.warn, .audio, "来电前音频输出预检失败",
+                         details: ["reason": code])
+                if !self.tryLocalFallbackBeforeAnswer(reason: "GPT_HAL_PREFLIGHT_FAILED") {
+                    self.restoreAutomaticGPTOutput(forceInput: true)
+                }
+                return
+            }
+            self.incomingPreflightPassed = true
+            self.autoCallStatus = "音频预检成功：正在加载网页并启动 Voice"
+            self.autoStartedWebVoiceForRing = true
+            self.showEmbeddedVoiceWindow(activate: false)
+            self.embeddedVoiceBrowser.resetStartAttemptThrottle()
+            self.embeddedVoiceBrowser.attemptVoiceStart()
+            self.checkEmbeddedVoiceHealth()
         }
     }
 
@@ -1557,35 +1558,36 @@ final class AssistantModel: ObservableObject {
                             self.ranBlackHoleInputProbe = true
                             self.log(.info, .audio, "正在核验 BlackHole 2ch 真实输入端音量",
                                 details: ["diagnosis": "BLACKHOLE2_INPUT_PROBE_STARTED"])
-                            Task.detached(priority: .utility) { [weak self] in
-                                let report = BlackHoleInputProbe.run(duration: 2.0)
-                                await MainActor.run {
-                                    guard let self, self.voiceSessionID == id else { return }
-                                    self.blackHoleActualInputStatus =
-                                        report.code == "BLACKHOLE2_LOOPBACK_PRESENT"
-                                        ? "BlackHole 2ch 输入端确认有电话 PCM，正在核验 ChatGPT 网页"
-                                        : report.code == "BLACKHOLE2_LOOPBACK_SILENT"
-                                                ? "BlackHole 2ch 真实输入仍静音，请检查虚拟声卡回环"
-                                                : "虚拟声卡输入检测不可用：" + report.code
-                                    if report.code != "BLACKHOLE2_LOOPBACK_PRESENT", !self.gptInputRebindAttempted,
-                                       self.autoCallAudioRequested, self.automaticAnswerAcknowledged,
-                                       self.liveVoiceActive, self.chatGPTVoiceRouteEnabled {
-                                        self.gptInputRebindAttempted = true
-                                        self.gptInputRebindAt = Date()
-                                        self.setChatGPTVoiceRoute(false)
-                                        self.setChatGPTVoiceRoute(true)
-                                        self.embeddedVoiceBrowser.checkActualMicrophoneRouting(force: true)
-                                        self.log(.warn, .audio, "BlackHole 实测异常，已重建电话输入 HAL 路由", details: ["stage": "GPT_INPUT_HAL_REBOUND"])
-                                    }
-                                    self.log(report.code == "BLACKHOLE2_LOOPBACK_PRESENT"
-                                                 ? .info : .warn, .audio,
-                                        "BlackHole 2ch 实际输入端电平核验结果",
-                                        details: [
-                                                "diagnosis": report.code,
-                                                "peakRMS": String(format: "%.5f", report.peakRMS),
-                                                "sampledFrames": "\(report.sampledFrames)"
-                                        ])
+                            Task { [weak self] in
+                                let report = await Task.detached(priority: .utility) {
+                                    let report = BlackHoleInputProbe.run(duration: 2.0)
+                                    return report
+                                }.value
+                                guard let self, self.voiceSessionID == id else { return }
+                                self.blackHoleActualInputStatus =
+                                    report.code == "BLACKHOLE2_LOOPBACK_PRESENT"
+                                    ? "BlackHole 2ch 输入端确认有电话 PCM，正在核验 ChatGPT 网页"
+                                    : report.code == "BLACKHOLE2_LOOPBACK_SILENT"
+                                            ? "BlackHole 2ch 真实输入仍静音，请检查虚拟声卡回环"
+                                            : "虚拟声卡输入检测不可用：" + report.code
+                                if report.code != "BLACKHOLE2_LOOPBACK_PRESENT", !self.gptInputRebindAttempted,
+                                   self.autoCallAudioRequested, self.automaticAnswerAcknowledged,
+                                   self.liveVoiceActive, self.chatGPTVoiceRouteEnabled {
+                                    self.gptInputRebindAttempted = true
+                                    self.gptInputRebindAt = Date()
+                                    self.setChatGPTVoiceRoute(false)
+                                    self.setChatGPTVoiceRoute(true)
+                                    self.embeddedVoiceBrowser.checkActualMicrophoneRouting(force: true)
+                                    self.log(.warn, .audio, "BlackHole 实测异常，已重建电话输入 HAL 路由", details: ["stage": "GPT_INPUT_HAL_REBOUND"])
                                 }
+                                self.log(report.code == "BLACKHOLE2_LOOPBACK_PRESENT"
+                                             ? .info : .warn, .audio,
+                                    "BlackHole 2ch 实际输入端电平核验结果",
+                                    details: [
+                                            "diagnosis": report.code,
+                                            "peakRMS": String(format: "%.5f", report.peakRMS),
+                                            "sampledFrames": "\(report.sampledFrames)"
+                                    ])
                             }
                         }
                     }
