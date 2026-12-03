@@ -484,6 +484,7 @@ final class AssistantModel: ObservableObject {
     private var resumeAIForwardAfterIsolationRestored = false
     private var voiceSessionID = ""
     var pendingBlackHoleInstallChannels: Int?
+    var nextBlackHoleInstallCheck = Date.distantPast
     var bridgeTimer: Timer?
     var nextIdleMaintenanceAt = Date.distantPast
     var wakeObserver: NSObjectProtocol?
