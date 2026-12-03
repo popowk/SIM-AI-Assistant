@@ -463,7 +463,7 @@ struct DashboardView: View {
             }
             HStack(spacing: 12) {
                 Text("客户端：\(model.useShizukuWiFi && !model.wifiDirectActive ? "待连接" : model.installedCompanionVersion)")
-                Text("可更新版本（内置）：\(model.embeddedAPKVersionLabel)")
+                Text("最新可安装（内置）：\(model.embeddedAPKVersionLabel)")
                 Spacer()
                 Button {
                     model.inspectInstalledCompanionVersion()
