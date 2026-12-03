@@ -180,7 +180,7 @@ extension ADBInspector {
         guard case .completed(0, let userText) = run(adb, args: prefix + ["am", "get-current-user"], timeout: 4),
               let user = Int(userText.trimmingCharacters(in: .whitespacesAndNewlines)),
               case .completed(0, let dump) = run(adb, args: prefix + [
-                  "dumpsys package com.popowk.simai.companion | grep -E '^[[:space:]]*(User [0-9]+:|android\.permission\.(READ_PHONE_STATE|ANSWER_PHONE_CALLS|RECEIVE_SMS|POST_NOTIFICATIONS): granted=)'"
+                  #"dumpsys package com.popowk.simai.companion | grep -E '^[[:space:]]*(User [0-9]+:|android\.permission\.(READ_PHONE_STATE|ANSWER_PHONE_CALLS|RECEIVE_SMS|POST_NOTIFICATIONS): granted=)'"#
               ], timeout: 5) else { return .init() }
         var exempt: Bool?
         if case .completed(0, let whitelist) = run(adb, args: prefix + ["dumpsys deviceidle whitelist"], timeout: 5) {
