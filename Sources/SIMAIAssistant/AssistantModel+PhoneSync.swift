@@ -241,7 +241,10 @@ extension AssistantModel {
             }
         }
         if source == "WIFI_DIRECT" {
-            if !wifiDirectActive { wifiDirectActive = true }
+            if !wifiDirectActive {
+                nextCompanionVersionCheck = .distantPast
+                wifiDirectActive = true
+            }
             let shizuku = snapshot.shizukuReady == true
             let audioReady = snapshot.shizukuAudioReady == true
             if isShizukuReady != shizuku { isShizukuReady = shizuku }
