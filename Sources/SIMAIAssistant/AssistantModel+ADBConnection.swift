@@ -23,64 +23,65 @@ extension AssistantModel {
         let path = selectedADBPath
         let scanGeneration = adbScanGeneration
         nextADBScanAt = Date().addingTimeInterval(bridgeLink == nil ? 2.5 : 12)
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let found = ADBInspector.inspect(at: path)
-            let description = ADBInspector.discoveryLabel(at: path)
-            await MainActor.run {
-                guard let self else { return }
-                guard scanGeneration == self.adbScanGeneration,
-                      path == self.selectedADBPath else { return }
-                self.adbChecking = false
-                self.adbStatus = found.status
-                self.adbDiscoveryDescription = description
-                self.lastADBScanAt = Date()
-                let connected = found.authorized == 1
-                let hasOfflineDevice = found.offline > 0
-                self.nextADBScanAt = Date().addingTimeInterval(
-                    self.bridgeLink == nil ? (hasOfflineDevice ? 1.0 : 2.5) :
-                    BridgeRetryPolicy.adbScanInterval(
-                        authorizedDevices: found.authorized,
-                        recentlySynced: self.liveBridgeLastSync.map {
-                            Date().timeIntervalSince($0) <= 15
-                        } ?? false))
-                let signature = "\(found.installed)/\(found.authorized)/\(found.unauthorized)/\(found.offline)/\(description)"
-                if signature != self.adbScanSignature {
-                    self.adbScanSignature = signature
-                    self.log(connected ? .info : .warn, .system,
-                             "自动识别 Android ADB 状态变化",
-                             details: ["installed": "\(found.installed)",
-                                       "authorized": "\(found.authorized)",
-                                       "unauthorized": "\(found.unauthorized)",
-                                       "offline": "\(found.offline)",
-                                       "source": description])
+        Task { [weak self] in
+            let (found, description) = await Task.detached(priority: .userInitiated) {
+                let found = ADBInspector.inspect(at: path)
+                let description = ADBInspector.discoveryLabel(at: path)
+                return (found, description)
+            }.value
+            guard let self else { return }
+            guard scanGeneration == self.adbScanGeneration,
+                  path == self.selectedADBPath else { return }
+            self.adbChecking = false
+            self.adbStatus = found.status
+            self.adbDiscoveryDescription = description
+            self.lastADBScanAt = Date()
+            let connected = found.authorized == 1
+            let hasOfflineDevice = found.offline > 0
+            self.nextADBScanAt = Date().addingTimeInterval(
+                self.bridgeLink == nil ? (hasOfflineDevice ? 1.0 : 2.5) :
+                BridgeRetryPolicy.adbScanInterval(
+                    authorizedDevices: found.authorized,
+                    recentlySynced: self.liveBridgeLastSync.map {
+                        Date().timeIntervalSince($0) <= 15
+                    } ?? false))
+            let signature = "\(found.installed)/\(found.authorized)/\(found.unauthorized)/\(found.offline)/\(description)"
+            if signature != self.adbScanSignature {
+                self.adbScanSignature = signature
+                self.log(connected ? .info : .warn, .system,
+                         "自动识别 Android ADB 状态变化",
+                         details: ["installed": "\(found.installed)",
+                                   "authorized": "\(found.authorized)",
+                                   "unauthorized": "\(found.unauthorized)",
+                                   "offline": "\(found.offline)",
+                                   "source": description])
+            }
+            if found.offline > 0 && found.authorized == 0 {
+                self.log(.warn, .system, "检测到 Android 设备处于离线 (offline) 状态，正在执行自动重连指令……")
+                Task.detached(priority: .utility) {
+                    _ = ADBInspector.reconnectOffline(at: path)
                 }
-                if found.offline > 0 && found.authorized == 0 {
-                    self.log(.warn, .system, "检测到 Android 设备处于离线 (offline) 状态，正在执行自动重连指令……")
-                    Task.detached(priority: .utility) {
-                        _ = ADBInspector.reconnectOffline(at: path)
-                    }
-                }
-                // One failed adb devices scan commonly happens while the
-                // shell/PCM helper is busy. Do NOT treat a single empty scan
-                // as a disconnect or tear down an existing forward.
-                if connected { self.adbTransientMissingScans = 0 }
-                else { self.adbTransientMissingScans += 1 }
-                let stableConnected = connected ||
-                    (self.adbWasAuthorized && self.adbTransientMissingScans < 3)
-                self.adbWasAuthorized = stableConnected
-                if connected { self.inspectInstalledCompanionVersion(force: false) }
-                else if !stableConnected {
-                    self.companionVersionRequestID = nil
-                    self.nextCompanionVersionCheck = .distantPast
-                    self.installedCompanionVersion = "待连接"
-                    self.companionPermissions = .init()
-                }
-                if stableConnected && self.liveSyncEnabled && self.bridgeLink == nil {
-                    self.resetBridgeRetry()
-                    self.pollLiveBridge()
-                } else if !stableConnected && self.liveSyncEnabled {
-                    self.liveBridgeStatus = "ADB 暂时不可用，保留已有连接并自动重试"
-                }
+            }
+            // One failed adb devices scan commonly happens while the
+            // shell/PCM helper is busy. Do NOT treat a single empty scan
+            // as a disconnect or tear down an existing forward.
+            if connected { self.adbTransientMissingScans = 0 }
+            else { self.adbTransientMissingScans += 1 }
+            let stableConnected = connected ||
+                (self.adbWasAuthorized && self.adbTransientMissingScans < 3)
+            self.adbWasAuthorized = stableConnected
+            if connected { self.inspectInstalledCompanionVersion(force: false) }
+            else if !stableConnected {
+                self.companionVersionRequestID = nil
+                self.nextCompanionVersionCheck = .distantPast
+                self.installedCompanionVersion = "待连接"
+                self.companionPermissions = .init()
+            }
+            if stableConnected && self.liveSyncEnabled && self.bridgeLink == nil {
+                self.resetBridgeRetry()
+                self.pollLiveBridge()
+            } else if !stableConnected && self.liveSyncEnabled {
+                self.liveBridgeStatus = "ADB 暂时不可用，保留已有连接并自动重试"
             }
         }
     }
@@ -128,29 +129,30 @@ extension AssistantModel {
         let adb = selectedADBPath
         let link = bridgeLink
         let generation = bridgeGeneration
-        Task.detached(priority: .utility) { [weak self] in
-            let report = ADBInspector.inspectBridgeHealth(at: adb, link: link)
-            await MainActor.run {
-                guard let self else { return }
-                self.adbBridgeHealthChecking = false
-                guard generation == self.bridgeGeneration else { return }
-                self.adbTransportHealth = report.transport
-                self.adbShellHealth = report.shell
-                self.adbForwardHealth = report.forward
-                self.adbBridgeHealthDetail = report.reason
-                if report.code == "ADB_FORWARD_MISSING", !self.liveVoiceActive, !self.liveVoiceStarting,
-                   !self.answerCallBusy, self.livePhoneState != "RINGING", self.livePhoneState != "OFFHOOK" {
-                    self.closeLiveBridge()
-                    self.resetBridgeRetry()
-                    self.pollLiveBridge()
-                }
-                self.log(report.code == "PHONE_SERVICE_TIMEOUT" ? .warn : .info,
-                         .call, "已检查 ADB / Shell / 状态端口健康",
-                         details: ["diagnosis": report.code,
-                                   "transport": report.transport,
-                                   "shell": report.shell,
-                                   "forward": report.forward])
+        Task { [weak self] in
+            let report = await Task.detached(priority: .utility) {
+                let report = ADBInspector.inspectBridgeHealth(at: adb, link: link)
+                return report
+            }.value
+            guard let self else { return }
+            self.adbBridgeHealthChecking = false
+            guard generation == self.bridgeGeneration else { return }
+            self.adbTransportHealth = report.transport
+            self.adbShellHealth = report.shell
+            self.adbForwardHealth = report.forward
+            self.adbBridgeHealthDetail = report.reason
+            if report.code == "ADB_FORWARD_MISSING", !self.liveVoiceActive, !self.liveVoiceStarting,
+               !self.answerCallBusy, self.livePhoneState != "RINGING", self.livePhoneState != "OFFHOOK" {
+                self.closeLiveBridge()
+                self.resetBridgeRetry()
+                self.pollLiveBridge()
             }
+            self.log(report.code == "PHONE_SERVICE_TIMEOUT" ? .warn : .info,
+                     .call, "已检查 ADB / Shell / 状态端口健康",
+                     details: ["diagnosis": report.code,
+                               "transport": report.transport,
+                               "shell": report.shell,
+                               "forward": report.forward])
         }
     }
 
@@ -167,26 +169,27 @@ extension AssistantModel {
         // Avoid hammering ADB and triggering more competing adb commands.
         nextPhoneMonitorWakeAt = Date().addingTimeInterval(25)
         let adb = selectedADBPath
-        Task.detached(priority: .utility) { [weak self] in
-            let code = ADBInspector.wakePhoneMonitorIfDesired(at: adb)
-            await MainActor.run {
-                guard let self, self.liveSyncEnabled else { return }
-                let requested = ["PHONE_MONITOR_WAKE_REQUESTED",
-                                 "PHONE_MONITOR_ACTIVITY_WAKE_REQUESTED"].contains(code)
-                self.log(requested ? .info : .warn,
-                         .call, "已检查 Android 电话监听服务自动恢复",
-                         details: ["recovery": code])
-                if !requested && code != "PHONE_MONITOR_USER_DISABLED" {
-                    self.nextPhoneMonitorWakeAt = Date().addingTimeInterval(60)
-                }
-                if requested {
-                    // ADB remains authorized. Prefer fresh file snapshots
-                    // while the phone's HTTP listener is starting.
-                    self.resetBridgeRetry()
-                    self.bridgeUsingFileFallback = true
-                    self.nextHTTPRecoveryAttempt = Date().addingTimeInterval(12)
-                    self.pollLiveBridge()
-                }
+        Task { [weak self] in
+            let code = await Task.detached(priority: .utility) {
+                let code = ADBInspector.wakePhoneMonitorIfDesired(at: adb)
+                return code
+            }.value
+            guard let self, self.liveSyncEnabled else { return }
+            let requested = ["PHONE_MONITOR_WAKE_REQUESTED",
+                             "PHONE_MONITOR_ACTIVITY_WAKE_REQUESTED"].contains(code)
+            self.log(requested ? .info : .warn,
+                     .call, "已检查 Android 电话监听服务自动恢复",
+                     details: ["recovery": code])
+            if !requested && code != "PHONE_MONITOR_USER_DISABLED" {
+                self.nextPhoneMonitorWakeAt = Date().addingTimeInterval(60)
+            }
+            if requested {
+                // ADB remains authorized. Prefer fresh file snapshots
+                // while the phone's HTTP listener is starting.
+                self.resetBridgeRetry()
+                self.bridgeUsingFileFallback = true
+                self.nextHTTPRecoveryAttempt = Date().addingTimeInterval(12)
+                self.pollLiveBridge()
             }
         }
     }
