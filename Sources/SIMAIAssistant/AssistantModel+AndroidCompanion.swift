@@ -90,7 +90,7 @@ extension AssistantModel {
     }
 
     func inspectADB() {
-        guard !adbChecking else { return }
+        guard !adbChecking, !useShizukuWiFi, canPerformPhoneMaintenance else { return }
         adbChecking = true
         adbStatus = "检测 ADB 中……"
         let selectedPath = selectedADBPath
@@ -112,6 +112,7 @@ extension AssistantModel {
                     self.companionVersionRequestID = nil
                     self.nextCompanionVersionCheck = .distantPast
                     self.installedCompanionVersion = "待连接"
+                    self.companionPermissions = .init()
                 }
                 self.adbScanSignature = "\(result.installed)/\(result.authorized)/\(result.unauthorized)/\(result.offline)/\(description)"
                 self.nextADBScanAt = Date().addingTimeInterval(
@@ -162,9 +163,11 @@ extension AssistantModel {
                     permissions = .init()
                 }
             } else {
-                (version, permissions) = await Task.detached(priority: .utility) {
+                let inspected = await Task.detached(priority: .utility) {
                     ADBInspector.inspectCompanion(at: adb, expectedSerial: serial)
                 }.value
+                version = inspected.0
+                permissions = inspected.1
             }
             guard let self, self.companionVersionRequestID == requestID else { return }
             defer { self.companionVersionRequestID = nil }
@@ -192,6 +195,7 @@ extension AssistantModel {
         panel.showsHiddenFiles = true
         panel.prompt = "使用此 adb"
         if panel.runModal() == .OK, let url = panel.url {
+            guard canPerformPhoneMaintenance else { return }
             guard url.lastPathComponent == "adb",
                   FileManager.default.isExecutableFile(atPath: url.path) else {
                 alertText = "所选文件必须是可执行的 adb，请选择 platform-tools/adb。"
@@ -341,13 +345,15 @@ extension AssistantModel {
             alertText = "未找到内置 APK"
             return
         }
+        let expectedSerial = bridgeLink?.serial
+        guard let expectedVersionCode = embeddedAPKVersionCode else { return }
         pendingWebhookRestore = nil
         closeLiveBridge()
         adbInstalling = true
         apkInstallStatus = "已确认清空旧版数据，正在重装；如有系统提示请在手机上确认……"
         let adbPath = selectedADBPath
         Task.detached(priority: .userInitiated) { [weak self] in
-            let outcome = ADBInspector.reinstallAfterSignatureChange(at: adbPath, apk: apk)
+            let outcome = ADBInspector.reinstallAfterSignatureChange(at: adbPath, apk: apk, expectedSerial: expectedSerial, expectedVersionCode: expectedVersionCode)
             await MainActor.run {
                 guard let self else { return }
                 self.adbInstalling = false
