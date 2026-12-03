@@ -47,8 +47,10 @@ public struct PhoneBridgeSnapshot: Codable, Equatable {
 
     public func newEvents(after lastSequence: Int) -> [PhoneBridgeEvent] {
         guard schema == 1 else { return [] }
-        return events.filter { $0.isKnownState && $0.seq > lastSequence }
+        var seen = Set<Int>()
+        return events.filter { $0.isKnownState && $0.seq > lastSequence && $0.seq <= seq }
             .sorted { $0.seq < $1.seq }
+            .filter { seen.insert($0.seq).inserted }
     }
 }
 
@@ -58,11 +60,31 @@ public struct PhoneBridgeSnapshot: Codable, Equatable {
 public struct PhoneBridgeCursor {
     public private(set) var session: String = ""
     public private(set) var lastSequence: Int = 0
+    public private(set) var lastUpdatedAt: Int64?
 
     public init() {}
 
+    /// A rejected response must not clear retry failures or refresh the last
+    /// successful observation. Both ADB paths and Wi-Fi use this same rule.
+    public func accepts(_ snapshot: PhoneBridgeSnapshot) -> Bool {
+        snapshot.schema == 1 && snapshot.running && !snapshot.session.isEmpty &&
+        snapshot.events.count <= 64 &&
+        ["IDLE", "RINGING", "OFFHOOK"].contains(snapshot.state) &&
+        BridgeRetryPolicy.acceptsWirelessSequence(session: snapshot.session, sequence: snapshot.seq,
+            previousSession: session, previousSequence: lastSequence)
+    }
+
+    /// Re-reading an unchanged private file is not a new phone observation.
+    /// Establish a baseline after a monitor restart before trusting advancement.
+    public func advancesHeartbeat(_ snapshot: PhoneBridgeSnapshot) -> Bool {
+        guard accepts(snapshot), session == snapshot.session,
+              let previous = lastUpdatedAt, let next = snapshot.updatedAt,
+              previous > 0, next > previous else { return false }
+        return true
+    }
+
     public mutating func consume(_ snapshot: PhoneBridgeSnapshot) -> [PhoneBridgeEvent] {
-        guard snapshot.schema == 1, !snapshot.session.isEmpty else { return [] }
+        guard accepts(snapshot) else { return [] }
         if session != snapshot.session {
             // A first connection (or a restarted Android listener) can
             // return up to 64 historic call transitions. Establish a
@@ -70,8 +92,10 @@ public struct PhoneBridgeCursor {
             // The current snapshot.state is still handled separately by Mac.
             session = snapshot.session
             lastSequence = snapshot.seq
+            lastUpdatedAt = snapshot.updatedAt
             return []
         }
+        if let stamp = snapshot.updatedAt, stamp > (lastUpdatedAt ?? 0) { lastUpdatedAt = stamp }
         let fresh = snapshot.newEvents(after: lastSequence)
         lastSequence = max(lastSequence, snapshot.seq)
         return fresh
