@@ -129,7 +129,7 @@ extension ADBInspector {
         let phones = authorized.filter { $0.state == "device" }
         guard phones.count == 1 else { return "需要恰好一台已授权手机" }
         return installedVersionForSerial(executable: adb, serial: phones[0].serial)
-            ?? "未检测到已安装版本"
+            ?? "版本未确认"
     }
 
     /// Explicit one-time recovery for Android debug signing changes.
