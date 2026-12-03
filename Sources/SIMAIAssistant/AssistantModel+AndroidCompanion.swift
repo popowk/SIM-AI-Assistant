@@ -284,6 +284,9 @@ extension AssistantModel {
                 if let version = outcome.installedVersion {
                     self.installedCompanionVersion = version
                 }
+                if let permissions = outcome.permissions {
+                    self.companionPermissions = permissions
+                }
                 self.log(outcome.succeeded ? .info : .warn, .system,
                     outcome.succeeded ? "Shizuku Wi-Fi APK 更新已确认" : "Shizuku Wi-Fi APK 更新未确认",
                     details: ["success": String(outcome.succeeded),
@@ -325,14 +328,16 @@ extension AssistantModel {
             guard let self else { return }
             self.adbInstalling = false
             self.apkInstallStatus = outcome.status
+            if let version = outcome.installedVersion { self.installedCompanionVersion = version }
+            if let permissions = outcome.permissions { self.companionPermissions = permissions }
             self.inspectInstalledCompanionVersion()
             self.log(outcome.succeeded ? .info : .warn, .system,
-                outcome.succeeded ? "Android APK 安装成功" : "Android APK 安装失败",
+                outcome.succeeded ? "Android APK 版本已确认" : "Android APK 安装未确认或失败",
                 details: ["success": "\(outcome.succeeded)",
                           "reason": outcome.status])
             self.alertText = outcome.status
             self.inspectADB()
-            if outcome.succeeded && WebhookStore.load() != nil {
+            if outcome.succeeded && outcome.didInstall && WebhookStore.load() != nil {
                 self.restoreWebhookAfterAPKInstall()
             }
             self.pollLiveBridge()
@@ -363,12 +368,14 @@ extension AssistantModel {
             guard let self else { return }
             self.adbInstalling = false
             self.apkInstallStatus = outcome.status
+            if let version = outcome.installedVersion { self.installedCompanionVersion = version }
+            if let permissions = outcome.permissions { self.companionPermissions = permissions }
             self.alertText = outcome.status
             self.log(outcome.succeeded ? .info : .warn, .system,
                      "用户确认的 Android 伴侣重装操作结束",
                      details: ["success": "\(outcome.succeeded)"])
             self.inspectADB()
-            if outcome.succeeded && WebhookStore.load() != nil {
+            if outcome.succeeded && outcome.didInstall && WebhookStore.load() != nil {
                 // A reinstall may replace phone trust. Never silently
                 // transfer credentials to a newly paired phone.
                 if self.useShizukuWiFi {
