@@ -496,7 +496,7 @@ final class AssistantModel: ObservableObject {
     var bridgeCursor = PhoneBridgeCursor()
     var bridgeGeneration = 0
     var bridgeUsingFileFallback = false
-    var lastAndroidAnswerPermission: Bool?
+    @Published var lastAndroidAnswerPermission: Bool?
     var lastAndroidAnswerDiagnostic = ""
     var stateMismatch = CallStateMismatchTracker()
     var pendingAudioClose: (session: String, sequence: Int, at: TimeInterval, rx: Int, tx: Int)?
