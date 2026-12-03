@@ -96,12 +96,17 @@ extension AssistantModel {
             pollLiveBridge()
         } else {
             closeLiveBridge()
+            wifiDirectActive = false
+            shizukuAudioReady = false
+            isShizukuReady = false
+            connectionTransport = "DISCONNECTED"
             liveBridgeStatus = "已关闭自动同步"
             livePhoneState = "未连接"
         }
     }
 
     func closeLiveBridge() {
+        liveBridgeLastSync = nil
         companionVersionRequestID = nil
         nextCompanionVersionCheck = .distantPast
         installedCompanionVersion = "待连接"
