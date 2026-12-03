@@ -48,6 +48,8 @@ public struct GPTCallerSilenceTracker {
         self.seconds = SilenceHangupPolicy.normalized(seconds) == 0 ? 0 : Self.minimumSeconds
     }
 
+    public var limitReached: Bool { fired }
+
     public mutating func reset() {
         quietSince = nil
         quietFrames = 0
