@@ -657,7 +657,7 @@ final class PhoneAudioStream {
                 gate.lock()
                 let stillCurrent = gptRouteEpoch == gptEpoch && !closed && !transportRecovering
                 if stillCurrent {
-                    gptQuietEligible = ready && replySent && !assistantSpeaking &&
+                    gptQuietEligible = gptSilence.limitReached && ready && replySent && !assistantSpeaking &&
                         rms.isFinite && rms >= 0 && rms < 0.004
                 }
                 gate.unlock()
