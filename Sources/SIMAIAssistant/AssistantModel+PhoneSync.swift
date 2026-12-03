@@ -123,7 +123,10 @@ extension AssistantModel {
                                maxAgeMilliseconds: 20_000, maxFutureSkewMilliseconds: 5_000) else { return false }
         consecutivePollFailures = 0
         let priorSession = bridgeCursor.session
+        let advancesHeartbeat = bridgeCursor.advancesHeartbeat(snapshot)
         let received = bridgeCursor.consume(snapshot)
+        if priorSession != bridgeCursor.session { lastAdvancingPhoneObservation = nil }
+        else if advancesHeartbeat { lastAdvancingPhoneObservation = Date() }
         if priorSession != bridgeCursor.session {
             lastAndroidAnswerPermission = nil
             liveCallEvents.removeAll()
