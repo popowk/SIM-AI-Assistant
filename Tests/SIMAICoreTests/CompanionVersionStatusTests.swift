@@ -84,4 +84,26 @@ final class CompanionVersionStatusTests: XCTestCase {
         XCTAssertFalse(ReceptionMaintenancePolicy.confirmedIdleRegistry("Permission Denial"))
     }
 
+    func testUSBPresenceNeverTreatsFailedListingAsAbsent() {
+        XCTAssertEqual(CompanionInspectionPolicy.presence(packageList: "", commandSucceeded: false), .unknown)
+        XCTAssertEqual(CompanionInspectionPolicy.presence(packageList: "\n", commandSucceeded: true), .absent)
+        XCTAssertEqual(CompanionInspectionPolicy.presence(packageList: "package:com.popowk.simai.companion\n", commandSucceeded: true), .installed)
+        XCTAssertEqual(CompanionInspectionPolicy.presence(packageList: "package:com.popowk.simai.companion.other", commandSucceeded: true), .unknown)
+    }
+
+    func testActualWiFiVersionResponseAndOlderEndpoint() throws {
+        let older = Data(#"{"packageName":"com.popowk.simai.companion","versionName":"0.3.48","versionCode":53}"#.utf8)
+        let current = Data(#"{"packageName":"com.popowk.simai.companion","versionName":"0.3.49","versionCode":54,"permissions":{"phoneState":true,"answerCalls":false}}"#.utf8)
+        let bad = Data(#"{"packageName":"other","versionName":"0.3.49","versionCode":54}"#.utf8)
+        XCTAssertNil(CompanionInspectionPolicy.decodeWiFi(status: 404, data: older))
+        XCTAssertNil(CompanionInspectionPolicy.decodeWiFi(status: 200, data: bad))
+        let prior = try XCTUnwrap(CompanionInspectionPolicy.decodeWiFi(status: 200, data: older))
+        XCTAssertNil(prior.permissions.phoneState)
+        XCTAssertEqual(CompanionVersionStatus.action(installed: prior.version, absent: false, bundledCode: 54), .update)
+        let installed = try XCTUnwrap(CompanionInspectionPolicy.decodeWiFi(status: 200, data: current))
+        XCTAssertEqual(installed.permissions.phoneState, true)
+        XCTAssertEqual(installed.permissions.answerCalls, false)
+        XCTAssertEqual(CompanionVersionStatus.action(installed: installed.version, absent: false, bundledCode: 54), .current)
+    }
+
 }
