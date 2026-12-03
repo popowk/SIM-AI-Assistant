@@ -33,7 +33,7 @@ extension AssistantModel {
         canInstallAppUpdate && ReceptionMaintenancePolicy.permitsReplacement(
             monitoring: liveSyncEnabled, state: livePhoneState,
             connected: useShizukuWiFi ? wifiDirectActive : (adbWasAuthorized && connectionTransport != "DISCONNECTED"),
-            snapshotAge: liveBridgeLastSync.map { Date().timeIntervalSince($0) })
+            snapshotAge: lastAdvancingPhoneObservation.map { Date().timeIntervalSince($0) })
     }
 
     func updateApplication() {
@@ -80,11 +80,11 @@ extension AssistantModel {
                         try Task.checkCancellation()
                         guard self.canInstallAppUpdate else { break }
                         self.pollLiveBridge()
-                        if let last = self.liveBridgeLastSync, last >= after,
+                        if let last = self.lastAdvancingPhoneObservation, last >= after,
                            self.canReplaceApplicationNow { break }
                         try await Task.sleep(nanoseconds: 250_000_000)
                     }
-                    guard let last = self.liveBridgeLastSync, last >= after else {
+                    guard let last = self.lastAdvancingPhoneObservation, last >= after else {
                         self.appUpdateStatus = "无法确认手机空闲，未安装更新"
                         return
                     }
