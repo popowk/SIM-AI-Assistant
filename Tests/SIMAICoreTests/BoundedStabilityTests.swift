@@ -124,4 +124,28 @@ final class BoundedStabilityTests: XCTestCase {
         XCTAssertFalse(PhoneTransportReadiness.ready(wifi: false, adbAuthorized: false,
             authenticatedWiFi: true, shizukuAuthorized: true, shizukuAudioReady: true))
     }
+
+    func testRepeatedCachedIdleCannotAuthorizeRestart() throws {
+        var cursor = PhoneBridgeCursor()
+        let idle = try snapshot(seq: 4, now: 1_000_000)
+        XCTAssertFalse(cursor.advancesHeartbeat(idle))
+        _ = cursor.consume(idle)
+        for _ in 0..<100 {
+            XCTAssertFalse(cursor.advancesHeartbeat(idle))
+            _ = cursor.consume(idle)
+        }
+        let older = try snapshot(seq: 4, now: 999_999)
+        XCTAssertFalse(cursor.advancesHeartbeat(older))
+        _ = cursor.consume(older)
+        XCTAssertEqual(cursor.lastUpdatedAt, 1_000_000)
+        let newIdle = try snapshot(seq: 4, now: 1_001_000)
+        XCTAssertTrue(cursor.advancesHeartbeat(newIdle))
+        _ = cursor.consume(newIdle)
+        XCTAssertFalse(cursor.advancesHeartbeat(newIdle))
+        let restarted = try snapshot(session: "fixture-B", seq: 0, now: 1_002_000)
+        XCTAssertFalse(cursor.advancesHeartbeat(restarted))
+        _ = cursor.consume(restarted)
+        XCTAssertTrue(cursor.advancesHeartbeat(try snapshot(session: "fixture-B", seq: 0, now: 1_003_000)))
+    }
+
 }
