@@ -293,6 +293,12 @@ extension AssistantModel {
         }
         if connectionTransport != source { connectionTransport = source }
         if liveBridgeStatus != bridgeStatus { liveBridgeStatus = bridgeStatus }
+        if priorSession != bridgeCursor.session {
+            companionVersionRequestID = nil
+            nextCompanionVersionCheck = .distantPast
+            installedCompanionVersion = "待查询"
+        }
+        if snapshot.state == "IDLE" { inspectInstalledCompanionVersion(force: false) }
     }
 
     private func pollPrivateSnapshot(generation: Int) {
