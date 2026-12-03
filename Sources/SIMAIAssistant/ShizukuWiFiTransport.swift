@@ -200,14 +200,15 @@ struct ShizukuWiFiTransport: Sendable {
         }
     }
 
-    private func installedCompanionVersion() async -> (versionName: String, versionCode: Int)? {
+    func installedCompanionVersion() async -> (versionName: String, versionCode: Int)? {
         do {
             let (status, data) = try await request("/app/version")
             guard status == 200,
                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   json["packageName"] as? String == "com.popowk.simai.companion",
                   let name = json["versionName"] as? String,
-                  let code = json["versionCode"] as? Int else { return nil }
+                  let code = json["versionCode"] as? Int, code > 0,
+                  name.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else { return nil }
             return (name, code)
         } catch { return nil }
     }
