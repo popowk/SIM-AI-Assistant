@@ -6,7 +6,7 @@
 
 - `AndroidCompanion/app/build.gradle.kts` 在 4 项环境变量全部存在时，为 Debug APK 使用固定开发者签名（仍保持 debuggable，以支持 ADB `run-as` 私有配置同步）。
 - GitHub Actions 从**仓库 Secrets** 读取 Base64 keystore 和口令，临时存放在 Runner 的受限临时文件，编译后删除；不公开签名私钥、口令或手机的飞书配置。
-- Secrets 全缺省时构建仍可运行，但标记 `EPHEMERAL_DEBUG_SIGNING`，即 **不保证能覆盖升级之前安装的 APK**。任何只配置一部分的状态均直接失败，不会悄悄换证书。
+- 主分支正式发布要求四项 Secrets 齐全，并核对 APK 证书 SHA-256 与固定签名指纹；缺失或不匹配时发布失败。PR 测试构建使用临时调试签名（`EPHEMERAL_DEBUG_SIGNING`），不保证覆盖升级。
 - `SIMAI-Android-Signing.txt` 和 Mac 的「Android 安装区域」显示固定/临时签名状态；`adb install -r` 失败不会自动卸载。无损升级要求安装前后签名兼容。
 
 ## 需要仓库管理员一次性准备（不能由公开 CI 自动发明私钥）
@@ -24,7 +24,7 @@
 | `SIMAI_ANDROID_KEY_ALIAS` | 证书 alias |
 | `SIMAI_ANDROID_KEY_PASSWORD` | 私钥口令（若与 keystore 口令相同也须配置） |
 
-完成后在 GitHub Actions 手动触发新构建，下载新 APK。新版 Mac 安装面板应显示 **固定签名构建**，发布文件 `SIMAI-Android-Signing.txt` 为 `STABLE_SECRET_SIGNING`。不配置上述 Secrets 时，新包仍为临时签名，仅适合研发。
+完成后在 GitHub Actions 手动触发新构建，下载新 APK。新版 Mac 安装面板应显示 **固定签名构建**，发布文件 `SIMAI-Android-Signing.txt` 为 `STABLE_SECRET_SIGNING`。正式发布不会在 Secrets 缺失时退回临时签名。
 
 ## 迁移限制和安全升级
 
