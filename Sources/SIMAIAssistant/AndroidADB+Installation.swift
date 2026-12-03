@@ -119,8 +119,8 @@ extension ADBInspector {
     /// Read only fixed package-version metadata; never expose phone serials.
     private static func installedVersionForSerial(executable: URL,
                                                    serial: String) -> String? {
-        switch run(executable, args: ["-s", serial, "shell", "dumpsys", "package",
-                                      "com.popowk.simai.companion"], timeout: 10) {
+        switch run(executable, args: ["-s", serial, "shell",
+              "dumpsys package com.popowk.simai.companion | grep -E '^[[:space:]]*(versionName|versionCode)=' | head -n 8"], timeout: 5) {
         case .completed(0, let raw):
             // Android's versionName and versionCode come from the APK manifest.
             guard let versionMatch = raw.range(
@@ -196,13 +196,12 @@ extension ADBInspector {
     private static func confirmedIdleForInstall(executable adb: URL, serial: String) -> Bool {
         guard case .completed(0, let text) = run(adb, args: ["-s", serial, "shell",
               "dumpsys telephony.registry | grep -E '^[[:space:]]*mCallState=[0-9]+[[:space:]]*$'"], timeout: 4) else { return false }
-        let states = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        return !states.isEmpty && states.allSatisfy { $0 == "mCallState=0" }
+        return ReceptionMaintenancePolicy.confirmedIdleRegistry(text)
     }
 
     /// Explicit one-time recovery for Android debug signing changes.
     /// This NEVER runs as a fallback from normal install, only after separate UI confirmation.
-    static func reinstallAfterSignatureChange(at selected: String?, apk: URL) -> ADBInstallOutcome {
+    static func reinstallAfterSignatureChange(at selected: String?, apk: URL, expectedSerial: String? = nil, expectedVersionCode: Int? = nil) -> ADBInstallOutcome {
         guard let adb = executable(at: selected) else {
             return .init(succeeded: false, status: "ADB 不可用")
         }
@@ -220,11 +219,12 @@ extension ADBInspector {
             return .init(succeeded: false, status: "重装要求恰好 1 台已授权手机")
         }
         let serial = authorized[0].serial
+        guard expectedSerial == nil || expectedSerial == serial else { return .init(succeeded: false, status: "目标手机已变化，取消重装") }
         guard confirmedIdleForInstall(executable: adb, serial: serial) else { return .init(succeeded: false, status: "手机通话状态未确认空闲，取消重装") }
         switch run(adb, args: ["-s", serial, "uninstall",
                                "com.popowk.simai.companion"], timeout: 30) {
         case .completed(0, let output) where output.contains("Success"):
-            return install(at: selected, apk: apk)
+            return install(at: selected, apk: apk, expectedSerial: serial, expectedVersionCode: expectedVersionCode)
         default:
             return .init(succeeded: false, status: "卸载旧测试版失败；未继续安装。请检查手机提示。")
         }
