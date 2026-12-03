@@ -200,20 +200,10 @@ struct ShizukuWiFiTransport: Sendable {
         }
     }
 
-    func inspectCompanion() async -> (version: CompanionVersionStatus, permissions: CompanionPermissions)? {
-        struct Response: Decodable {
-            let packageName: String
-            let versionName: String
-            let versionCode: Int
-            let permissions: CompanionPermissions?
-        }
+    func inspectCompanion() async -> CompanionInspectionPolicy.WiFiInspection? {
         do {
             let (status, data) = try await request("/app/version")
-            guard status == 200, data.count <= 16_384,
-                  let response = try? JSONDecoder().decode(Response.self, from: data),
-                  response.packageName == "com.popowk.simai.companion",
-                  let version = CompanionVersionStatus(name: response.versionName, code: response.versionCode) else { return nil }
-            return (version, response.permissions ?? .init())
+            return CompanionInspectionPolicy.decodeWiFi(status: status, data: data)
         } catch { return nil }
     }
 
