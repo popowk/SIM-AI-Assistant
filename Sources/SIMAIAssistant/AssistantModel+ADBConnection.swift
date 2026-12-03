@@ -105,6 +105,7 @@ extension AssistantModel {
         nextCompanionVersionCheck = .distantPast
         installedCompanionVersion = "待连接"
         companionPermissions = .init()
+        lastAndroidAnswerPermission = nil
         if let link = bridgeLink {
             let selected = selectedADBPath
             Task.detached(priority: .utility) {
@@ -121,6 +122,7 @@ extension AssistantModel {
     }
 
     func inspectBridgeHealth() {
+        guard canPerformPhoneMaintenance, !useShizukuWiFi else { return }
         guard !adbBridgeHealthChecking && !adbInstalling else { return }
         adbBridgeHealthChecking = true
         let adb = selectedADBPath
