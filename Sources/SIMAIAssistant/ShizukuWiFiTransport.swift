@@ -200,17 +200,26 @@ struct ShizukuWiFiTransport: Sendable {
         }
     }
 
-    func installedCompanionVersion() async -> (versionName: String, versionCode: Int)? {
+    func inspectCompanion() async -> (version: CompanionVersionStatus, permissions: CompanionPermissions)? {
+        struct Response: Decodable {
+            let packageName: String
+            let versionName: String
+            let versionCode: Int
+            let permissions: CompanionPermissions?
+        }
         do {
             let (status, data) = try await request("/app/version")
-            guard status == 200,
-                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  json["packageName"] as? String == "com.popowk.simai.companion",
-                  let name = json["versionName"] as? String,
-                  let code = json["versionCode"] as? Int, code > 0,
-                  name.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else { return nil }
-            return (name, code)
+            guard status == 200, data.count <= 16_384,
+                  let response = try? JSONDecoder().decode(Response.self, from: data),
+                  response.packageName == "com.popowk.simai.companion",
+                  let version = CompanionVersionStatus(name: response.versionName, code: response.versionCode) else { return nil }
+            return (version, response.permissions ?? .init())
         } catch { return nil }
+    }
+
+    func installedCompanionVersion() async -> (versionName: String, versionCode: Int)? {
+        guard let observed = await inspectCompanion() else { return nil }
+        return (observed.version.name, observed.version.code)
     }
 
     private func waitForInstalledVersion(expectedVersionCode: Int) async -> (versionName: String, versionCode: Int)? {
