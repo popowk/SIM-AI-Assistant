@@ -47,8 +47,10 @@ public struct PhoneBridgeSnapshot: Codable, Equatable {
 
     public func newEvents(after lastSequence: Int) -> [PhoneBridgeEvent] {
         guard schema == 1 else { return [] }
-        return events.filter { $0.isKnownState && $0.seq > lastSequence }
+        var seen = Set<Int>()
+        return events.filter { $0.isKnownState && $0.seq > lastSequence && $0.seq <= seq }
             .sorted { $0.seq < $1.seq }
+            .filter { seen.insert($0.seq).inserted }
     }
 }
 
@@ -61,8 +63,18 @@ public struct PhoneBridgeCursor {
 
     public init() {}
 
+    /// A rejected response must not clear retry failures or refresh the last
+    /// successful observation. Both ADB paths and Wi-Fi use this same rule.
+    public func accepts(_ snapshot: PhoneBridgeSnapshot) -> Bool {
+        snapshot.schema == 1 && snapshot.running && !snapshot.session.isEmpty &&
+        snapshot.events.count <= 64 &&
+        ["IDLE", "RINGING", "OFFHOOK"].contains(snapshot.state) &&
+        BridgeRetryPolicy.acceptsWirelessSequence(session: snapshot.session, sequence: snapshot.seq,
+            previousSession: session, previousSequence: lastSequence)
+    }
+
     public mutating func consume(_ snapshot: PhoneBridgeSnapshot) -> [PhoneBridgeEvent] {
-        guard snapshot.schema == 1, !snapshot.session.isEmpty else { return [] }
+        guard accepts(snapshot) else { return [] }
         if session != snapshot.session {
             // A first connection (or a restarted Android listener) can
             // return up to 64 historic call transitions. Establish a
