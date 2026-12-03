@@ -183,10 +183,7 @@ final class LocalCallCapture {
             revoke()
             return ("检测到停止录音或转发意愿：未保存、未转发", [:])
         }
-        gate.lock()
-        let mayPersist = allowed && !revoked
-        gate.unlock()
-        guard mayPersist else { return ("未授权或已停止：未保存、未转发", [:]) }
+        guard mayPersistAfterReview() else { return ("未授权或已停止：未保存、未转发", [:]) }
         let reviewed: [String] = (review ?? []).map { (line: String) -> String in
             let sensitive = ["验证码", "密码", "转账", "银行卡", "支付密码"].contains { line.contains($0) }
             return sensitive ? "（涉及敏感信息，已省略）" : String(line.prefix(600))
@@ -260,6 +257,11 @@ final class LocalCallCapture {
         }
         return (statuses.joined(separator: "；"), diagnosticMetrics)
     }
+    private func mayPersistAfterReview() -> Bool {
+        gate.lock(); defer { gate.unlock() }
+        return allowed && !revoked
+    }
+
     private func take(endedAt: TimeInterval) -> (Data, Data, [String], [String: Any], (caller: Int, assistant: Int), [RecordingAudioSegment])? {
         gate.lock(); defer { gate.unlock() }
         guard !finalized else { return nil }
