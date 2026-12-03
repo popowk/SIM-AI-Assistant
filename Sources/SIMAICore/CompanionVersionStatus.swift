@@ -48,6 +48,13 @@ public enum ReceptionMaintenancePolicy {
 
     /// A restart requires a recently observed idle phone when live monitoring
     /// is enabled. Unknown, disconnected and stale states are not idle.
+    public static func confirmedIdleRegistry(_ dump: String) -> Bool {
+        let states = dump.split(whereSeparator: \.isNewline).map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return !states.isEmpty && states.allSatisfy { $0 == "mCallState=0" }
+    }
+
     public static func permitsReplacement(
         monitoring: Bool, state: String, connected: Bool, snapshotAge: TimeInterval?
     ) -> Bool {
@@ -80,10 +87,10 @@ public struct CompanionPermissions: Codable, Equatable, Sendable {
         let permissions: [(String, Bool?)] = [
             ("电话状态", phoneState), ("接听", answerCalls), ("短信", receiveSMS),
             ("通知", notifications), ("电池白名单", batteryExempt)
-        ] + (wifi ? [("Shizuku", shizukuAuthorized)] : [])
-        let confirmed = permissions.filter { $0.1 == true }.map(\.0)
-        let missing = permissions.filter { $0.1 == false }.map(\.0)
-        let unknown = permissions.filter { $0.1 == nil }.map(\.0)
+        ] + (wifi ? [("Shizuku 就绪", shizukuAuthorized)] : [])
+        let confirmed = permissions.filter { $0.1 == true }.map { $0.0 }
+        let missing = permissions.filter { $0.1 == false }.map { $0.0 }
+        let unknown = permissions.filter { $0.1 == nil }.map { $0.0 }
         if confirmed.count == permissions.count { return "权限检查：全部已确认" }
         var fields: [String] = []
         if !confirmed.isEmpty { fields.append("已确认：" + confirmed.joined(separator: "、")) }
