@@ -179,7 +179,11 @@ struct DashboardView: View {
                     }
                 }.pickerStyle(.segmented)
                     .disabled(callBusy)
-                    .help("仅自动接听的通话生效")
+                    .help("仅自动接听生效。本地接待使用所选秒数；GPT 接待首次有效回复后才计时，至少连续静默 15 秒。关闭对两种接待均生效。")
+                if !model.localReceptionEnabled && model.silenceHangupSeconds > 0 {
+                    Text("GPT：首次有效回复后，双向静默至少 15 秒才挂机")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 DisclosureGroup((model.localReceptionEnabled || model.localFallbackEnabled) && !model.localSpeechApproved
                                 ? "接待设置 · 待审核话术" : "接待设置", isExpanded: $showReceptionSettings) {
                 if model.localReceptionEnabled || model.localFallbackEnabled || model.gptCaptureEnabled {
