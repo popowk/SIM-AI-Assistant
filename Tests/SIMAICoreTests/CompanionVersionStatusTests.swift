@@ -40,4 +40,48 @@ final class CompanionVersionStatusTests: XCTestCase {
         XCTAssertFalse(ReceptionMaintenancePolicy.permitsReplacement(monitoring: true, state: "IDLE", connected: false, snapshotAge: 1))
         XCTAssertFalse(ReceptionMaintenancePolicy.permitsReplacement(monitoring: true, state: "IDLE", connected: true, snapshotAge: nil))
     }
+
+    func testUSBPermissionInspectionUsesCurrentUserAndUnknown() {
+        let dump = """
+          User 0: installed=true
+            android.permission.READ_PHONE_STATE: granted=true
+            android.permission.ANSWER_PHONE_CALLS: granted=false
+            android.permission.RECEIVE_SMS: granted=true
+          User 10: installed=true
+            android.permission.READ_PHONE_STATE: granted=false
+            android.permission.ANSWER_PHONE_CALLS: granted=true
+        """
+        let result = CompanionPermissions.fromADBDump(dump, user: 0, batteryExempt: true)
+        XCTAssertEqual(result.phoneState, true)
+        XCTAssertEqual(result.answerCalls, false)
+        XCTAssertEqual(result.receiveSMS, true)
+        XCTAssertNil(result.notifications)
+        XCTAssertEqual(result.batteryExempt, true)
+        XCTAssertTrue(result.summary(wifi: false).contains("未满足：接听"))
+        XCTAssertTrue(result.summary(wifi: false).contains("未知：通知"))
+        XCTAssertFalse(result.summary(wifi: false).contains("Shizuku"))
+    }
+
+    func testWiFiPermissionFieldsRemainOptionalForOlderAPK() throws {
+        let old = try JSONDecoder().decode(CompanionPermissions.self, from: Data("{}".utf8))
+        XCTAssertNil(old.answerCalls)
+        XCTAssertTrue(old.summary(wifi: true).contains("未知"))
+        let partial = try JSONDecoder().decode(CompanionPermissions.self,
+            from: Data(#"{"phoneState":true,"answerCalls":false,"shizukuAuthorized":true}"#.utf8))
+        XCTAssertTrue(partial.summary(wifi: true).contains("未满足：接听"))
+        XCTAssertTrue(partial.summary(wifi: true).contains("Shizuku 就绪"))
+        XCTAssertNil(partial.receiveSMS)
+        let complete = CompanionPermissions(phoneState: true, answerCalls: true, receiveSMS: true,
+            notifications: true, batteryExempt: true, shizukuAuthorized: true)
+        XCTAssertEqual(complete.summary(wifi: true), "权限检查：全部已确认")
+    }
+
+    func testUSBRequiresEveryReportedCallStateIdle() {
+        XCTAssertTrue(ReceptionMaintenancePolicy.confirmedIdleRegistry(" mCallState=0\n mCallState=0"))
+        XCTAssertFalse(ReceptionMaintenancePolicy.confirmedIdleRegistry("mCallState=0\nmCallState=1"))
+        XCTAssertFalse(ReceptionMaintenancePolicy.confirmedIdleRegistry("mCallState=2"))
+        XCTAssertFalse(ReceptionMaintenancePolicy.confirmedIdleRegistry(""))
+        XCTAssertFalse(ReceptionMaintenancePolicy.confirmedIdleRegistry("Permission Denial"))
+    }
+
 }
