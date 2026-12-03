@@ -60,6 +60,7 @@ public struct PhoneBridgeSnapshot: Codable, Equatable {
 public struct PhoneBridgeCursor {
     public private(set) var session: String = ""
     public private(set) var lastSequence: Int = 0
+    public private(set) var lastUpdatedAt: Int64?
 
     public init() {}
 
@@ -73,6 +74,15 @@ public struct PhoneBridgeCursor {
             previousSession: session, previousSequence: lastSequence)
     }
 
+    /// Re-reading an unchanged private file is not a new phone observation.
+    /// Establish a baseline after a monitor restart before trusting advancement.
+    public func advancesHeartbeat(_ snapshot: PhoneBridgeSnapshot) -> Bool {
+        guard accepts(snapshot), session == snapshot.session,
+              let previous = lastUpdatedAt, let next = snapshot.updatedAt,
+              previous > 0, next > previous else { return false }
+        return true
+    }
+
     public mutating func consume(_ snapshot: PhoneBridgeSnapshot) -> [PhoneBridgeEvent] {
         guard accepts(snapshot) else { return [] }
         if session != snapshot.session {
@@ -82,8 +92,10 @@ public struct PhoneBridgeCursor {
             // The current snapshot.state is still handled separately by Mac.
             session = snapshot.session
             lastSequence = snapshot.seq
+            lastUpdatedAt = snapshot.updatedAt
             return []
         }
+        if let stamp = snapshot.updatedAt, stamp > (lastUpdatedAt ?? 0) { lastUpdatedAt = stamp }
         let fresh = snapshot.newEvents(after: lastSequence)
         lastSequence = max(lastSequence, snapshot.seq)
         return fresh
