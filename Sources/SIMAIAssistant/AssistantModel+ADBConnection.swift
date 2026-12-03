@@ -107,6 +107,7 @@ extension AssistantModel {
 
     func closeLiveBridge() {
         liveBridgeLastSync = nil
+        lastAdvancingPhoneObservation = nil
         companionVersionRequestID = nil
         nextCompanionVersionCheck = .distantPast
         installedCompanionVersion = "待连接"
