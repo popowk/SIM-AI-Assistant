@@ -501,6 +501,10 @@ struct DashboardView: View {
                           (model.useShizukuWiFi ? !model.wifiDirectActive : !model.adbWasAuthorized))
             }
             .font(.caption).foregroundStyle(.secondary)
+            if model.lastAndroidAnswerPermission == false && model.connectionTransport != "DISCONNECTED" {
+                Text("手机系统接听权限未授权；Shizuku 接听能力需单独确认")
+                    .font(.caption).foregroundStyle(.orange)
+            }
             if (model.useShizukuWiFi ? model.wifiDirectActive : model.adbWasAuthorized),
                model.installedCompanionVersion != "未安装" {
                 Text(model.companionPermissions.summary(wifi: model.useShizukuWiFi))
