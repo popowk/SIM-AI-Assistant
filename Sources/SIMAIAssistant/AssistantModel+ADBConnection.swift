@@ -101,7 +101,6 @@ extension AssistantModel {
         companionVersionRequestID = nil
         nextCompanionVersionCheck = .distantPast
         installedCompanionVersion = "待连接"
-        apkInstallStatus = ""
         if let link = bridgeLink {
             let selected = selectedADBPath
             Task.detached(priority: .utility) {
