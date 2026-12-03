@@ -13,7 +13,7 @@ extension AssistantModel {
               let text = try? String(contentsOf: path, encoding: .utf8)
                     .trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty else { return "版本未知（安装包未带版本元数据）" }
-        return text
+        return text.replacingOccurrences(of: "versionCode ", with: "Build ")
     }
 
     var embeddedAPKVersionCode: Int? {
@@ -68,7 +68,11 @@ extension AssistantModel {
                 self.lastADBScanAt = Date()
                 self.adbWasAuthorized = result.authorized == 1
                 if result.authorized == 1 { self.inspectInstalledCompanionVersion() }
-                else { self.installedCompanionVersion = "待连接" }
+                else {
+                    self.companionVersionRequestID = nil
+                    self.nextCompanionVersionCheck = .distantPast
+                    self.installedCompanionVersion = "待连接"
+                }
                 self.adbScanSignature = "\(result.installed)/\(result.authorized)/\(result.unauthorized)/\(result.offline)/\(description)"
                 self.nextADBScanAt = Date().addingTimeInterval(
                     self.bridgeLink == nil ? (result.offline > 0 ? 1.0 : 2.5) :
