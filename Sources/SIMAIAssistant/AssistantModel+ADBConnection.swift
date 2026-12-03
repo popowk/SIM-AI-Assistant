@@ -6,6 +6,7 @@ import SIMAICore
 @MainActor
 extension AssistantModel {
     func setAutoADBDetectionEnabled(_ enabled: Bool) {
+        guard canPerformPhoneMaintenance else { return }
         autoADBDetectionEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "SIMAI_AUTO_ADB")
         if enabled {
@@ -72,6 +73,7 @@ extension AssistantModel {
                     self.companionVersionRequestID = nil
                     self.nextCompanionVersionCheck = .distantPast
                     self.installedCompanionVersion = "待连接"
+                    self.companionPermissions = .init()
                 }
                 if stableConnected && self.liveSyncEnabled && self.bridgeLink == nil {
                     self.resetBridgeRetry()
@@ -84,6 +86,7 @@ extension AssistantModel {
     }
 
     func setLiveSyncEnabled(_ value: Bool) {
+        guard canPerformPhoneMaintenance else { return }
         liveSyncEnabled = value
         UserDefaults.standard.set(value, forKey: "SIMAI_LIVE_SYNC")
         if value {
@@ -101,6 +104,7 @@ extension AssistantModel {
         companionVersionRequestID = nil
         nextCompanionVersionCheck = .distantPast
         installedCompanionVersion = "待连接"
+        companionPermissions = .init()
         if let link = bridgeLink {
             let selected = selectedADBPath
             Task.detached(priority: .utility) {
