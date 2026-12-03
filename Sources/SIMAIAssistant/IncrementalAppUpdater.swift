@@ -169,19 +169,44 @@ enum IncrementalAppUpdater {
         throw lastError
     }
 
-    static func prepare() async throws -> Prepared? {
+    struct Progress: Sendable {
+        var version: String = ""
+        var totalBytes: Int?
+        var downloadedBytes: Int = 0
+        var stage: String
+    }
+
+    static func prepare(progress: @escaping @Sendable (Progress) async -> Void = { _ in }) async throws -> Prepared? {
         let fm = FileManager.default
         let original = Bundle.main.bundleURL.standardizedFileURL
         guard Bundle.main.bundleIdentifier == "com.simai.assistant",
               let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
               let current = Int(build), current > 0 else { throw AppUpdateFailure.invalidInstall }
+        await progress(.init(stage: "正在检查发行版本…"))
         guard let manifest = try await latestManifest(current: current) else { return nil }
+        try Task.checkCancellation()
+        let version = "v\(manifest.version) (Build \(manifest.build))"
+        await progress(.init(version: version, stage: "正在计算增量下载大小…"))
         guard original.pathExtension == "app",
               original.resolvingSymlinksInPath().path == original.path,
               !original.path.contains("/AppTranslocation/"),
               fm.isWritableFile(atPath: original.deletingLastPathComponent().path),
               fm.isWritableFile(atPath: original.path) else { throw AppUpdateFailure.invalidInstall }
 
+        // Scan once for reusable content. A duplicate hash can be reused from
+        // any validated destination path in the original bundle.
+        var reusable: [String: URL] = [:]
+        for entry in manifest.entries where entry.kind == "file" {
+            try Task.checkCancellation()
+            guard let hash = entry.sha256, let length = entry.size, reusable[hash] == nil else { continue }
+            let old = original.appendingPathComponent(entry.path)
+            if old.resolvingSymlinksInPath().path == old.path && sameFile(old, size: length, hash: hash) {
+                reusable[hash] = old
+            }
+        }
+        let totalBytes = manifest.requiredDownloadBytes(reusableHashes: Set(reusable.keys))
+        await progress(.init(version: version, totalBytes: totalBytes, stage: "准备增量更新…"))
+        try Task.checkCancellation()
         let workspace = original.deletingLastPathComponent().appendingPathComponent(".SIMAI-update-" + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: workspace, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         let candidate = workspace.appendingPathComponent("New.app", isDirectory: true)
@@ -199,18 +224,21 @@ enum IncrementalAppUpdater {
             }
             let destination = candidate.appendingPathComponent(entry.path)
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let currentFile = original.appendingPathComponent(entry.path)
             // Never follow old-bundle symlinks to copy data outside the app.
             if let verified = verifiedFiles[hash] {
                 try fm.copyItem(at: verified, to: destination)
-            } else if currentFile.resolvingSymlinksInPath().path == currentFile.path && sameFile(currentFile, size: length, hash: hash) {
+            } else if let currentFile = reusable[hash] {
                 try fm.copyItem(at: currentFile, to: destination)
             } else {
+                await progress(.init(version: version, totalBytes: totalBytes, downloadedBytes: bytes,
+                                     stage: "正在下载增量文件…"))
                 let downloaded = try await fetch("SIMAI-file-" + hash + ".bin")
                 defer { try? fm.removeItem(at: downloaded) }
                 guard sameFile(downloaded, size: length, hash: hash) else { throw AppUpdateFailure.invalidFile }
                 try fm.copyItem(at: downloaded, to: destination)
                 count += 1; bytes += length
+                await progress(.init(version: version, totalBytes: totalBytes, downloadedBytes: bytes,
+                                     stage: "已下载并校验增量文件"))
             }
             try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: destination.path)
             guard sameFile(destination, size: length, hash: hash) else { throw AppUpdateFailure.invalidFile }
@@ -228,15 +256,19 @@ enum IncrementalAppUpdater {
               plist["CFBundleShortVersionString"] as? String == manifest.version,
               plist["CFBundleVersion"] as? String == String(manifest.build),
               plist["CFBundleExecutable"] as? String == "SIMAIAssistant" else { throw AppUpdateFailure.invalidManifest }
+        try Task.checkCancellation()
+        await progress(.init(version: version, totalBytes: totalBytes, downloadedBytes: bytes, stage: "正在校验完整应用签名…"))
         let verify = Process()
         verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
         verify.arguments = ["--verify", "--deep", "--strict", candidate.path]
         verify.standardOutput = FileHandle.nullDevice; verify.standardError = FileHandle.nullDevice
         try verify.run(); verify.waitUntilExit()
         guard verify.terminationStatus == 0 else { throw AppUpdateFailure.invalidSignature }
+        try Task.checkCancellation()
         let marker = UpdateBackupMaintenance.Marker(originalPath: original.path, previousBuild: current,
             installedBuild: manifest.build, created: Date())
         try JSONEncoder().encode(marker).write(to: workspace.appendingPathComponent("owner.json"), options: .atomic)
+        try Task.checkCancellation()
         keep = true
         return Prepared(original: original, workspace: workspace, candidate: candidate,
                         downloadedFiles: count, downloadedBytes: bytes)

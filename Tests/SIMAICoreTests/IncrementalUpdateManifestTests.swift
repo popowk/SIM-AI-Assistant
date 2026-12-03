@@ -35,4 +35,16 @@ final class IncrementalUpdateManifestTests: XCTestCase {
         XCTAssertFalse(try manifest(extra: [["path": "Contents/link", "kind": "symlink", "target": "../outside"]]).isValid)
         XCTAssertFalse(try manifest(extra: [["path": "Contents/Info.plist/child", "kind": "file", "sha256": String(repeating: "a", count: 64), "size": 1, "mode": 420]]).isValid)
     }
+    func testIncrementalDownloadSizeCountsUniqueContent() throws {
+        let a = String(repeating: "a", count: 64)
+        let b = String(repeating: "b", count: 64)
+        let m = try manifest(extra: [
+            ["path": "Contents/Resources/one", "kind": "file", "sha256": b, "size": 20, "mode": 420],
+            ["path": "Contents/Resources/two", "kind": "file", "sha256": b, "size": 20, "mode": 420]
+        ])
+        XCTAssertEqual(m.requiredDownloadBytes(reusableHashes: []), 32)
+        XCTAssertEqual(m.requiredDownloadBytes(reusableHashes: [a]), 20)
+        XCTAssertEqual(m.requiredDownloadBytes(reusableHashes: [a, b]), 0)
+    }
+
 }

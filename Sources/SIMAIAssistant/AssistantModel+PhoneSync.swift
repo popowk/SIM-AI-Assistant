@@ -122,9 +122,14 @@ extension AssistantModel {
         let priorSession = bridgeCursor.session
         let received = bridgeCursor.consume(snapshot)
         if priorSession != bridgeCursor.session {
+            lastAndroidAnswerPermission = nil
             liveCallEvents.removeAll()
             log(.info, .call, "Android 电话状态桥接会话已建立",
                 details: ["bridgeSchema": "1", "newSession": "true"])
+        }
+        if snapshot.state == "RINGING" || snapshot.state == "OFFHOOK" ||
+            received.contains(where: { $0.state == "RINGING" || $0.state == "OFFHOOK" }) {
+            cancelAppUpdateForCall()
         }
         for event in received {
             let displayTime = Date(timeIntervalSince1970: Double(event.at) / 1000)
@@ -288,7 +293,13 @@ extension AssistantModel {
         startupBridgeGraceUntil = .distantPast
         let bridgeStatus: String
         if source == "WIFI_DIRECT" {
-            bridgeStatus = shizukuAudioReady ? "Shizuku 安全 Wi-Fi · 状态与音频就绪" : "Shizuku 安全 Wi-Fi · 音频服务等待中"
+            if !isShizukuReady {
+                bridgeStatus = "Shizuku 安全 Wi-Fi 已连接 · Shizuku 未就绪"
+            } else if !shizukuAudioReady {
+                bridgeStatus = "Shizuku 安全 Wi-Fi 已连接 · 音频未就绪"
+            } else {
+                bridgeStatus = "Shizuku 安全 Wi-Fi 已连接 · 音频就绪"
+            }
         } else if source == "ADB_HTTP" {
             bridgeStatus = "已连接 · USB ADB HTTP 自动同步"
         } else {
@@ -300,6 +311,7 @@ extension AssistantModel {
             companionVersionRequestID = nil
             nextCompanionVersionCheck = .distantPast
             installedCompanionVersion = "待查询"
+            companionPermissions = .init()
         }
         if snapshot.state == "IDLE" { inspectInstalledCompanionVersion(force: false) }
     }
@@ -388,8 +400,13 @@ extension AssistantModel {
                     self.bridgeRetryAfter = Date().addingTimeInterval(
                         BridgeRetryPolicy.wirelessDelay(after: self.consecutivePollFailures))
                     self.wifiDirectActive = false; self.shizukuAudioReady = false; self.isShizukuReady = false
+                    self.companionVersionRequestID = nil
+                    self.nextCompanionVersionCheck = .distantPast
+                    self.installedCompanionVersion = "待连接"
+                    self.companionPermissions = .init()
+                    self.lastAndroidAnswerPermission = nil
                     let reason = (error as? WiFiControlError)?.rawValue ?? "HTTP_OR_SNAPSHOT"
-                    self.liveBridgeStatus = (error as? WiFiControlError)?.errorDescription ?? "无线状态同步失败，请检查手机服务"
+                    self.liveBridgeStatus = "正在重连 · " + ((error as? WiFiControlError)?.errorDescription ?? "无线状态同步失败，请检查手机服务")
                     if self.consecutivePollFailures == 1 || self.consecutivePollFailures % 15 == 0 {
                         self.log(.warn, .call, "Shizuku Wi-Fi 状态连接失败", details: ["diagnosis": reason])
                     }
@@ -523,6 +540,7 @@ extension AssistantModel {
     }
 
     func testWiFiConnection() {
+        guard canPerformPhoneMaintenance else { return }
         guard useShizukuWiFi else { wifiPingStatus = "当前使用 ADB；请选择 Shizuku Wi-Fi 模式"; return }
         guard !wifiPingTesting, let transport = shizukuTransport else {
             wifiPingStatus = "等待自动发现及首次 ADB 信任"; return
@@ -559,6 +577,7 @@ extension AssistantModel {
     }
 
     func launchShizukuOnPhone() {
+        guard canPerformPhoneMaintenance else { return }
         guard !shizukuLaunching, !liveVoiceActive, !liveVoiceStarting,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         shizukuLaunching = true
@@ -579,6 +598,7 @@ extension AssistantModel {
     }
 
     func restartADB() {
+        guard canPerformPhoneMaintenance, !useShizukuWiFi else { return }
         log(.info, .system, "正在重启 ADB 守护进程以清理冲突……")
         let path = selectedADBPath
         resetBridgeRetry()

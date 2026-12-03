@@ -49,8 +49,48 @@ extension AssistantModel {
             atPath: bundle.appendingPathComponent("SIMAI-Companion.apk").path)
     }
 
+    var canPerformPhoneMaintenance: Bool {
+        ReceptionMaintenancePolicy.permitsCallSensitiveOperation(
+            state: livePhoneState, audioActive: liveVoiceActive, audioStarting: liveVoiceStarting,
+            answering: answerCallBusy, installing: adbInstalling, updating: appUpdating)
+            && !wifiTrustImporting && !webhookSyncBusy
+    }
+
+    var companionAction: CompanionVersionStatus.Action {
+        guard useShizukuWiFi ? wifiDirectActive : adbWasAuthorized else { return .unknown }
+        return CompanionVersionStatus.action(installed: CompanionVersionStatus.parseLabel(installedCompanionVersion),
+            absent: installedCompanionVersion == "未安装", bundledCode: embeddedAPKVersionCode)
+    }
+
+    var companionActionTitle: String {
+        if adbInstalling { return "安装/更新中…" }
+        switch companionAction {
+        case .install: return "安装 APK"
+        case .update: return "更新 APK"
+        case .current: return "已是内置版本"
+        case .newer: return "手机版本较新"
+        case .unknown: return "检查 APK 版本"
+        }
+    }
+
+    var canUseCompanionAction: Bool {
+        guard canPerformPhoneMaintenance, embeddedAPKAvailable,
+              useShizukuWiFi ? wifiDirectActive : adbWasAuthorized else { return false }
+        switch companionAction {
+        case .current, .newer: return false
+        case .unknown: return companionVersionRequestID == nil
+        default: return !useShizukuWiFi || livePhoneState == "IDLE"
+        }
+    }
+
+    func performCompanionAction() {
+        guard canUseCompanionAction else { return }
+        if companionAction == .unknown { inspectInstalledCompanionVersion(); return }
+        installAndroidCompanion()
+    }
+
     func inspectADB() {
-        guard !adbChecking else { return }
+        guard !adbChecking, !useShizukuWiFi, canPerformPhoneMaintenance else { return }
         adbChecking = true
         adbStatus = "检测 ADB 中……"
         let selectedPath = selectedADBPath
@@ -72,6 +112,7 @@ extension AssistantModel {
                     self.companionVersionRequestID = nil
                     self.nextCompanionVersionCheck = .distantPast
                     self.installedCompanionVersion = "待连接"
+                    self.companionPermissions = .init()
                 }
                 self.adbScanSignature = "\(result.installed)/\(result.authorized)/\(result.unauthorized)/\(result.offline)/\(description)"
                 self.nextADBScanAt = Date().addingTimeInterval(
@@ -112,16 +153,21 @@ extension AssistantModel {
         nextCompanionVersionCheck = Date().addingTimeInterval(60)
         Task { [weak self] in
             let version: String
+            let permissions: CompanionPermissions
             if let transport {
-                if let installed = await transport.installedCompanionVersion() {
-                    version = "v\(installed.versionName) (Build \(installed.versionCode))"
+                if let observed = await transport.inspectCompanion() {
+                    version = observed.version.label
+                    permissions = observed.permissions
                 } else {
                     version = "版本未确认"
+                    permissions = .init()
                 }
             } else {
-                version = await Task.detached(priority: .utility) {
-                    ADBInspector.installedCompanionVersion(at: adb, expectedSerial: serial)
+                let inspected = await Task.detached(priority: .utility) {
+                    ADBInspector.inspectCompanion(at: adb, expectedSerial: serial)
                 }.value
+                version = inspected.0
+                permissions = inspected.1
             }
             guard let self, self.companionVersionRequestID == requestID else { return }
             defer { self.companionVersionRequestID = nil }
@@ -131,6 +177,7 @@ extension AssistantModel {
                   self.selectedADBPath == adb,
                   wifi ? self.wifiDirectActive : self.adbWasAuthorized else { return }
             if self.installedCompanionVersion != version { self.installedCompanionVersion = version }
+            if self.companionPermissions != permissions { self.companionPermissions = permissions }
             if !version.hasPrefix("v") {
                 self.nextCompanionVersionCheck = Date().addingTimeInterval(15)
             }
@@ -138,6 +185,7 @@ extension AssistantModel {
     }
 
     func selectADB() {
+        guard canPerformPhoneMaintenance else { return }
         let panel = NSOpenPanel()
         panel.title = "选择 Android SDK platform-tools 文件夹中的 adb"
         panel.message = "请选中 adb 可执行文件，而不是文件夹。路径只保存在本机偏好设置中。"
@@ -147,6 +195,7 @@ extension AssistantModel {
         panel.showsHiddenFiles = true
         panel.prompt = "使用此 adb"
         if panel.runModal() == .OK, let url = panel.url {
+            guard canPerformPhoneMaintenance else { return }
             guard url.lastPathComponent == "adb",
                   FileManager.default.isExecutableFile(atPath: url.path) else {
                 alertText = "所选文件必须是可执行的 adb，请选择 platform-tools/adb。"
@@ -166,6 +215,7 @@ extension AssistantModel {
     }
 
     func resetADBSelection() {
+        guard canPerformPhoneMaintenance else { return }
         closeLiveBridge()
         resetBridgeRetry()
         adbScanGeneration += 1
@@ -179,6 +229,7 @@ extension AssistantModel {
     }
 
     func openPhonePermissionSettings() {
+        guard canPerformPhoneMaintenance, !useShizukuWiFi else { return }
         let path = selectedADBPath
         Task.detached(priority: .utility) { [weak self] in
             let outcome = ADBInspector.openCompanionSettings(at: path)
@@ -193,6 +244,7 @@ extension AssistantModel {
     }
 
     func installAndroidCompanion() {
+        guard canPerformPhoneMaintenance, companionAction == .install || companionAction == .update else { return }
         guard !adbInstalling, !appUpdating, !webhookSyncBusy, !webhookDrainBusy,
               !phoneDiagnosticsCollecting, !wifiTrustImporting,
               !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
@@ -234,6 +286,7 @@ extension AssistantModel {
                     outcome.succeeded ? "Shizuku Wi-Fi APK 更新已确认" : "Shizuku Wi-Fi APK 更新未确认",
                     details: ["success": String(outcome.succeeded),
                               "transport": "PINNED_TLS_SHIZUKU"])
+                if !outcome.didInstall { self.inspectInstalledCompanionVersion() }
                 if outcome.didInstall {
                     // App replacement may restart the Android listener. Keep
                     // the paired TLS credentials; only re-discover the same phone.
@@ -250,6 +303,8 @@ extension AssistantModel {
             return
         }
 
+        let expectedSerial = bridgeLink?.serial
+        guard let expectedVersionCode = embeddedAPKVersionCode else { return }
         pendingWebhookRestore = nil
         closeLiveBridge()
         // USB / wireless ADB remains the compatibility installer. The
@@ -261,12 +316,12 @@ extension AssistantModel {
             details: ["bundleVersion": embeddedAPKVersionLabel,
                       "scope": "PHONE_STATUS_AND_ANSWER_HANGUP"])
         Task.detached(priority: .userInitiated) { [weak self] in
-            let outcome = ADBInspector.install(at: adb, apk: resource)
+            let outcome = ADBInspector.install(at: adb, apk: resource, expectedSerial: expectedSerial, expectedVersionCode: expectedVersionCode)
             await MainActor.run {
                 guard let self else { return }
                 self.adbInstalling = false
                 self.apkInstallStatus = outcome.status
-                if outcome.succeeded { self.inspectInstalledCompanionVersion() }
+                self.inspectInstalledCompanionVersion()
                 self.log(outcome.succeeded ? .info : .warn, .system,
                     outcome.succeeded ? "Android APK 安装成功" : "Android APK 安装失败",
                     details: ["success": "\(outcome.succeeded)",
@@ -282,6 +337,7 @@ extension AssistantModel {
     }
 
     func reinstallAndroidCompanionAfterConfirmation() {
+        guard canPerformPhoneMaintenance, !useShizukuWiFi else { return }
         guard !adbInstalling, !appUpdating, !webhookSyncBusy, !wifiTrustImporting, !liveVoiceActive, !liveVoiceStarting,
               !answerCallBusy, livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         guard let apk = Bundle.main.resourceURL?.appendingPathComponent("SIMAI-Companion.apk"),
@@ -289,13 +345,15 @@ extension AssistantModel {
             alertText = "未找到内置 APK"
             return
         }
+        let expectedSerial = bridgeLink?.serial
+        guard let expectedVersionCode = embeddedAPKVersionCode else { return }
         pendingWebhookRestore = nil
         closeLiveBridge()
         adbInstalling = true
         apkInstallStatus = "已确认清空旧版数据，正在重装；如有系统提示请在手机上确认……"
         let adbPath = selectedADBPath
         Task.detached(priority: .userInitiated) { [weak self] in
-            let outcome = ADBInspector.reinstallAfterSignatureChange(at: adbPath, apk: apk)
+            let outcome = ADBInspector.reinstallAfterSignatureChange(at: adbPath, apk: apk, expectedSerial: expectedSerial, expectedVersionCode: expectedVersionCode)
             await MainActor.run {
                 guard let self else { return }
                 self.adbInstalling = false

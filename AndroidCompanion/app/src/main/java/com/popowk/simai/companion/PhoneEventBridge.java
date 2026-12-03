@@ -546,6 +546,20 @@ final class PhoneEventBridge {
                 version.put("versionCode", ShizukuApkInstaller.versionCode(info));
                 version.put("installInProgress", apkInstallInProgress);
                 version.put("shizukuReady", ShizukuTelephonyBridge.isReady());
+                JSONObject permissions = new JSONObject();
+                permissions.put("phoneState", context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE)
+                        == PackageManager.PERMISSION_GRANTED);
+                permissions.put("answerCalls", context.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS)
+                        == PackageManager.PERMISSION_GRANTED);
+                permissions.put("receiveSMS", context.checkSelfPermission(Manifest.permission.RECEIVE_SMS)
+                        == PackageManager.PERMISSION_GRANTED);
+                android.app.NotificationManager notifications = (android.app.NotificationManager)
+                        context.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (notifications != null) permissions.put("notifications", notifications.areNotificationsEnabled());
+                android.os.PowerManager power = (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
+                if (power != null) permissions.put("batteryExempt", power.isIgnoringBatteryOptimizations(context.getPackageName()));
+                permissions.put("shizukuAuthorized", ShizukuTelephonyBridge.isReady());
+                version.put("permissions", permissions);
                 reply(client, 200, version.toString());
             } catch (Exception unavailable) {
                 reply(client, 503, "{\"error\":\"version_unavailable\"}");

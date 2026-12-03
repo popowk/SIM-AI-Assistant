@@ -1,0 +1,87 @@
+import XCTest
+@testable import SIMAICore
+
+final class CompanionVersionStatusTests: XCTestCase {
+    func testCompareBuildNotVersionString() {
+        let old = CompanionVersionStatus(name: "0.3.99", code: 53)
+        let current = CompanionVersionStatus(name: "0.3.49", code: 54)
+        let newer = CompanionVersionStatus(name: "0.3.1", code: 55)
+        XCTAssertEqual(CompanionVersionStatus.action(installed: old, absent: false, bundledCode: 54), .update)
+        XCTAssertEqual(CompanionVersionStatus.action(installed: current, absent: false, bundledCode: 54), .current)
+        XCTAssertEqual(CompanionVersionStatus.action(installed: newer, absent: false, bundledCode: 54), .newer)
+        XCTAssertEqual(CompanionVersionStatus.parseLabel("v0.3.49 (Build 54)"), current)
+    }
+
+    func testUnknownIsNotAbsent() {
+        XCTAssertNil(CompanionVersionStatus.parseLabel("版本未确认"))
+        XCTAssertNil(CompanionVersionStatus.parseLabel("v0.3.49 (Build ?)"))
+        XCTAssertEqual(CompanionVersionStatus.action(installed: nil, absent: false, bundledCode: 54), .unknown)
+        XCTAssertEqual(CompanionVersionStatus.action(installed: nil, absent: true, bundledCode: 54), .install)
+        XCTAssertEqual(CompanionVersionStatus.action(installed: nil, absent: true, bundledCode: nil), .unknown)
+    }
+
+    func testCallAndUpdateMutualExclusion() {
+        for state in ["RINGING", "OFFHOOK"] {
+            XCTAssertFalse(ReceptionMaintenancePolicy.permitsCallSensitiveOperation(state: state, audioActive: false, audioStarting: false, answering: false, installing: false, updating: false))
+        }
+        XCTAssertTrue(ReceptionMaintenancePolicy.permitsCallSensitiveOperation(state: "IDLE", audioActive: false, audioStarting: false, answering: false, installing: false, updating: false))
+        XCTAssertFalse(ReceptionMaintenancePolicy.permitsCallSensitiveOperation(state: "IDLE", audioActive: false, audioStarting: false, answering: false, installing: false, updating: true))
+        XCTAssertFalse(ReceptionMaintenancePolicy.permitsCallSensitiveOperation(state: "IDLE", audioActive: false, audioStarting: true, answering: false, installing: false, updating: false))
+        XCTAssertFalse(ReceptionMaintenancePolicy.permitsCallSensitiveOperation(state: "IDLE", audioActive: false, audioStarting: false, answering: true, installing: false, updating: false))
+        XCTAssertFalse(ReceptionMaintenancePolicy.permitsCallSensitiveOperation(state: "IDLE", audioActive: false, audioStarting: false, answering: false, installing: true, updating: false))
+    }
+
+    func testReplacementRequiresFreshIdleDuringMonitoring() {
+        XCTAssertTrue(ReceptionMaintenancePolicy.permitsReplacement(monitoring: true, state: "IDLE", connected: true, snapshotAge: 1))
+        for state in ["RINGING", "OFFHOOK", "未连接"] {
+            XCTAssertFalse(ReceptionMaintenancePolicy.permitsReplacement(monitoring: true, state: state, connected: true, snapshotAge: 1))
+        }
+        XCTAssertFalse(ReceptionMaintenancePolicy.permitsReplacement(monitoring: true, state: "IDLE", connected: true, snapshotAge: 4))
+        XCTAssertFalse(ReceptionMaintenancePolicy.permitsReplacement(monitoring: true, state: "IDLE", connected: false, snapshotAge: 1))
+        XCTAssertFalse(ReceptionMaintenancePolicy.permitsReplacement(monitoring: true, state: "IDLE", connected: true, snapshotAge: nil))
+    }
+
+    func testUSBPermissionInspectionUsesCurrentUserAndUnknown() {
+        let dump = """
+          User 0: installed=true
+            android.permission.READ_PHONE_STATE: granted=true
+            android.permission.ANSWER_PHONE_CALLS: granted=false
+            android.permission.RECEIVE_SMS: granted=true
+          User 10: installed=true
+            android.permission.READ_PHONE_STATE: granted=false
+            android.permission.ANSWER_PHONE_CALLS: granted=true
+        """
+        let result = CompanionPermissions.fromADBDump(dump, user: 0, batteryExempt: true)
+        XCTAssertEqual(result.phoneState, true)
+        XCTAssertEqual(result.answerCalls, false)
+        XCTAssertEqual(result.receiveSMS, true)
+        XCTAssertNil(result.notifications)
+        XCTAssertEqual(result.batteryExempt, true)
+        XCTAssertTrue(result.summary(wifi: false).contains("未满足：接听"))
+        XCTAssertTrue(result.summary(wifi: false).contains("未知：通知"))
+        XCTAssertFalse(result.summary(wifi: false).contains("Shizuku"))
+    }
+
+    func testWiFiPermissionFieldsRemainOptionalForOlderAPK() throws {
+        let old = try JSONDecoder().decode(CompanionPermissions.self, from: Data("{}".utf8))
+        XCTAssertNil(old.answerCalls)
+        XCTAssertTrue(old.summary(wifi: true).contains("未知"))
+        let partial = try JSONDecoder().decode(CompanionPermissions.self,
+            from: Data(#"{"phoneState":true,"answerCalls":false,"shizukuAuthorized":true}"#.utf8))
+        XCTAssertTrue(partial.summary(wifi: true).contains("未满足：接听"))
+        XCTAssertTrue(partial.summary(wifi: true).contains("Shizuku 就绪"))
+        XCTAssertNil(partial.receiveSMS)
+        let complete = CompanionPermissions(phoneState: true, answerCalls: true, receiveSMS: true,
+            notifications: true, batteryExempt: true, shizukuAuthorized: true)
+        XCTAssertEqual(complete.summary(wifi: true), "权限检查：全部已确认")
+    }
+
+    func testUSBRequiresEveryReportedCallStateIdle() {
+        XCTAssertTrue(ReceptionMaintenancePolicy.confirmedIdleRegistry(" mCallState=0\n mCallState=0"))
+        XCTAssertFalse(ReceptionMaintenancePolicy.confirmedIdleRegistry("mCallState=0\nmCallState=1"))
+        XCTAssertFalse(ReceptionMaintenancePolicy.confirmedIdleRegistry("mCallState=2"))
+        XCTAssertFalse(ReceptionMaintenancePolicy.confirmedIdleRegistry(""))
+        XCTAssertFalse(ReceptionMaintenancePolicy.confirmedIdleRegistry("Permission Denial"))
+    }
+
+}

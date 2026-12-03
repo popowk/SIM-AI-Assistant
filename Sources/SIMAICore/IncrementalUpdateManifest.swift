@@ -70,4 +70,19 @@ public struct IncrementalUpdateManifest: Decodable {
             entries.contains { $0.path == "Contents/MacOS/SIMAIAssistant" && $0.kind == "file" && $0.mode == 493 } &&
             entries.contains { $0.path == "Contents/_CodeSignature/CodeResources" && $0.kind == "file" }
     }
+
+    /// Content-addressed downloads are counted once even if several paths use
+    /// the same hash. A validated manifest is required by the caller.
+    public func requiredDownloadBytes(reusableHashes: Set<String>) -> Int {
+        guard isValid else { return 0 }
+        var seen = reusableHashes
+        var total = 0
+        for entry in entries where entry.kind == "file" {
+            if let hash = entry.sha256, let size = entry.size, seen.insert(hash).inserted {
+                total += size
+            }
+        }
+        return total
+    }
+
 }

@@ -19,6 +19,12 @@ final class AssistantModel: ObservableObject {
     @Published var lastADBScanAt: Date?
     @Published var adbInstalling = false
     @Published var appUpdating = false
+    @Published var appUpdateVersion = ""
+    @Published var appUpdateStatus = ""
+    @Published var appUpdateDownloadedBytes = 0
+    @Published var appUpdateTotalBytes: Int?
+    var appUpdateTask: Task<Void, Never>?
+    @Published var companionPermissions = CompanionPermissions()
 
     var webhookDrainBusy = false
     var nextUpdateBackupMaintenance = Date.distantPast
@@ -57,7 +63,7 @@ final class AssistantModel: ObservableObject {
     }
     func selectPhoneTransport(_ wifi: Bool) {
         guard wifi != useShizukuWiFi, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy, !webhookSyncBusy,
-              !adbInstalling, !wifiTrustImporting,
+              !adbInstalling, !wifiTrustImporting, !appUpdating,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         closeLiveBridge()
         bridgeCursor = PhoneBridgeCursor()
@@ -78,7 +84,7 @@ final class AssistantModel: ObservableObject {
     }
     func reestablishWiFiTrust() {
         guard useShizukuWiFi, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
-              !wifiTrustImporting, !webhookSyncBusy, !adbInstalling,
+              !wifiTrustImporting, !webhookSyncBusy, !adbInstalling, !appUpdating,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         ShizukuWiFiCredentials.clear()
         wifiCredentials = nil
@@ -490,7 +496,7 @@ final class AssistantModel: ObservableObject {
     var bridgeCursor = PhoneBridgeCursor()
     var bridgeGeneration = 0
     var bridgeUsingFileFallback = false
-    var lastAndroidAnswerPermission: Bool?
+    @Published var lastAndroidAnswerPermission: Bool?
     var lastAndroidAnswerDiagnostic = ""
     var stateMismatch = CallStateMismatchTracker()
     var pendingAudioClose: (session: String, sequence: Int, at: TimeInterval, rx: Int, tx: Int)?
@@ -1152,6 +1158,7 @@ final class AssistantModel: ObservableObject {
     }
 
     func reactToAutomaticCallState(_ state: String) {
+        if state == "RINGING" || state == "OFFHOOK" { cancelAppUpdateForCall() }
         // An explicit stop applies to this call only. Do not restart an
         // engine or answer again due to a delayed callback from this call.
         if state == "IDLE" { userStoppedReceptionForCall = false }

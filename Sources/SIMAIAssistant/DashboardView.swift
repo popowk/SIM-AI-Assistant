@@ -117,16 +117,40 @@ struct DashboardView: View {
     }
 
     private var header: some View {
-        HStack {
-            Text("SIM AI Assistant").font(.title2.bold())
-            Text("v\(model.version)").font(.caption).foregroundStyle(.secondary)
-                .help("Build \(model.buildNumber)")
-            Spacer()
-            Button(model.appUpdating ? "更新中…" : "检查更新") { model.updateApplication() }
-                .disabled(callBusy || model.appUpdating || !model.canInstallAppUpdate)
-            Button { showCallRecords = true } label: {
-                Label("通话记录", systemImage: "clock.arrow.circlepath")
-            }.disabled(callBusy)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("SIM AI Assistant").font(.title2.bold())
+                Text("v\(model.version) (Build \(model.buildNumber))")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(model.appUpdating ? "更新中…" : "检查更新") { model.updateApplication() }
+                    .disabled(callBusy || model.appUpdating || !model.canInstallAppUpdate)
+                Button { showCallRecords = true } label: {
+                    Label("通话记录", systemImage: "clock.arrow.circlepath")
+                }.disabled(callBusy)
+            }
+            if !model.appUpdateStatus.isEmpty {
+                HStack {
+                    Text(model.appUpdateVersion.isEmpty ? model.appUpdateStatus :
+                         "目标版本：\(model.appUpdateVersion) · \(model.appUpdateStatus)")
+                    Spacer()
+                    if model.appUpdating {
+                        Button("取消") { model.cancelAppUpdate() }
+                    }
+                }.font(.caption)
+                if let total = model.appUpdateTotalBytes {
+                    let current = model.appUpdateDownloadedBytes
+                    if total > 0 {
+                        ProgressView(value: Double(min(current, total)), total: Double(total))
+                        Text("已下载并校验 \(ByteCountFormatter.string(fromByteCount: Int64(current), countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .file))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("无需下载新的内容文件").font(.caption).foregroundStyle(.secondary)
+                    }
+                } else if model.appUpdating {
+                    ProgressView().controlSize(.small)
+                }
+            }
         }
     }
 
@@ -439,10 +463,10 @@ struct DashboardView: View {
                 Text("USB ADB").tag(false)
                 Text("Shizuku Wi-Fi").tag(true)
             }.pickerStyle(.segmented)
-                .disabled(model.liveVoiceActive || model.liveVoiceStarting || model.answerCallBusy || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+                .disabled(!model.canPerformPhoneMaintenance)
 
             Text(model.liveBridgeStatus).font(.callout)
-            if model.useShizukuWiFi && !model.wifiDirectActive {
+            if model.useShizukuWiFi && (!model.wifiDirectActive || !model.shizukuAudioReady || !model.isShizukuReady) {
                 if model.wifiPairStatus != model.liveBridgeStatus {
                     Text(model.wifiPairStatus).font(.caption).foregroundStyle(.secondary)
                 }
@@ -451,18 +475,18 @@ struct DashboardView: View {
                 }
             }
             HStack {
-                Button("安装 / 更新 APK") { model.installAndroidCompanion() }
+                Button(model.companionActionTitle) { model.performCompanionAction() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.adbInstalling || !model.embeddedAPKAvailable || (model.useShizukuWiFi && !model.wifiDirectActive) || model.liveVoiceActive || model.liveVoiceStarting || model.answerCallBusy || model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
+                    .disabled(!model.canUseCompanionAction)
                 if model.useShizukuWiFi {
-                    Button("测试连接") { model.testWiFiConnection() }.disabled(callBusy || model.wifiPingTesting || model.adbInstalling)
+                    Button("测试连接") { model.testWiFiConnection() }.disabled(!model.canPerformPhoneMaintenance || model.wifiPingTesting)
                 } else {
-                    Button("刷新连接") { model.inspectADB() }.disabled(callBusy || model.adbChecking || model.adbInstalling)
+                    Button("刷新连接") { model.inspectADB() }.disabled(!model.canPerformPhoneMaintenance || model.adbChecking)
                 }
                 Spacer()
             }
             HStack(spacing: 12) {
-                Text("客户端：\(model.useShizukuWiFi && !model.wifiDirectActive ? "待连接" : model.installedCompanionVersion)")
+                Text("客户端：\((model.useShizukuWiFi ? model.wifiDirectActive : model.adbWasAuthorized) ? model.installedCompanionVersion : "待连接")")
                 Text("最新可安装（内置）：\(model.embeddedAPKVersionLabel)")
                 Spacer()
                 Button {
@@ -473,54 +497,62 @@ struct DashboardView: View {
                 .buttonStyle(.borderless)
                 .help("刷新手机已安装 APK 版本")
                 .accessibilityLabel("刷新手机 APK 版本")
-                .disabled(callBusy || model.adbInstalling || model.companionVersionRequestID != nil ||
+                .disabled(!model.canPerformPhoneMaintenance || model.companionVersionRequestID != nil ||
                           (model.useShizukuWiFi ? !model.wifiDirectActive : !model.adbWasAuthorized))
             }
             .font(.caption).foregroundStyle(.secondary)
+            if model.lastAndroidAnswerPermission == false && model.connectionTransport != "DISCONNECTED" {
+                Text("手机系统接听权限未授权；Shizuku 接听能力需单独确认")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            if (model.useShizukuWiFi ? model.wifiDirectActive : model.adbWasAuthorized),
+               model.installedCompanionVersion != "未安装" {
+                Text(model.companionPermissions.summary(wifi: model.useShizukuWiFi))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             DisclosureGroup("高级维护", isExpanded: $showPhoneMaintenance) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(model.useShizukuWiFi ? "无线覆盖更新" : "USB 安装或更新")
                         .font(.caption).foregroundStyle(.secondary)
                         .help("Shizuku Wi-Fi 更新不需要电脑端无线 ADB；需要手机 Shizuku 已启动、已授权且安全 TLS 连接就绪。")
-                    Text(model.selectedADBPath.isEmpty ? "ADB：自动搜索" : "ADB：\(model.selectedADBPath)")
-                        .font(.caption.monospaced()).lineLimit(1)
-                    HStack {
-                        Menu("ADB 工具") {
-                            Button("选择 adb") { model.selectADB() }
-                            if !model.selectedADBPath.isEmpty {
-                                Button("恢复自动") { model.resetADBSelection() }
+                    if !model.useShizukuWiFi {
+                        Text(model.selectedADBPath.isEmpty ? "ADB：自动搜索" : "ADB：\(model.selectedADBPath)")
+                            .font(.caption.monospaced()).lineLimit(1)
+                        HStack {
+                            Menu("ADB 工具") {
+                                Button("选择 adb") { model.selectADB() }
+                                if !model.selectedADBPath.isEmpty {
+                                    Button("恢复自动") { model.resetADBSelection() }
+                                }
+                                Button("重启 ADB") { model.restartADB() }
+                                Button("诊断连接") { model.inspectBridgeHealth() }
+                                    .disabled(model.adbBridgeHealthChecking)
                             }
-                            Button("重启 ADB") { model.restartADB() }
-                            Button("诊断连接") { model.inspectBridgeHealth() }
-                                .disabled(model.adbBridgeHealthChecking || model.adbInstalling)
-                        }.disabled(callBusy || model.adbInstalling)
-                        Button("手机权限") { model.openPhonePermissionSettings() }.disabled(callBusy || model.adbInstalling)
-                        Button(model.shizukuLaunching ? "打开中…" : "打开 Shizuku") { model.launchShizukuOnPhone() }
-                            .disabled(model.shizukuLaunching || model.liveVoiceActive || model.liveVoiceStarting ||
-                                      model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                        if model.useShizukuWiFi {
-                            Button("重新建立信任") { model.reestablishWiFiTrust() }
-                                .disabled(model.wifiTrustImporting || model.liveVoiceActive || model.liveVoiceStarting ||
-                                          model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK")
-                        }
-                    }
-                    Toggle("自动识别 USB", isOn: Binding(
-                        get: { model.autoADBDetectionEnabled },
-                        set: { model.setAutoADBDetectionEnabled($0) }
-                    ))
-                    if !model.useShizukuWiFi || model.adbBridgeHealthChecking || !model.adbBridgeHealthDetail.isEmpty {
+                            Button("手机权限") { model.openPhonePermissionSettings() }
+                            Button(model.shizukuLaunching ? "打开中…" : "打开 Shizuku") { model.launchShizukuOnPhone() }
+                                .disabled(model.shizukuLaunching)
+                        }.disabled(!model.canPerformPhoneMaintenance)
+                        Toggle("自动识别 USB", isOn: Binding(
+                            get: { model.autoADBDetectionEnabled },
+                            set: { model.setAutoADBDetectionEnabled($0) }
+                        )).disabled(!model.canPerformPhoneMaintenance)
                         Text("ADB \(model.adbTransportHealth) · Shell \(model.adbShellHealth) · 端口 \(model.adbForwardHealth)")
                             .font(.caption).foregroundStyle(.secondary)
                         if !model.adbBridgeHealthDetail.isEmpty {
                             Text(model.adbBridgeHealthDetail).font(.caption).foregroundStyle(.secondary)
                         }
+                    } else {
+                        Button("重新建立信任") { model.reestablishWiFiTrust() }
+                            .disabled(!model.canPerformPhoneMaintenance)
                     }
                     Menu("维护工具") {
                         Button("恢复系统声音") {
                             model.restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
-                        }.disabled(callBusy)
-                        Button("卸载并重装 APK", role: .destructive) { confirmAPKReset = true }
-                            .disabled(callBusy || model.adbInstalling || !model.embeddedAPKAvailable || model.useShizukuWiFi)
+                        }.disabled(!model.canPerformPhoneMaintenance)
+                        if !model.useShizukuWiFi {
+                            Button("卸载并重装 APK", role: .destructive) { confirmAPKReset = true }
+                                .disabled(!model.canPerformPhoneMaintenance || !model.embeddedAPKAvailable)
+                        }
                     }
                     if !model.shizukuStatusMessage.isEmpty {
                         Text(model.shizukuStatusMessage).font(.caption)
