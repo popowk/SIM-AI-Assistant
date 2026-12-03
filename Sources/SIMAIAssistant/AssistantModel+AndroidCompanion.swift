@@ -67,6 +67,8 @@ extension AssistantModel {
                 self.adbDiscoveryDescription = description
                 self.lastADBScanAt = Date()
                 self.adbWasAuthorized = result.authorized == 1
+                if result.authorized == 1 { self.inspectInstalledCompanionVersion() }
+                else { self.installedCompanionVersion = "待连接" }
                 self.adbScanSignature = "\(result.installed)/\(result.authorized)/\(result.unauthorized)/\(result.offline)/\(description)"
                 self.nextADBScanAt = Date().addingTimeInterval(
                     self.bridgeLink == nil ? (result.offline > 0 ? 1.0 : 2.5) :
@@ -89,12 +91,44 @@ extension AssistantModel {
         }
     }
 
-    func inspectInstalledCompanionVersion() {
+    func inspectInstalledCompanionVersion(force: Bool = true) {
+        guard !adbInstalling, !appUpdating, !liveVoiceActive, !liveVoiceStarting,
+              !answerCallBusy, livePhoneState != "RINGING", livePhoneState != "OFFHOOK",
+              companionVersionRequestID == nil,
+              force || Date() >= nextCompanionVersionCheck else { return }
+        let wifi = useShizukuWiFi
+        let transport = wifi ? shizukuTransport : nil
+        guard wifi ? (wifiDirectActive && transport != nil) : adbWasAuthorized else { return }
+        let requestID = UUID()
+        let generation = bridgeGeneration
+        let trustGeneration = wifiTrustGeneration
         let adb = selectedADBPath
-        Task.detached(priority: .utility) { [weak self] in
-            let version = ADBInspector.installedCompanionVersion(at: adb)
-            await MainActor.run {
-                self?.installedCompanionVersion = version
+        let serial = bridgeLink?.serial
+        companionVersionRequestID = requestID
+        nextCompanionVersionCheck = Date().addingTimeInterval(60)
+        Task { [weak self] in
+            let version: String
+            if let transport {
+                if let installed = await transport.installedCompanionVersion() {
+                    version = "v\(installed.versionName) (Build \(installed.versionCode))"
+                } else {
+                    version = "版本未确认"
+                }
+            } else {
+                version = await Task.detached(priority: .utility) {
+                    ADBInspector.installedCompanionVersion(at: adb, expectedSerial: serial)
+                }.value
+            }
+            guard let self, self.companionVersionRequestID == requestID else { return }
+            defer { self.companionVersionRequestID = nil }
+            guard !self.adbInstalling, !self.appUpdating, self.useShizukuWiFi == wifi,
+                  self.bridgeGeneration == generation,
+                  self.wifiTrustGeneration == trustGeneration,
+                  self.selectedADBPath == adb,
+                  wifi ? self.wifiDirectActive : self.adbWasAuthorized else { return }
+            if self.installedCompanionVersion != version { self.installedCompanionVersion = version }
+            if !version.hasPrefix("v") {
+                self.nextCompanionVersionCheck = Date().addingTimeInterval(15)
             }
         }
     }
@@ -164,6 +198,9 @@ extension AssistantModel {
             alertText = "当前 App 未包含 Android 伴侣 APK；请下载 GitHub 最新完整测试包。"
             return
         }
+
+        companionVersionRequestID = nil
+        nextCompanionVersionCheck = .distantPast
 
         if useShizukuWiFi {
             guard wifiDirectActive, livePhoneState == "IDLE", let transport = shizukuTransport else {
