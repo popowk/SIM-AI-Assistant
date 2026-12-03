@@ -114,12 +114,12 @@ extension ADBInspector {
                                  options: .regularExpression).map {
                 String(raw[$0].dropFirst("versionCode=".count))
             } ?? "?"
-            return "v\(name) (\(code))"
+            return "v\(name) (Build \(code))"
         default: return nil
         }
     }
 
-    static func installedCompanionVersion(at selected: String?) -> String {
+    static func installedCompanionVersion(at selected: String?, expectedSerial: String? = nil) -> String {
         guard let adb = executable(at: selected) else { return "ADB 不可用" }
         let authorized: [(serial: String, state: String)]
         switch run(adb, args: ["devices"], timeout: 8) {
@@ -127,9 +127,9 @@ extension ADBInspector {
         default: return "暂时无法查询手机 APK"
         }
         let phones = authorized.filter { $0.state == "device" }
-        guard phones.count == 1 else { return "需要恰好一台已授权手机" }
+        guard phones.count == 1, expectedSerial == nil || expectedSerial == phones[0].serial else { return "设备未确认" }
         return installedVersionForSerial(executable: adb, serial: phones[0].serial)
-            ?? "未检测到已安装版本"
+            ?? "版本未确认"
     }
 
     /// Explicit one-time recovery for Android debug signing changes.

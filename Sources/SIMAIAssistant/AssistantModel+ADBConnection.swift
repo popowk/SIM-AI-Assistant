@@ -67,6 +67,12 @@ extension AssistantModel {
                 let stableConnected = connected ||
                     (self.adbWasAuthorized && self.adbTransientMissingScans < 3)
                 self.adbWasAuthorized = stableConnected
+                if connected { self.inspectInstalledCompanionVersion(force: false) }
+                else if !stableConnected {
+                    self.companionVersionRequestID = nil
+                    self.nextCompanionVersionCheck = .distantPast
+                    self.installedCompanionVersion = "待连接"
+                }
                 if stableConnected && self.liveSyncEnabled && self.bridgeLink == nil {
                     self.resetBridgeRetry()
                     self.pollLiveBridge()
@@ -92,6 +98,9 @@ extension AssistantModel {
     }
 
     func closeLiveBridge() {
+        companionVersionRequestID = nil
+        nextCompanionVersionCheck = .distantPast
+        installedCompanionVersion = "待连接"
         if let link = bridgeLink {
             let selected = selectedADBPath
             Task.detached(priority: .utility) {

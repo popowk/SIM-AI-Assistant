@@ -241,7 +241,10 @@ extension AssistantModel {
             }
         }
         if source == "WIFI_DIRECT" {
-            if !wifiDirectActive { wifiDirectActive = true }
+            if !wifiDirectActive {
+                nextCompanionVersionCheck = .distantPast
+                wifiDirectActive = true
+            }
             let shizuku = snapshot.shizukuReady == true
             let audioReady = snapshot.shizukuAudioReady == true
             if isShizukuReady != shizuku { isShizukuReady = shizuku }
@@ -293,6 +296,12 @@ extension AssistantModel {
         }
         if connectionTransport != source { connectionTransport = source }
         if liveBridgeStatus != bridgeStatus { liveBridgeStatus = bridgeStatus }
+        if priorSession != bridgeCursor.session {
+            companionVersionRequestID = nil
+            nextCompanionVersionCheck = .distantPast
+            installedCompanionVersion = "待查询"
+        }
+        if snapshot.state == "IDLE" { inspectInstalledCompanionVersion(force: false) }
     }
 
     private func pollPrivateSnapshot(generation: Int) {

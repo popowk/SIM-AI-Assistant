@@ -24,7 +24,7 @@ final class AssistantModel: ObservableObject {
     var nextUpdateBackupMaintenance = Date.distantPast
     var updateBackupMaintenanceBusy = false
 
-    @Published var apkInstallStatus = "尚未安装伴侣 APK"
+    @Published var apkInstallStatus = ""
     @Published var liveSyncEnabled = UserDefaults.standard.object(forKey: "SIMAI_LIVE_SYNC") as? Bool ?? true
     @Published var liveBridgeStatus = "正在检查手机连接"
     @Published var livePhoneState = "未连接"
@@ -67,6 +67,7 @@ final class AssistantModel: ObservableObject {
         resetBridgeRetry()
         adbScanGeneration += 1; adbChecking = false
         useShizukuWiFi = wifi
+        apkInstallStatus = ""
         wifiTrustGeneration += 1
         nextUSBTrustAttempt = .distantPast
         nextWiFiDiscoveryAttempt = .distantPast
@@ -1920,7 +1921,9 @@ final class AssistantModel: ObservableObject {
     /// during packaging and validated against the actual APK in CI.
 
 
-    @Published var installedCompanionVersion = "尚未查询"
+    @Published var installedCompanionVersion = "待连接"
+    @Published var companionVersionRequestID: UUID?
+    var nextCompanionVersionCheck = Date.distantPast
 
 
 
