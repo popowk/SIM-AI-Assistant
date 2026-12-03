@@ -47,9 +47,9 @@ extension ADBInspector {
                 absent: version == "未安装", bundledCode: expectedVersionCode)
             switch action {
             case .current:
-                return .init(succeeded: true, status: "已是内置版本，无需安装")
+                return .init(succeeded: true, status: "已是内置版本，无需安装", installedVersion: version)
             case .newer:
-                return .init(succeeded: false, status: "手机版本高于内置 APK，禁止降级")
+                return .init(succeeded: false, status: "手机版本高于内置 APK，禁止降级", installedVersion: version)
             case .unknown:
                 return .init(succeeded: false, status: "当前 APK 版本无法确认，已取消安装；请刷新后重试")
             case .install, .update:
@@ -97,12 +97,14 @@ extension ADBInspector {
             } else {
                 versionStatus = "版本未确认"
             }
-            let permissionStatus = permissionSnapshot(executable: executable, serial: serial).summary(wifi: false)
+            let checkedPermissions = permissionSnapshot(executable: executable, serial: serial)
+            let permissionStatus = checkedPermissions.summary(wifi: false)
             return .init(succeeded: observed != nil && (expectedVersionCode == nil || observed?.code == expectedVersionCode),
-                status: "已通过\(wireless ? "无线 ADB" : "ADB")安装 SIM AI Companion \(version)；\(versionStatus)；\(permissionStatus)；" +
+                status: "\(wireless ? "无线 ADB" : "ADB") 安装命令成功 · \(version)；\(versionStatus)；\(permissionStatus)；" +
                     (launched
                         ? "已请求启动伴侣端；请检查监听状态。"
-                        : "请打开 Companion 完成初始化。"))
+                        : "请打开 Companion 完成初始化。"),
+                installedVersion: observed?.label, permissions: checkedPermissions, didInstall: true)
         case .completed(_, let output) where output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"):
             return .init(succeeded: false,
                 status: "覆盖失败：新旧 APK 的签名不一致。没有卸载旧版本，也没有清除数据；请配置固定签名后重新构建。")
