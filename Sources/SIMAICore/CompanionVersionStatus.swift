@@ -130,3 +130,37 @@ public struct CompanionPermissions: Codable, Equatable, Sendable {
                     batteryExempt: batteryExempt)
     }
 }
+
+
+/// Shared by the production USB and Wi-Fi version readers and regression tests.
+public enum CompanionInspectionPolicy {
+    public enum Presence: Equatable, Sendable { case installed, absent, unknown }
+
+    public static func presence(packageList: String, commandSucceeded: Bool) -> Presence {
+        guard commandSucceeded else { return .unknown }
+        let lines = packageList.split(whereSeparator: \.isNewline).map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty }
+        if lines.isEmpty { return .absent }
+        return lines.contains("package:com.popowk.simai.companion") ? .installed : .unknown
+    }
+
+    public struct WiFiInspection: Equatable, Sendable {
+        public let version: CompanionVersionStatus
+        public let permissions: CompanionPermissions
+    }
+
+    public static func decodeWiFi(status: Int, data: Data) -> WiFiInspection? {
+        struct Response: Decodable {
+            let packageName: String
+            let versionName: String
+            let versionCode: Int
+            let permissions: CompanionPermissions?
+        }
+        guard status == 200, data.count <= 16_384,
+              let response = try? JSONDecoder().decode(Response.self, from: data),
+              response.packageName == "com.popowk.simai.companion",
+              let version = CompanionVersionStatus(name: response.versionName, code: response.versionCode) else { return nil }
+        return WiFiInspection(version: version, permissions: response.permissions ?? .init())
+    }
+}
