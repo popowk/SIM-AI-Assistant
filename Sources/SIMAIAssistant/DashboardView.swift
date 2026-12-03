@@ -461,10 +461,24 @@ struct DashboardView: View {
                 }
                 Spacer()
             }
+            HStack(spacing: 12) {
+                Text("客户端：\(model.useShizukuWiFi && !model.wifiDirectActive ? "待连接" : model.installedCompanionVersion)")
+                Text("可更新版本（内置）：\(model.embeddedAPKVersionLabel)")
+                Spacer()
+                Button {
+                    model.inspectInstalledCompanionVersion()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
+                .help("刷新手机已安装 APK 版本")
+                .accessibilityLabel("刷新手机 APK 版本")
+                .disabled(callBusy || model.adbInstalling || model.companionVersionRequestID != nil ||
+                          (model.useShizukuWiFi ? !model.wifiDirectActive : !model.adbWasAuthorized))
+            }
+            .font(.caption).foregroundStyle(.secondary)
             DisclosureGroup("高级维护", isExpanded: $showPhoneMaintenance) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("APK：\(model.installedCompanionVersion) · 内置 \(model.embeddedAPKVersionLabel)")
-                        .font(.caption).foregroundStyle(.secondary)
                     Text(model.useShizukuWiFi ? "无线覆盖更新" : "USB 安装或更新")
                         .font(.caption).foregroundStyle(.secondary)
                         .help("Shizuku Wi-Fi 更新不需要电脑端无线 ADB；需要手机 Shizuku 已启动、已授权且安全 TLS 连接就绪。")
@@ -513,7 +527,9 @@ struct DashboardView: View {
                     }
                 }.padding(.top, 6)
             }
-            Text(model.apkInstallStatus).font(.caption).foregroundStyle(.secondary)
+            if !model.apkInstallStatus.isEmpty {
+                Text(model.apkInstallStatus).font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
