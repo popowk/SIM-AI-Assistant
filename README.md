@@ -21,6 +21,12 @@ SIM AI Assistant 是一套运行于 Apple Silicon Mac 与 Android 手机的 AI �
 | 安装及诊断 | 支持内置 Companion APK 的安装与升级、音频自检、Mac 日志及经 ADB 或已信任 Wi-Fi 获取手机诊断、日志清理和诊断包导出。 |
 | 安全连接 | Shizuku Wi-Fi 使用证书指纹验证与 TLS 加密，配对信息保存于 Mac 钥匙串，支持撤销配对。 |
 
+## 下载与维护
+
+- [当前发布版本](https://github.com/popowk/SIM-AI-Assistant/releases/tag/dev-latest)：完整 Mac ZIP、伴侣 APK、校验及增量更新资源。
+- [真机验收清单](Docs/DEVICE-ACCEPTANCE.md)：当前版本回归测试，不再重复维护历史版本说明。
+- [固定签名与升级](docs/ANDROID_SIGNING_MIGRATION.md) · [Android 伴侣](AndroidCompanion/README.md) · [音频协议](AudioProbe/README.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
+
 ## 运行环境
 
 - Mac：Apple Silicon，macOS 13 或以上；GPT 模式需要 BlackHole 2ch / 16ch 和可用的 ChatGPT Voice 会话。
