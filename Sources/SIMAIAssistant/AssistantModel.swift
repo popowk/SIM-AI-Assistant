@@ -67,6 +67,7 @@ final class AssistantModel: ObservableObject {
         resetBridgeRetry()
         adbScanGeneration += 1; adbChecking = false
         useShizukuWiFi = wifi
+        apkInstallStatus = ""
         wifiTrustGeneration += 1
         nextUSBTrustAttempt = .distantPast
         nextWiFiDiscoveryAttempt = .distantPast
@@ -1921,7 +1922,7 @@ final class AssistantModel: ObservableObject {
 
 
     @Published var installedCompanionVersion = "待连接"
-    var companionVersionRequestID: UUID?
+    @Published var companionVersionRequestID: UUID?
     var nextCompanionVersionCheck = Date.distantPast
 
 
