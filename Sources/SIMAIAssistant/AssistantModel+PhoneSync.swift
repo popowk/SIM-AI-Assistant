@@ -319,31 +319,32 @@ extension AssistantModel {
     private func pollPrivateSnapshot(generation: Int) {
         let adb = selectedADBPath
         let authorizedSerial = bridgeLink?.serial
-        Task.detached(priority: .utility) { [weak self] in
-            let result = ADBInspector.readPrivateStateSnapshot(
-                at: adb, authorizedSerial: authorizedSerial)
-            await MainActor.run {
-                guard let self else { return }
-                guard self.liveSyncEnabled, generation == self.bridgeGeneration else { return }
-                self.bridgeBusy = false
-                if let snapshot = result.snapshot {
-                    self.applyBridgeSnapshot(snapshot, source: "ADB_FILE")
-                    self.bridgeUsingFileFallback = true
+        Task { [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                let result = ADBInspector.readPrivateStateSnapshot(
+                    at: adb, authorizedSerial: authorizedSerial)
+                return result
+            }.value
+            guard let self else { return }
+            guard self.liveSyncEnabled, generation == self.bridgeGeneration else { return }
+            self.bridgeBusy = false
+            if let snapshot = result.snapshot {
+                self.applyBridgeSnapshot(snapshot, source: "ADB_FILE")
+                self.bridgeUsingFileFallback = true
+            } else {
+                self.bridgeUsingFileFallback = true
+                if self.nextHTTPRecoveryAttempt <= Date() {
+                    self.nextHTTPRecoveryAttempt = Date().addingTimeInterval(20)
+                }
+                self.consecutivePollFailures += 1
+                if self.consecutivePollFailures >= self.maxPollFailuresBeforeDisconnect {
+                    self.livePhoneState = "未连接"
+                    self.connectionTransport = "DISCONNECTED"
+                    self.wifiDirectActive = false
+                    self.schedulePhoneMonitorWakeIfNeeded(reason: result.reason)
+                    self.noteBridgeFailure(code: result.reason, domain: "SIMAI.ADBFile")
                 } else {
-                    self.bridgeUsingFileFallback = true
-                    if self.nextHTTPRecoveryAttempt <= Date() {
-                        self.nextHTTPRecoveryAttempt = Date().addingTimeInterval(20)
-                    }
-                    self.consecutivePollFailures += 1
-                    if self.consecutivePollFailures >= self.maxPollFailuresBeforeDisconnect {
-                        self.livePhoneState = "未连接"
-                        self.connectionTransport = "DISCONNECTED"
-                        self.wifiDirectActive = false
-                        self.schedulePhoneMonitorWakeIfNeeded(reason: result.reason)
-                        self.noteBridgeFailure(code: result.reason, domain: "SIMAI.ADBFile")
-                    } else {
-                        self.liveBridgeStatus = "已连接 · 正在同步手机状态（重试 \(self.consecutivePollFailures)/\(self.maxPollFailuresBeforeDisconnect)）"
-                    }
+                    self.liveBridgeStatus = "已连接 · 正在同步手机状态（重试 \(self.consecutivePollFailures)/\(self.maxPollFailuresBeforeDisconnect)）"
                 }
             }
         }
@@ -585,15 +586,16 @@ extension AssistantModel {
         let path = selectedADBPath
         let serial = useShizukuWiFi ? nil : bridgeLink?.serial
         let credentials = useShizukuWiFi ? wifiCredentials : nil
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let res = ADBInspector.openShizukuManager(at: path, serial: serial, trustedWiFi: credentials)
-            await MainActor.run {
-                guard let self else { return }
-                self.shizukuLaunching = false
-                self.shizukuStatusMessage = (res.success ? "✅ " : "⚠️ ") + res.message
-                self.log(.info, .system, self.shizukuStatusMessage)
-                self.pollLiveBridge()
-            }
+        Task { [weak self] in
+            let res = await Task.detached(priority: .userInitiated) {
+                let res = ADBInspector.openShizukuManager(at: path, serial: serial, trustedWiFi: credentials)
+                return res
+            }.value
+            guard let self else { return }
+            self.shizukuLaunching = false
+            self.shizukuStatusMessage = (res.success ? "✅ " : "⚠️ ") + res.message
+            self.log(.info, .system, self.shizukuStatusMessage)
+            self.pollLiveBridge()
         }
     }
 
@@ -606,16 +608,16 @@ extension AssistantModel {
         adbTransientMissingScans = 0
         nextADBScanAt = .distantPast
         liveBridgeStatus = "正在重启 ADB 并重新扫描已授权设备……"
-        Task.detached(priority: .userInitiated) { [weak self] in
-            _ = ADBInspector.restartADBServer(at: path)
-            // Allow adb server and USB device enumeration 1.2 seconds to settle
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            await MainActor.run {
-                guard let self else { return }
-                self.resetBridgeRetry()
-                self.nextADBScanAt = .distantPast
-                self.inspectADB()
-            }
+        Task { [weak self] in
+            await Task.detached(priority: .userInitiated) {
+                _ = ADBInspector.restartADBServer(at: path)
+                // Allow adb server and USB device enumeration 1.2 seconds to settle
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+            }.value
+            guard let self else { return }
+            self.resetBridgeRetry()
+            self.nextADBScanAt = .distantPast
+            self.inspectADB()
         }
     }
 }
