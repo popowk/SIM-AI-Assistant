@@ -57,3 +57,69 @@ public enum ReceptionMaintenancePolicy {
         return true
     }
 }
+
+public struct CompanionPermissions: Codable, Equatable, Sendable {
+    public let phoneState: Bool?
+    public let answerCalls: Bool?
+    public let receiveSMS: Bool?
+    public let notifications: Bool?
+    public let batteryExempt: Bool?
+    public let shizukuAuthorized: Bool?
+
+    public init(phoneState: Bool? = nil, answerCalls: Bool? = nil, receiveSMS: Bool? = nil,
+                notifications: Bool? = nil, batteryExempt: Bool? = nil, shizukuAuthorized: Bool? = nil) {
+        self.phoneState = phoneState
+        self.answerCalls = answerCalls
+        self.receiveSMS = receiveSMS
+        self.notifications = notifications
+        self.batteryExempt = batteryExempt
+        self.shizukuAuthorized = shizukuAuthorized
+    }
+
+    public func summary(wifi: Bool) -> String {
+        let permissions: [(String, Bool?)] = [
+            ("电话状态", phoneState), ("接听", answerCalls), ("短信", receiveSMS),
+            ("通知", notifications), ("电池白名单", batteryExempt)
+        ] + (wifi ? [("Shizuku", shizukuAuthorized)] : [])
+        let confirmed = permissions.filter { $0.1 == true }.map(\.0)
+        let missing = permissions.filter { $0.1 == false }.map(\.0)
+        let unknown = permissions.filter { $0.1 == nil }.map(\.0)
+        if confirmed.count == permissions.count { return "权限检查：全部已确认" }
+        var fields: [String] = []
+        if !confirmed.isEmpty { fields.append("已确认：" + confirmed.joined(separator: "、")) }
+        if !missing.isEmpty { fields.append("未满足：" + missing.joined(separator: "、")) }
+        if !unknown.isEmpty { fields.append("未知：" + unknown.joined(separator: "、")) }
+        return fields.joined(separator: "；")
+    }
+
+    /// Parse fixed, allowlisted dumpsys package permission lines for the
+    /// current Android user. Conflicting duplicate values remain unknown.
+    public static func fromADBDump(_ dump: String, user: Int, batteryExempt: Bool?) -> Self {
+        var currentUser: Int?
+        var values: [String: Set<Bool>] = [:]
+        let names = ["READ_PHONE_STATE", "ANSWER_PHONE_CALLS", "RECEIVE_SMS", "POST_NOTIFICATIONS"]
+        for raw in dump.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if let range = line.range(of: #"^User [0-9]+:"#, options: .regularExpression) {
+                currentUser = Int(line[range].dropFirst(5).dropLast())
+                continue
+            }
+            guard currentUser == user else { continue }
+            for name in names {
+                let prefix = "android.permission." + name + ": granted="
+                if line.hasPrefix(prefix) {
+                    let value = line.dropFirst(prefix.count)
+                    if value.hasPrefix("true") { values[name, default: []].insert(true) }
+                    else if value.hasPrefix("false") { values[name, default: []].insert(false) }
+                }
+            }
+        }
+        func value(_ key: String) -> Bool? {
+            guard let observed = values[key], observed.count == 1 else { return nil }
+            return observed.first
+        }
+        return Self(phoneState: value("READ_PHONE_STATE"), answerCalls: value("ANSWER_PHONE_CALLS"),
+                    receiveSMS: value("RECEIVE_SMS"), notifications: value("POST_NOTIFICATIONS"),
+                    batteryExempt: batteryExempt)
+    }
+}
