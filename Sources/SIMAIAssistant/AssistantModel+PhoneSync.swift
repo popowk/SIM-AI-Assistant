@@ -300,6 +300,7 @@ extension AssistantModel {
             companionVersionRequestID = nil
             nextCompanionVersionCheck = .distantPast
             installedCompanionVersion = "待查询"
+            companionPermissions = .init()
         }
         if snapshot.state == "IDLE" { inspectInstalledCompanionVersion(force: false) }
     }
@@ -559,6 +560,7 @@ extension AssistantModel {
     }
 
     func launchShizukuOnPhone() {
+        guard canPerformPhoneMaintenance else { return }
         guard !shizukuLaunching, !liveVoiceActive, !liveVoiceStarting,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         shizukuLaunching = true
@@ -579,6 +581,7 @@ extension AssistantModel {
     }
 
     func restartADB() {
+        guard canPerformPhoneMaintenance, !useShizukuWiFi else { return }
         log(.info, .system, "正在重启 ADB 守护进程以清理冲突……")
         let path = selectedADBPath
         resetBridgeRetry()
