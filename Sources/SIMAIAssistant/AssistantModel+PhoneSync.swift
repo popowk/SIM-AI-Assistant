@@ -116,8 +116,11 @@ extension AssistantModel {
 
     /// Existing phone-event decoder is shared by HTTP and shell-file paths,
     /// so there is exactly one state cursor across transport switches.
-    func applyBridgeSnapshot(_ snapshot: PhoneBridgeSnapshot, source: String) {
-        guard snapshot.session != bridgeCursor.session || snapshot.seq >= bridgeCursor.lastSequence else { return }
+    @discardableResult
+    func applyBridgeSnapshot(_ snapshot: PhoneBridgeSnapshot, source: String) -> Bool {
+        guard bridgeCursor.accepts(snapshot),
+              snapshot.isFresh(referenceMilliseconds: Int64(Date().timeIntervalSince1970 * 1000),
+                               maxAgeMilliseconds: 20_000, maxFutureSkewMilliseconds: 5_000) else { return false }
         consecutivePollFailures = 0
         let priorSession = bridgeCursor.session
         let received = bridgeCursor.consume(snapshot)
@@ -314,6 +317,7 @@ extension AssistantModel {
             companionPermissions = .init()
         }
         if snapshot.state == "IDLE" { inspectInstalledCompanionVersion(force: false) }
+        return true
     }
 
     private func pollPrivateSnapshot(generation: Int) {
@@ -328,10 +332,10 @@ extension AssistantModel {
             guard let self else { return }
             guard self.liveSyncEnabled, generation == self.bridgeGeneration else { return }
             self.bridgeBusy = false
-            if let snapshot = result.snapshot {
-                self.applyBridgeSnapshot(snapshot, source: "ADB_FILE")
+            if let snapshot = result.snapshot, self.applyBridgeSnapshot(snapshot, source: "ADB_FILE") {
                 self.bridgeUsingFileFallback = true
             } else {
+                let reason = result.snapshot == nil ? result.reason : "SNAPSHOT_INVALID_OR_STALE"
                 self.bridgeUsingFileFallback = true
                 if self.nextHTTPRecoveryAttempt <= Date() {
                     self.nextHTTPRecoveryAttempt = Date().addingTimeInterval(20)
@@ -341,8 +345,8 @@ extension AssistantModel {
                     self.livePhoneState = "未连接"
                     self.connectionTransport = "DISCONNECTED"
                     self.wifiDirectActive = false
-                    self.schedulePhoneMonitorWakeIfNeeded(reason: result.reason)
-                    self.noteBridgeFailure(code: result.reason, domain: "SIMAI.ADBFile")
+                    self.schedulePhoneMonitorWakeIfNeeded(reason: reason)
+                    self.noteBridgeFailure(code: reason, domain: "SIMAI.ADBFile")
                 } else {
                     self.liveBridgeStatus = "已连接 · 正在同步手机状态（重试 \(self.consecutivePollFailures)/\(self.maxPollFailuresBeforeDisconnect)）"
                 }
@@ -364,8 +368,11 @@ extension AssistantModel {
         if useShizukuWiFi {
             guard let transport = shizukuTransport else {
                 bridgeBusy = false
-                wifiDirectActive = false; shizukuAudioReady = false
-                liveBridgeStatus = wifiCredentials == nil ? "等待首次 ADB 信任（USB 或已配对的无线 ADB）" : "正在自动发现已信任的 Shizuku 手机"
+                if wifiDirectActive { wifiDirectActive = false }
+                if shizukuAudioReady { shizukuAudioReady = false }
+                if isShizukuReady { isShizukuReady = false }
+                let status = wifiCredentials == nil ? "等待首次 ADB 信任（USB 或已配对的无线 ADB）" : "正在自动发现已信任的 Shizuku 手机"
+                if liveBridgeStatus != status { liveBridgeStatus = status }
                 return
             }
             Task { [weak self] in
@@ -381,18 +388,10 @@ extension AssistantModel {
                         throw URLError(.userAuthenticationRequired)
                     }
                     let snapshot = try JSONDecoder().decode(PhoneBridgeSnapshot.self, from: data)
-                    guard snapshot.schema == 1, snapshot.running, UUID(uuidString: snapshot.session) != nil,
-                          ["IDLE", "RINGING", "OFFHOOK"].contains(snapshot.state),
-                          snapshot.isFresh(referenceMilliseconds: Int64(Date().timeIntervalSince1970 * 1000), maxAgeMilliseconds: 20_000, maxFutureSkewMilliseconds: 5_000) else {
+                    guard UUID(uuidString: snapshot.session) != nil,
+                          self.applyBridgeSnapshot(snapshot, source: "WIFI_DIRECT") else {
                         throw URLError(.badServerResponse)
                     }
-                    guard BridgeRetryPolicy.acceptsWirelessSequence(
-                        session: snapshot.session, sequence: snapshot.seq,
-                        previousSession: self.bridgeCursor.session,
-                        previousSequence: self.bridgeCursor.lastSequence) else {
-                        throw URLError(.badServerResponse)
-                    }
-                    self.applyBridgeSnapshot(snapshot, source: "WIFI_DIRECT")
                     self.bridgeBusy = false
                 } catch {
                     guard self.liveSyncEnabled, generation == self.bridgeGeneration, self.useShizukuWiFi else { return }
@@ -400,19 +399,23 @@ extension AssistantModel {
                     self.consecutivePollFailures += 1
                     self.bridgeRetryAfter = Date().addingTimeInterval(
                         BridgeRetryPolicy.wirelessDelay(after: self.consecutivePollFailures))
-                    self.wifiDirectActive = false; self.shizukuAudioReady = false; self.isShizukuReady = false
-                    self.companionVersionRequestID = nil
+                    if self.wifiDirectActive { self.wifiDirectActive = false }
+                    if self.shizukuAudioReady { self.shizukuAudioReady = false }
+                    if self.isShizukuReady { self.isShizukuReady = false }
+                    if self.companionVersionRequestID != nil { self.companionVersionRequestID = nil }
                     self.nextCompanionVersionCheck = .distantPast
-                    self.installedCompanionVersion = "待连接"
-                    self.companionPermissions = .init()
-                    self.lastAndroidAnswerPermission = nil
+                    if self.installedCompanionVersion != "待连接" { self.installedCompanionVersion = "待连接" }
+                    if self.companionPermissions != .init() { self.companionPermissions = .init() }
+                    if self.lastAndroidAnswerPermission != nil { self.lastAndroidAnswerPermission = nil }
                     let reason = (error as? WiFiControlError)?.rawValue ?? "HTTP_OR_SNAPSHOT"
-                    self.liveBridgeStatus = "正在重连 · " + ((error as? WiFiControlError)?.errorDescription ?? "无线状态同步失败，请检查手机服务")
+                    let status = "正在重连 · " + ((error as? WiFiControlError)?.errorDescription ?? "无线状态同步失败，请检查手机服务")
+                    if self.liveBridgeStatus != status { self.liveBridgeStatus = status }
                     if self.consecutivePollFailures == 1 || self.consecutivePollFailures % 15 == 0 {
                         self.log(.warn, .call, "Shizuku Wi-Fi 状态连接失败", details: ["diagnosis": reason])
                     }
                     if self.consecutivePollFailures >= 3 {
-                        self.connectionTransport = "DISCONNECTED"; self.livePhoneState = "未连接"
+                        if self.connectionTransport != "DISCONNECTED" { self.connectionTransport = "DISCONNECTED" }
+                        if self.livePhoneState != "未连接" { self.livePhoneState = "未连接" }
                     }
                 }
             }
@@ -448,12 +451,9 @@ extension AssistantModel {
                         throw NSError(domain: "SIMAI.ADBBridge.HTTP", code: status)
                     }
                     let snapshot = try JSONDecoder().decode(PhoneBridgeSnapshot.self, from: data)
-                    guard snapshot.schema == 1, snapshot.running,
-                          ["IDLE", "RINGING", "OFFHOOK"].contains(snapshot.state),
-                          snapshot.isFresh(referenceMilliseconds: Int64(Date().timeIntervalSince1970 * 1000), maxAgeMilliseconds: 20_000, maxFutureSkewMilliseconds: 5_000) else {
+                    guard self.applyBridgeSnapshot(snapshot, source: "ADB_HTTP") else {
                         throw NSError(domain: "SIMAI.ADBBridge", code: 422)
                     }
-                    self.applyBridgeSnapshot(snapshot, source: "ADB_HTTP")
                     self.bridgeUsingFileFallback = false
                     self.consecutivePollFailures = 0
                 } catch {
@@ -468,24 +468,24 @@ extension AssistantModel {
                     guard self.liveSyncEnabled, generation == self.bridgeGeneration else {
                         return
                     }
-                    if let snapshot = fallback.snapshot {
+                    if let snapshot = fallback.snapshot, self.applyBridgeSnapshot(snapshot, source: "ADB_FILE") {
                         self.bridgeUsingFileFallback = true
                         self.nextHTTPRecoveryAttempt = Date().addingTimeInterval(8)
-                        self.applyBridgeSnapshot(snapshot, source: "ADB_FILE")
                     } else {
+                        let reason = fallback.snapshot == nil ? fallback.reason : "SNAPSHOT_INVALID_OR_STALE"
                         self.consecutivePollFailures += 1
                         if self.consecutivePollFailures >= self.maxPollFailuresBeforeDisconnect {
                             self.livePhoneState = "未连接"
                             self.connectionTransport = "DISCONNECTED"
-                            self.schedulePhoneMonitorWakeIfNeeded(reason: fallback.reason)
-                            self.noteBridgeFailure(code: fallback.reason, domain: "SIMAI.ADBFile")
+                            self.schedulePhoneMonitorWakeIfNeeded(reason: reason)
+                            self.noteBridgeFailure(code: reason, domain: "SIMAI.ADBFile")
                             if self.bridgeConsecutiveFailures == 4 {
                                 self.inspectBridgeHealth()
                             }
                             if self.bridgeConsecutiveFailures >= 5 &&
                                self.adbTransientMissingScans >= 3 &&
                                ["ADB_NOT_READY", "ADB_ENUMERATION_FAILED",
-                                "ADB_ENUMERATION_TIMEOUT"].contains(fallback.reason) {
+                                "ADB_ENUMERATION_TIMEOUT"].contains(reason) {
                                 self.closeLiveBridge()
                             }
                         } else {
