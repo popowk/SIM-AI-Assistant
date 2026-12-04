@@ -414,8 +414,8 @@ struct DashboardView: View {
             let have2 = model.audio.devices.contains { $0.displayName.caseInsensitiveCompare("BlackHole 2ch") == .orderedSame }
             let have16 = model.audio.devices.contains { $0.displayName.caseInsensitiveCompare("BlackHole 16ch") == .orderedSame }
 
-            audioDeviceRow("BlackHole 2ch", channels: 2, installed: have2)
-            audioDeviceRow("BlackHole 16ch", channels: 16, installed: have16)
+            audioDeviceRow("虚拟麦克风 · BlackHole 2ch", channels: 2, installed: have2)
+            audioDeviceRow("虚拟扬声器 · BlackHole 16ch", channels: 16, installed: have16)
 
             Picker("监听设备", selection: $model.selectedVoiceMonitorOutputID) {
                 Text("选择耳机或扬声器").tag("")
@@ -508,7 +508,6 @@ struct DashboardView: View {
                         model.inspectInstalledCompanionVersion()
                     } label: {
                         Label("刷新版本", systemImage: "arrow.clockwise")
-                            .labelStyle(.iconOnly)
                     }
                     .buttonStyle(.borderless)
                     .help("刷新手机 APK 版本")
@@ -517,7 +516,7 @@ struct DashboardView: View {
                               (model.useShizukuWiFi ? !model.wifiDirectActive : !model.adbWasAuthorized))
                 }
             }
-            .font(.caption).foregroundStyle(.secondary)
+            .font(.caption)
             let connected = model.useShizukuWiFi ? model.wifiDirectActive : model.adbWasAuthorized
             let permissions = model.companionPermissions
             let answerDenied = model.lastAndroidAnswerPermission == false && model.connectionTransport != "DISCONNECTED"
@@ -541,6 +540,10 @@ struct DashboardView: View {
                        model.installedCompanionVersion != "未安装" {
                         Text(model.companionPermissions.summary(wifi: model.useShizukuWiFi))
                             .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if answerDenied {
+                        Text("系统接听权限未授权；Shizuku 接听能力需单独确认。")
+                            .font(.caption).foregroundStyle(.orange)
                     }
                     if model.useShizukuWiFi && model.wifiPairStatus != model.liveBridgeStatus {
                         Text(model.wifiPairStatus).font(.caption).foregroundStyle(.secondary)
