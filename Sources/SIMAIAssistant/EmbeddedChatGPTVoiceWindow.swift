@@ -29,13 +29,11 @@ struct EmbeddedChatGPTVoiceWindow: View {
                 }
                 .accessibilityLabel("重新加载 ChatGPT")
                 .help("重新加载")
-                Menu("页面") {
-                    Button("在外部浏览器打开") {
-                        NSWorkspace.shared.open(browser.configuredURL)
-                    }
-                    Button(showSettings ? "隐藏设置" : "页面与权限设置") {
-                        showSettings.toggle()
-                    }
+                Button("在外部浏览器打开") {
+                    NSWorkspace.shared.open(browser.configuredURL)
+                }
+                Button(showSettings ? "隐藏设置" : "页面与权限设置") {
+                    showSettings.toggle()
                 }
             }
             if showSettings {
