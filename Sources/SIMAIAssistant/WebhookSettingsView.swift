@@ -53,7 +53,7 @@ struct WebhookSettingsView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(model.webhookSyncBusy || model.appUpdating || callBusy)
                 if model.webhookSavedOnMac {
-                    Menu("已保存配置") {
+                    HStack(spacing: 8) {
                         Button("同步已保存配置") { model.syncWebhookSettings() }
                         Button("测试已保存机器人") { model.testSavedWebhook() }
                     }.disabled(model.webhookSyncBusy || model.appUpdating || callBusy)
