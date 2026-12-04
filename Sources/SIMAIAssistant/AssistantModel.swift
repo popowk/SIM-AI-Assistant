@@ -180,18 +180,42 @@ final class AssistantModel: ObservableObject {
         }
     }
     @Published private(set) var approvedLocalSpeech = UserDefaults.standard.string(forKey: "SIMAI_APPROVED_LOCAL_SPEECH_V1") ?? ""
-    var localSpeechReview: String {
-        LocalReceptionPolicy.Reply.allCases.map { phrase in
-            let custom = (phrase == .greeting ? localGreeting : phrase == .goodbye ? localGoodbye : "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return custom.isEmpty ? phrase.text : String(custom.prefix(100))
-        }.joined(separator: "\n")
+    @Published private var localAdditionalPhrases =
+        UserDefaults.standard.dictionary(forKey: "SIMAI_LOCAL_ADDITIONAL_PHRASES_V1") as? [String: String] ?? [:]
+    var localSpeechPhrases: [String: String] {
+        var custom = localAdditionalPhrases
+        custom[LocalReceptionPolicy.Reply.greeting.rawValue] = localGreeting
+        custom[LocalReceptionPolicy.Reply.goodbye.rawValue] = localGoodbye
+        return LocalSpeechPhrases.effective(custom)
     }
+    var localSpeechReview: String { LocalSpeechPhrases.review(localSpeechPhrases) }
     var localSpeechApproved: Bool { !approvedLocalSpeech.isEmpty && approvedLocalSpeech == localSpeechReview }
+
+    var canSaveLocalSpeech: Bool {
+        !callInProgress && !answerCallBusy && !appUpdating && !adbInstalling
+    }
+
+    /// Saving explicitly authorizes exactly the displayed phrases, without
+    /// changing recording/forwarding consent or the selected reception mode.
+    @discardableResult
+    func saveLocalSpeech(_ draft: [String: String]) -> Bool {
+        guard canSaveLocalSpeech, let validated = LocalSpeechPhrases.validated(draft) else { return false }
+        localGreeting = validated[LocalReceptionPolicy.Reply.greeting.rawValue] ?? LocalReceptionPolicy.Reply.greeting.text
+        localGoodbye = validated[LocalReceptionPolicy.Reply.goodbye.rawValue] ?? LocalReceptionPolicy.Reply.goodbye.text
+        localAdditionalPhrases = validated.filter {
+            $0.key != LocalReceptionPolicy.Reply.greeting.rawValue &&
+            $0.key != LocalReceptionPolicy.Reply.goodbye.rawValue
+        }
+        UserDefaults.standard.set(localAdditionalPhrases, forKey: "SIMAI_LOCAL_ADDITIONAL_PHRASES_V1")
+        approveLocalSpeech()
+        return true
+    }
+
     func approveLocalSpeech() {
-        guard !liveVoiceActive, !liveVoiceStarting, livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
+        guard canSaveLocalSpeech else { return }
         approvedLocalSpeech = localSpeechReview
         UserDefaults.standard.set(approvedLocalSpeech, forKey: "SIMAI_APPROVED_LOCAL_SPEECH_V1")
-        if localReceptionEnabled || localFallbackEnabled { prepareLocalReception() }
+        if localReceptionEnabled || localFallbackEnabled || gptCaptureEnabled { prepareLocalReception() }
     }
     func revokeLocalSpeechApproval() {
         approvedLocalSpeech = ""
@@ -244,7 +268,7 @@ final class AssistantModel: ObservableObject {
             if localSendTranscript != oldValue { setPreauthorizedCallCapture(false) }
         }
     }
-    @Published private(set) var localCaptureStatus = "未开启录音或文字推送"
+    @Published private(set) var localCaptureStatus = ""
     @Published private(set) var pendingCaptureFinalizations = 0
     @Published var recordingRecoveryBusy = false
     // Never recover a checkpoint created or modified during this app launch.
@@ -1438,6 +1462,7 @@ final class AssistantModel: ObservableObject {
             destinationReady: !localSendTranscript || validWebhook != nil)
         callCaptureAwaitingApproval = capture != nil
         callCaptureApproved = false
+        localCaptureStatus = ""
         if wantsGPTCapture && gptEngine == nil && (localRecordAudio || localSendTranscript) {
             localCaptureStatus = "本地识别模型或Webhook 配置未就绪，本次 GPT 不录音 / 推送"
         }
@@ -1446,7 +1471,7 @@ final class AssistantModel: ObservableObject {
         } else if localEngine != nil {
             localCaptureStatus = localSendTranscript && validWebhook == nil
                 ? "Webhook 地址未配置；不发送文字"
-                : "未开启录音或文字推送"
+                : ""
         }
         let stream = PhoneAudioStream(physicalMonitorOutput: UInt32(selectedVoiceMonitorOutputID),
                                       localReception: localEngine, localCapture: capture,
