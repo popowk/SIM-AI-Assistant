@@ -410,37 +410,15 @@ struct DashboardView: View {
 
     // MARK: - 设备与基础配置
     private var quickSetupPanel: some View {
-        panel("音频设备与基础配置", symbol: "speaker.wave.2") {
+        VStack(alignment: .leading, spacing: 12) {
             let have2 = model.audio.devices.contains { $0.displayName.caseInsensitiveCompare("BlackHole 2ch") == .orderedSame }
             let have16 = model.audio.devices.contains { $0.displayName.caseInsensitiveCompare("BlackHole 16ch") == .orderedSame }
 
-            HStack(spacing: 24) {
-                Label("虚拟麦克风 2ch：\(have2 ? "正常" : "缺失")",
-                      systemImage: have2 ? "checkmark.circle.fill" : "exclamationmark.circle")
-                    .foregroundStyle(have2 ? .green : .orange)
-                Label("虚拟扬声器 16ch：\(have16 ? "正常" : "缺失")",
-                      systemImage: have16 ? "checkmark.circle.fill" : "exclamationmark.circle")
-                    .foregroundStyle(have16 ? .green : .orange)
-                Spacer()
-                if !have2 {
-                    Button("安装 2ch") {
-                        requestedBlackHoleChannels = 2
-                        confirmBlackHoleDownload = true
-                    }
-                    .buttonStyle(.bordered)
-                }
-                if !have16 {
-                    Button("安装 16ch") {
-                        requestedBlackHoleChannels = 16
-                        confirmBlackHoleDownload = true
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-            }
-            .font(.caption)
+            audioDeviceRow("BlackHole 2ch", channels: 2, installed: have2)
+            audioDeviceRow("BlackHole 16ch", channels: 16, installed: have16)
 
-            Picker("Mac 监听耳机 / 扬声器", selection: $model.selectedVoiceMonitorOutputID) {
-                Text("请选择真实耳机或扬声器").tag("")
+            Picker("监听设备", selection: $model.selectedVoiceMonitorOutputID) {
+                Text("选择耳机或扬声器").tag("")
                 ForEach(model.audio.devices.filter {
                     !$0.displayName.localizedCaseInsensitiveContains("BlackHole") &&
                     !$0.displayName.localizedCaseInsensitiveContains("aggregate") &&
@@ -451,18 +429,32 @@ struct DashboardView: View {
             }
             .disabled(model.aiReplyMonitorEnabled)
 
-            HStack(spacing: 12) {
-                Button("刷新音频设备") { model.refresh() }
-
-                Button("麦克风测试") {
-                    model.runMicrophoneTest()
-                }
-                .disabled(model.isAudioTestRunning)
+            HStack {
+                Button("麦克风测试") { model.runMicrophoneTest() }
+                    .disabled(model.isAudioTestRunning)
+                Button("刷新设备") { model.refresh() }
             }
-            .buttonStyle(.bordered)
-
-
         }
+        .padding(12)
+    }
+
+    private func audioDeviceRow(_ title: String, channels: Int, installed: Bool) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            if installed {
+                Label("已安装", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            } else {
+                Button("安装") {
+                    requestedBlackHoleChannels = channels
+                    confirmBlackHoleDownload = true
+                }
+                .accessibilityLabel("安装 BlackHole \(channels)ch")
+            }
+        }
+        .font(.subheadline)
+        .accessibilityElement(children: .contain)
     }
 
     // MARK: - 手机连接与高级维护 (Wi-Fi 局域网直连 + ADB)
@@ -479,46 +471,69 @@ struct DashboardView: View {
                 Text(model.wifiPingStatus).font(.caption).foregroundStyle(.secondary)
             }
             HStack {
-                Button(model.companionActionTitle) { model.performCompanionAction() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!model.canUseCompanionAction)
-                if model.useShizukuWiFi {
-                    Button("测试连接") { model.testWiFiConnection() }.disabled(!model.canPerformPhoneMaintenance || model.wifiPingTesting)
+                if model.adbInstalling {
+                    ProgressView().controlSize(.small)
+                    Text(model.companionActionTitle)
                 } else {
-                    Button("刷新连接") { model.inspectADB() }.disabled(!model.canPerformPhoneMaintenance || model.adbChecking)
+                    switch model.companionAction {
+                    case .install, .update:
+                        Button(model.companionActionTitle) { model.performCompanionAction() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!model.canUseCompanionAction)
+                    case .current, .newer:
+                        Label(model.companionActionTitle, systemImage: "checkmark.circle")
+                            .foregroundStyle(.secondary)
+                    case .unknown:
+                        EmptyView()
+                    }
                 }
                 Spacer()
+                if model.useShizukuWiFi {
+                    Button("测试连接") { model.testWiFiConnection() }
+                        .disabled(!model.canPerformPhoneMaintenance || model.wifiPingTesting)
+                } else {
+                    Button("刷新连接") { model.inspectADB() }
+                        .disabled(!model.canPerformPhoneMaintenance || model.adbChecking)
+                }
             }
             HStack(spacing: 12) {
                 Text("手机：\((model.useShizukuWiFi ? model.wifiDirectActive : model.adbWasAuthorized) ? model.installedCompanionVersion : "待连接")")
                 Text("内置：\(model.embeddedAPKVersionLabel)")
                 Spacer()
-                Button {
-                    model.inspectInstalledCompanionVersion()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
+                if model.companionVersionRequestID != nil {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel("正在查询手机 APK 版本")
+                } else {
+                    Button {
+                        model.inspectInstalledCompanionVersion()
+                    } label: {
+                        Label("刷新版本", systemImage: "arrow.clockwise")
+                            .labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("刷新手机 APK 版本")
+                    .accessibilityLabel("刷新手机 APK 版本")
+                    .disabled(!model.canPerformPhoneMaintenance ||
+                              (model.useShizukuWiFi ? !model.wifiDirectActive : !model.adbWasAuthorized))
                 }
-                .buttonStyle(.borderless)
-                .help("刷新手机已安装 APK 版本")
-                .accessibilityLabel("刷新手机 APK 版本")
-                .disabled(!model.canPerformPhoneMaintenance || model.companionVersionRequestID != nil ||
-                          (model.useShizukuWiFi ? !model.wifiDirectActive : !model.adbWasAuthorized))
             }
             .font(.caption).foregroundStyle(.secondary)
-            if model.lastAndroidAnswerPermission == false && model.connectionTransport != "DISCONNECTED" {
-                Label("系统接听权限未授权", systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(.orange)
-                    .help("Shizuku 接听能力需单独确认。")
-            }
+            let connected = model.useShizukuWiFi ? model.wifiDirectActive : model.adbWasAuthorized
             let permissions = model.companionPermissions
-            if (model.useShizukuWiFi ? model.wifiDirectActive : model.adbWasAuthorized),
-               model.installedCompanionVersion != "未安装",
-               permissions.phoneState == false || permissions.answerCalls == false ||
-               permissions.receiveSMS == false || permissions.notifications == false ||
-               permissions.batteryExempt == false || (model.useShizukuWiFi && permissions.shizukuAuthorized == false) {
-                Label("部分手机权限未满足", systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(.orange)
-                    .accessibilityHint("展开权限与维护查看详情")
+            let answerDenied = model.lastAndroidAnswerPermission == false && model.connectionTransport != "DISCONNECTED"
+            let otherPermissionMissing = connected && model.installedCompanionVersion != "未安装" &&
+                permissions.hasMissingPermission(wifi: model.useShizukuWiFi)
+            if answerDenied || otherPermissionMissing {
+                Button {
+                    showPhoneMaintenance = true
+                } label: {
+                    Label(answerDenied ? "系统接听权限未授权" : "部分手机权限未满足",
+                          systemImage: "exclamationmark.triangle")
+                }
+                .buttonStyle(.plain)
+                .font(.caption).foregroundStyle(.orange)
+                .accessibilityHint("展开权限与维护查看详情")
+                .help(answerDenied ? "Shizuku 接听能力需单独确认；点击查看权限详情。" : "点击查看权限详情。")
             }
             DisclosureGroup("权限与维护", isExpanded: $showPhoneMaintenance) {
                 VStack(alignment: .leading, spacing: 8) {
