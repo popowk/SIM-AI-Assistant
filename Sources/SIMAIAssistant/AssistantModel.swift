@@ -223,6 +223,11 @@ final class AssistantModel: ObservableObject {
     @Published var localGoodbye = UserDefaults.standard.string(forKey: "SIMAI_LOCAL_GOODBYE") ?? "好的，我会帮你转告王先生，再见。" {
         didSet { UserDefaults.standard.set(localGoodbye, forKey: "SIMAI_LOCAL_GOODBYE") }
     }
+    /// Shared presentation guard; operation-specific safety checks remain in their owners.
+    var callInProgress: Bool {
+        liveVoiceActive || liveVoiceStarting || livePhoneState == "RINGING" || livePhoneState == "OFFHOOK"
+    }
+
     @Published var silenceHangupSeconds = SilenceHangupPolicy.normalized(UserDefaults.standard.object(forKey: "SIMAI_SILENCE_HANGUP") as? Int ?? 0) {
         didSet { UserDefaults.standard.set(silenceHangupSeconds, forKey: "SIMAI_SILENCE_HANGUP") }
     }

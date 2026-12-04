@@ -12,78 +12,87 @@ struct EmbeddedChatGPTWebView: NSViewRepresentable {
 struct EmbeddedChatGPTVoiceWindow: View {
     @EnvironmentObject private var model: AssistantModel
     @ObservedObject var browser: EmbeddedChatGPTVoiceBrowser
+    @State private var showSettings = false
+    @State private var showAudioDetails = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("ChatGPT Voice · 内嵌浏览器")
-                    .font(.headline)
-                Spacer()
-                Button("重新加载") { browser.reload() }
-                Button("实验性启动 Voice") { model.tryStartEmbeddedVoice() }
+                Button("启动 Voice") { model.tryStartEmbeddedVoice() }
+                    .buttonStyle(.borderedProminent)
                     .disabled(!browser.loaded)
-                Button("外部浏览器打开") {
-                    NSWorkspace.shared.open(browser.configuredURL)
+                Spacer()
+                Button {
+                    browser.reload()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .accessibilityLabel("重新加载 ChatGPT")
+                .help("重新加载")
+                Menu("页面") {
+                    Button("在外部浏览器打开") {
+                        NSWorkspace.shared.open(browser.configuredURL)
+                    }
+                    Button(showSettings ? "隐藏设置" : "页面与权限设置") {
+                        showSettings.toggle()
+                    }
                 }
             }
-            HStack {
-                TextField("固定 ChatGPT 网址（例如自定义 GPT 或已有对话）",
-                          text: $browser.destinationDraft)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityLabel("固定 ChatGPT 页面地址")
-                Button("保存网址") { browser.saveDestination() }
-                    .buttonStyle(.borderedProminent)
+            if showSettings {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        TextField("ChatGPT 地址", text: $browser.destinationDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("固定 ChatGPT 页面地址")
+                        Button("保存") { browser.saveDestination() }
+                    }
+                    .help("仅支持官方 chatgpt.com，包括自定义 GPT 或已有对话。")
+                    Toggle("始终允许 ChatGPT 麦克风", isOn: Binding(
+                        get: { browser.alwaysAllowOfficialMicrophone },
+                        set: { browser.setAlwaysAllowOfficialMicrophone($0) }
+                    ))
+                    .help("只允许官方 chatgpt.com 的麦克风，不授权摄像头；关闭后逐次询问。macOS 权限仍需单独确认。")
+                    Toggle("自动启动 Voice（实验）", isOn: Binding(
+                        get: { browser.automaticVoiceButtonEnabled },
+                        set: { model.setEmbeddedVoiceAutoStart($0) }
+                    ))
+                }
+                .padding(8)
+                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
             }
-            Toggle("网站权限：始终允许 ChatGPT 使用麦克风", isOn: Binding(
-                get: { browser.alwaysAllowOfficialMicrophone },
-                set: { browser.setAlwaysAllowOfficialMicrophone($0) }
-            ))
-            .font(.headline)
-            Text("仅授权官方 chatgpt.com 的麦克风，不授权摄像头；关闭后每次询问。macOS 系统的首次麦克风授权依然需要确认。")
-                .font(.caption).foregroundStyle(.secondary)
-            Toggle("登录后自动尝试启动 Voice（实验）", isOn: Binding(
-                get: { browser.automaticVoiceButtonEnabled },
-                set: { model.setEmbeddedVoiceAutoStart($0) }
-            ))
             if browser.isolatedAudioOutputEnabled {
-                Label(browser.isolatedMicrophoneReady
-                        ? "GPT 已确认使用 BlackHole 2ch 麦克风"
-                        : "GPT 输入麦克风尚未通过验证",
-                      systemImage: browser.isolatedMicrophoneReady ? "mic.fill" : "mic.slash")
-                    .font(.caption.weight(.medium))
-                Text(browser.isolatedMicrophoneStatus)
-                    .font(.caption).foregroundStyle(.secondary)
-                Text(model.livePhoneState == "OFFHOOK" && model.liveVoiceActive
-                     ? browser.microphoneSignalStatus
-                     : "电话尚未接通或 PCM 未建立；BlackHole 输入静音是预期状态，不能据此判断 GPT 故障")
-                    .font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    Label(browser.isolatedOutputReady ? "独立音频路由已就绪" : "独立音频路由待验证",
-                          systemImage: browser.isolatedOutputReady
-                              ? "checkmark.shield" : "speaker.slash")
-                        .font(.caption.weight(.medium))
-                    Button("检查 GPT 独立声音输出") {
+                    Label(browser.isolatedMicrophoneReady ? "输入已验证" : "输入待验证",
+                          systemImage: browser.isolatedMicrophoneReady ? "mic.fill" : "mic.slash")
+                    Label(browser.isolatedOutputReady ? "输出已验证" : "输出待验证",
+                          systemImage: browser.isolatedOutputReady ? "checkmark.shield" : "speaker.slash")
+                    Spacer()
+                    Button("检查音频") {
                         browser.checkMicrophoneCapture()
                         browser.routeCurrentVoiceAudioIfNeeded(force: true)
                     }
+                }.font(.caption)
+                DisclosureGroup("音频详情", isExpanded: $showAudioDetails) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(browser.isolatedMicrophoneStatus)
+                        Text(browser.isolatedOutputStatus)
+                        if model.livePhoneState == "OFFHOOK" && model.liveVoiceActive {
+                            Text(browser.microphoneSignalStatus)
+                        }
+                    }.font(.caption).foregroundStyle(.secondary)
                 }
-                Text(browser.isolatedOutputStatus)
-                    .font(.caption).foregroundStyle(.secondary)
+                .font(.caption)
             }
             if browser.playbackBlocked {
-                Label("ChatGPT 网页要求真人点击播放：请直接点击网页里的“继续播放”。Mac 的网站麦克风许可不能替代网页播放手势。", systemImage: "hand.tap")
+                Label("请在网页内点击继续播放", systemImage: "hand.tap")
                     .font(.caption.weight(.medium))
             }
             Text(browser.status)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text("固定网址只允许官方 chatgpt.com（可选自定义 GPT／会话），不读取提示词。上方网站麦克风开关就是浏览器层面的允许/询问设置；macOS 系统隐私权限单独管理。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
             EmbeddedChatGPTWebView(controller: browser)
                 .onAppear { browser.loadIfNeeded() }
-                // Browser teardown belongs to the owner model only AFTER
-                // its window has been hidden. SwiftUI disappearance alone
-                // must not blank a page during unrelated view transitions.
+                // The model owns browser teardown, not view disappearance.
                 .frame(minHeight: 500)
         }
         .padding(12)

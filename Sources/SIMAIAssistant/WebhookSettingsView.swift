@@ -8,30 +8,33 @@ struct WebhookSettingsView: View {
     @State private var showWebhook = false
 
     private var callBusy: Bool {
-        model.liveVoiceActive || model.liveVoiceStarting ||
-        model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK"
+        model.callInProgress
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 if showWebhook {
-                    TextField("飞书或企业微信 Webhook 地址",
+                    TextField("Webhook 地址",
                               text: $model.webhookDraft)
                         .textFieldStyle(.roundedBorder)
                 } else {
-                    SecureField("粘贴飞书或企业微信 Webhook 地址",
+                    SecureField("飞书 / 企业微信 Webhook",
                                 text: $model.webhookDraft)
                         .textFieldStyle(.roundedBorder)
                 }
-                Button(showWebhook ? "隐藏" : "显示") {
+                Button {
                     showWebhook.toggle()
+                } label: {
+                    Image(systemName: showWebhook ? "eye.slash" : "eye")
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel(showWebhook ? "隐藏 Webhook 地址" : "显示 Webhook 地址")
+                .help(showWebhook ? "隐藏地址" : "显示地址")
             }
 
             if let provider = WebhookProvider.detect(model.webhookDraft) {
-                Text("已识别：\(provider.label)")
+                Text(provider.label)
                     .font(.caption).foregroundStyle(.secondary)
             } else if !model.webhookDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("请输入官方飞书或企业微信机器人地址")
@@ -50,18 +53,17 @@ struct WebhookSettingsView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(model.webhookSyncBusy || model.appUpdating || callBusy)
                 if model.webhookSavedOnMac {
-                    Menu("更多") {
+                    Menu("已保存配置") {
                         Button("同步已保存配置") { model.syncWebhookSettings() }
                         Button("测试已保存机器人") { model.testSavedWebhook() }
                     }.disabled(model.webhookSyncBusy || model.appUpdating || callBusy)
                 }
             }
 
-            if model.webhookSyncBusy {
-                ProgressView().controlSize(.small)
+            HStack {
+                if model.webhookSyncBusy { ProgressView().controlSize(.small) }
+                Text(model.webhookSyncStatus).font(.caption)
             }
-            Text(model.webhookSyncStatus)
-                .font(.caption.weight(.medium))
 
         }
         .frame(maxWidth: .infinity, alignment: .leading)

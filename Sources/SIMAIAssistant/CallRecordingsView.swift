@@ -25,8 +25,7 @@ struct CallRecordingsView: View {
     @State private var confirmRecovery = false
     private let tick = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     private var callActive: Bool {
-        model.liveVoiceActive || model.liveVoiceStarting ||
-        model.livePhoneState == "RINGING" || model.livePhoneState == "OFFHOOK"
+        model.callInProgress
     }
     private struct Record: Identifiable {
         let id: String
@@ -59,8 +58,10 @@ struct CallRecordingsView: View {
                         }
                     }.disabled(callActive || model.recordingRecoveryBusy || model.pendingCaptureFinalizations > 0 || model.appUpdating)
                 }
-                Button("打开目录") { model.openLocalRecordings() }
-                Button("刷新") { reload() }
+                Menu("记录管理") {
+                    Button("打开目录") { model.openLocalRecordings() }
+                    Button("刷新记录") { reload() }
+                }
                 Button("关闭") { dismiss() }
             }
             TextField("按时间或记录编号搜索", text: $search)
@@ -87,7 +88,9 @@ struct CallRecordingsView: View {
                             Button(playing ? "停止" : "播放") {
                                 if playing { stop() } else { play(current) }
                             }.disabled(callActive || (current.recovered && channel == "mixed"))
-                            Text(message).font(.caption).foregroundStyle(.secondary)
+                            if !message.isEmpty && !playing {
+                                Text(message).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                         ScrollView {
                             Text(transcript.isEmpty ? "暂无识别文字" : transcript)
@@ -111,11 +114,8 @@ struct CallRecordingsView: View {
                     Text("永久保留").tag(0)
                     ForEach([7, 30, 90, 180], id: \.self) { days in Text("\(days) 天").tag(days) }
                 }.frame(width: 210).disabled(callActive)
-                Text("到期完整录音移入废纸篓；应急录音不自动清理。")
-                    .font(.caption).foregroundStyle(.secondary)
+                .help("到期完整录音移入废纸篓；应急录音不自动清理。")
             }
-            Text("应急恢复仅在确认授权后进行，不自动转发；通话期间暂停播放。")
-                .font(.caption).foregroundStyle(.secondary)
         }
         .padding(18).frame(width: 760, height: 500)
         .confirmationDialog("启用录音自动清理？", isPresented: $confirmRetention, titleVisibility: .visible) {

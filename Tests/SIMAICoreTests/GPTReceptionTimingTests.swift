@@ -87,4 +87,13 @@ final class GPTReceptionTimingTests: XCTestCase {
         }
         XCTAssertTrue(local.observe(rms: 0, assistantSpeaking: false, switching: false))
     }
+
+    func testCompactGPTTogglePreservesSharedPreference() {
+        XCTAssertEqual(GPTCallerSilenceTracker.enabledSetting(true, existing: 0), 3)
+        for seconds in 1...5 {
+            XCTAssertEqual(GPTCallerSilenceTracker.enabledSetting(true, existing: seconds), seconds)
+            XCTAssertEqual(GPTCallerSilenceTracker.enabledSetting(false, existing: seconds), 0)
+        }
+    }
+
 }
