@@ -9,7 +9,6 @@ struct DashboardView: View {
     @State private var previewExport = false
     @State private var showPhoneDiagnostics = false
     @State private var showCallRecords = false
-    @State private var cleanupDays = 0
     @State private var confirmLogCleanup = false
     @State private var confirmAPKReset = false
     @State private var requestedBlackHoleChannels = 16
@@ -69,8 +68,8 @@ struct DashboardView: View {
             Text("仅针对 SIM AI Companion。此操作会通过 ADB 卸载 APK（清除应用私有数据和权限）并重装。重装后请在手机上确认系统授权。")
         }
         .confirmationDialog("确认清理应用日志？", isPresented: $confirmLogCleanup, titleVisibility: .visible) {
-            Button(cleanupDays == 0 ? "确认清空全部日志" : "确认清理旧日志", role: .destructive) {
-                model.cleanOldLogs(days: cleanupDays)
+            Button("确认清空全部日志", role: .destructive) {
+                model.cleanOldLogs(days: 0)
             }
             Button("取消", role: .cancel) {}
         } message: {
@@ -610,13 +609,13 @@ struct DashboardView: View {
                 Spacer()
             }
             HStack {
-                ForEach([1, 7, 14, 0], id: \.self) { days in
-                    Button(days == 0 ? "清空全部日志" : "清理 \(days) 天前的日志",
-                           role: .destructive) {
-                        cleanupDays = days
-                        if model.prepareLogCleanup(days: days) { confirmLogCleanup = true }
-                    }.disabled(model.phoneDiagnosticsCollecting)
-                }
+                Toggle("自动清理 7 天前的日志", isOn: $model.autoLogCleanupEnabled)
+                    .toggleStyle(.checkbox)
+                    .help("仅清理 Mac 应用旧日志；关闭后仍保留原有日志容量和最长保留期限保护。")
+                Spacer()
+                Button("清空全部日志", role: .destructive) {
+                    if model.prepareLogCleanup(days: 0) { confirmLogCleanup = true }
+                }.disabled(model.phoneDiagnosticsCollecting)
             }
             Text(model.phoneDiagnosticsStatus).font(.caption).foregroundStyle(.secondary)
         }
