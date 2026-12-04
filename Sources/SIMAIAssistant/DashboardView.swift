@@ -219,12 +219,8 @@ struct DashboardView: View {
                     }
                 }
                 if model.localReceptionEnabled || model.localFallbackEnabled {
-                    DisclosureGroup("审核本地自动播放话术") {
-                        Text(model.localSpeechReview).font(.caption).textSelection(.enabled)
-                        Button(model.localSpeechApproved ? "撤回全部本地话术授权" : "确认以上全部话术，允许本地自动播报") {
-                            if model.localSpeechApproved { model.revokeLocalSpeechApproval() } else { model.approveLocalSpeech() }
-                        }.disabled(callBusy)
-                        .help("修改话术后需重新审核；未审核时不会自动播报或接管。")
+                    DisclosureGroup("本地播放话术") {
+                        LocalSpeechEditor(phrases: model.localSpeechPhrases)
                     }
                 }
                 if !model.localReceptionEnabled {
@@ -242,9 +238,6 @@ struct DashboardView: View {
                         .disabled(callBusy)
                 }
                 if model.localReceptionEnabled {
-                    TextField("本地接待开场话术", text: $model.localGreeting).disabled(callBusy)
-                    TextField("本地接待结束话术", text: $model.localGoodbye).disabled(callBusy)
-                        .help("修改后重新准备并审核话术。")
                     if !model.localReceptionText.isEmpty {
                         Text("本次通话识别（仅本机）").font(.caption.bold())
                         Text(model.localReceptionText.joined(separator: "\n"))
@@ -293,7 +286,9 @@ struct DashboardView: View {
                         model.setCurrentCallCaptureApproval(!model.callCaptureApproved)
                     }
                 }
-                if model.localRecordAudio || model.localSendTranscript || model.callCaptureAwaitingApproval {
+                if !model.localCaptureStatus.isEmpty &&
+                    (model.localRecordAudio || model.localSendTranscript || model.callCaptureAwaitingApproval ||
+                     model.pendingCaptureFinalizations > 0) {
                     Text(model.localCaptureStatus).font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -631,6 +626,73 @@ struct DashboardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+private struct LocalSpeechEditor: View {
+    @EnvironmentObject private var model: AssistantModel
+    @State private var draft: [String: String]
+
+    init(phrases: [String: String]) {
+        _draft = State(initialValue: phrases)
+    }
+
+    private var validDraft: [String: String]? { LocalSpeechPhrases.validated(draft) }
+    private var changed: Bool { draft != model.localSpeechPhrases }
+
+    private func title(_ reply: LocalReceptionPolicy.Reply) -> String {
+        switch reply {
+        case .greeting: return "开场"
+        case .purpose: return "询问来意"
+        case .delivery: return "快递 / 外卖"
+        case .business: return "业务咨询"
+        case .callback: return "请求回电"
+        case .noted: return "确认事项"
+        case .repeatPlease: return "未听清"
+        case .goodbye: return "结束"
+        case .noSensitive: return "敏感信息提醒"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(LocalSpeechPhrases.editable, id: \.rawValue) { reply in
+                LabeledContent(title(reply)) {
+                    TextField(reply.text, text: Binding(
+                        get: { draft[reply.rawValue] ?? reply.text },
+                        set: { draft[reply.rawValue] = $0 }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel(title(reply) + "话术")
+                    .disabled(!model.canSaveLocalSpeech)
+                }
+            }
+            LabeledContent(title(.noSensitive)) {
+                Text(LocalReceptionPolicy.Reply.noSensitive.text)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            if validDraft == nil {
+                Text("每条话术最多 \(LocalSpeechPhrases.maxLength) 字，不含换行。")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            HStack {
+                Button("保存并授权播报") {
+                    if model.saveLocalSpeech(draft) { draft = model.localSpeechPhrases }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!model.canSaveLocalSpeech || validDraft == nil || (!changed && model.localSpeechApproved))
+                if changed {
+                    Button("取消修改") { draft = model.localSpeechPhrases }
+                }
+                Spacer()
+                if model.localSpeechApproved {
+                    Button("撤回授权") { model.revokeLocalSpeechApproval() }
+                        .disabled(!model.canSaveLocalSpeech)
+                }
+            }
+        }
+        .padding(.top, 6)
     }
 }
 

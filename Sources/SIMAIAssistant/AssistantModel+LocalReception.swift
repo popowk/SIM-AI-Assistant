@@ -121,7 +121,11 @@ extension AssistantModel {
         localReceptionReady = false
         localReceptionPreparing = true
         localReceptionStatus = "正在加载本地语音引擎…"
-        let engine = LocalReceptionEngine(customPhrases: [.greeting: localGreeting, .goodbye: localGoodbye]) { [weak self] event in
+        let phrases = localSpeechPhrases
+        let customPhrases = Dictionary(uniqueKeysWithValues: LocalReceptionPolicy.Reply.allCases.map {
+            ($0, LocalSpeechPhrases.text(for: $0, custom: phrases[$0.rawValue]))
+        })
+        let engine = LocalReceptionEngine(customPhrases: customPhrases) { [weak self] event in
             Task { @MainActor in
                 guard let self, self.localEngineGeneration == generation,
                       self.localReceptionEnabled || self.localFallbackEnabled || self.gptCaptureEnabled else { return }
