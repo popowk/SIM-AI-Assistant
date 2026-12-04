@@ -380,6 +380,13 @@ final class AssistantModel: ObservableObject {
     var pendingWebhookRestore: (trustGeneration: Int, expires: Date)?
     @Published var selectedADBPath = UserDefaults.standard.string(forKey: "SIMAI_ADB_PATH") ?? ""
     @Published var cleanupPreviewText = ""
+    @Published var autoLogCleanupEnabled = UserDefaults.standard.object(forKey: "SIMAI_AUTO_LOG_CLEANUP") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(autoLogCleanupEnabled, forKey: "SIMAI_AUTO_LOG_CLEANUP")
+            nextLogCleanupAt = .distantPast
+        }
+    }
+    var nextLogCleanupAt = Date.distantPast
     @Published var isAudioTestRunning = false
     @Published var alertText: String?
     @Published var reproductionNotes = ""
