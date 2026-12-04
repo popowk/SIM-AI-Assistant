@@ -33,6 +33,7 @@ extension AssistantModel {
                     self.nextIdleMaintenanceAt = Date().addingTimeInterval(5)
                     self.drainCallWebhookIfNeeded()
                     self.maintainRecordingsIfNeeded()
+                    self.maintainLogsIfNeeded()
                     self.maintainUpdateBackupsIfNeeded()
                 }
                 self.checkIdleOwnedVoiceCleanup()
