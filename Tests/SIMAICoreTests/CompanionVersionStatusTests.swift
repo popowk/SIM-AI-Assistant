@@ -106,4 +106,14 @@ final class CompanionVersionStatusTests: XCTestCase {
         XCTAssertEqual(CompanionVersionStatus.action(installed: installed.version, absent: false, bundledCode: 54), .current)
     }
 
+
+    func testCompactPermissionWarningDistinguishesUnknownAndMissing() {
+        XCTAssertFalse(CompanionPermissions().hasMissingPermission(wifi: true))
+        XCTAssertTrue(CompanionPermissions(answerCalls: false).hasMissingPermission(wifi: false))
+        let shizuku = CompanionPermissions(shizukuAuthorized: false)
+        XCTAssertFalse(shizuku.hasMissingPermission(wifi: false))
+        XCTAssertTrue(shizuku.hasMissingPermission(wifi: true))
+        XCTAssertTrue(shizuku.summary(wifi: true).contains("未满足：Shizuku 就绪"))
+    }
+
 }
