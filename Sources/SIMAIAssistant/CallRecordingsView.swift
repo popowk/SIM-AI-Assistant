@@ -48,21 +48,24 @@ struct CallRecordingsView: View {
             HStack {
                 Text("通话记录").font(.headline)
                 Spacer()
-                if !recoverable.isEmpty {
-                    Menu("恢复应急录音（\(recoverable.count)）") {
-                        ForEach(recoverable) { candidate in
-                            Button(candidate.date.formatted(date: .abbreviated, time: .standard)) {
-                                recoverySelection = candidate
-                                confirmRecovery = true
-                            }
-                        }
-                    }.disabled(callActive || model.recordingRecoveryBusy || model.pendingCaptureFinalizations > 0 || model.appUpdating)
-                }
-                Menu("记录管理") {
-                    Button("打开目录") { model.openLocalRecordings() }
-                    Button("刷新记录") { reload() }
-                }
+                Button("打开目录") { model.openLocalRecordings() }
+                Button("刷新记录") { reload() }
                 Button("关闭") { dismiss() }
+            }
+            if !recoverable.isEmpty {
+                DisclosureGroup("恢复应急录音（\(recoverable.count)）") {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(recoverable) { candidate in
+                                Button("恢复 " + candidate.date.formatted(date: .abbreviated, time: .standard)) {
+                                    recoverySelection = candidate
+                                    confirmRecovery = true
+                                }
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: 100)
+                    .disabled(callActive || model.recordingRecoveryBusy || model.pendingCaptureFinalizations > 0 || model.appUpdating)
+                }
             }
             TextField("按时间或记录编号搜索", text: $search)
             HStack(alignment: .top, spacing: 12) {
