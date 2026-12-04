@@ -10,9 +10,9 @@ SIM AI Assistant 是一套运行于 Apple Silicon Mac 与 Android 手机的 AI �
 | 电话自动接待 | 实时监听来电、接通及挂机状态；语音和音频通道就绪后自动接听，支持手动接听与挂断。 |
 | GPT 语音接待 | 通过内置 ChatGPT 官方 Voice 网页建立双向电话语音，支持接待提示词保存与复制。 |
 | 本地离线接待 | 使用本地中文语音识别和 macOS 系统语音完成常见来意识别及接待，可独立运行，也可作为 GPT 的备用接待。 |
-| 可编辑话术 | 支持本地开场、结束话术及 GPT 接待提示词编辑；本地自动播报内容需审核确认。 |
+| 可编辑话术 | 支持编辑并保存八条本地普通接待话术及 GPT 接待提示词；保存本地话术时明确授权播报，敏感信息提醒保持固定。 |
 | 音频路由与恢复 | 双向 16 kHz PCM 语音传输、BlackHole 虚拟声卡路由、音频健康检测及异常恢复。 |
-| 静默自动挂机 | 可配置对方静默时间，AI 播报期间暂停静默计时。 |
+| 静默自动挂机 | 本地接待可配置 1–5 秒；GPT 首次有效回复后至少连续静默 15 秒才允许挂机，音频异常及回复期间不计时。 |
 | 通话录音与转写 | 独立授权后保存双向音频和本地识别文字；不会自动插播录音告知。GPT 模式目前仅转写来电者文字。 |
 | Webhook | 同一地址输入自动识别飞书/Lark 或企业微信，支持已授权的通话文字推送及新短信通知；可通过 USB ADB、已信任的 Shizuku Wi-Fi 或手机端配置。内部设置、存储及同步模型使用通用 Webhook 命名，并保留旧配置兼容。 |
 | 独立模型下载 | 本地识别模型按需手动下载、校验与缓存，不将模型权重重复打包进安装包。 |
@@ -25,7 +25,21 @@ SIM AI Assistant 是一套运行于 Apple Silicon Mac 与 Android 手机的 AI �
 
 - [当前发布版本](https://github.com/popowk/SIM-AI-Assistant/releases/tag/dev-latest)：完整 Mac ZIP、伴侣 APK、校验及增量更新资源。
 - [真机验收清单](Docs/DEVICE-ACCEPTANCE.md)：当前版本回归测试，不再重复维护历史版本说明。
-- [固定签名与升级](docs/ANDROID_SIGNING_MIGRATION.md) · [Android 伴侣](AndroidCompanion/README.md) · [音频协议](AudioProbe/README.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
+- [固定签名与升级](Docs/ANDROID_SIGNING_MIGRATION.md) · [Android 伴侣](AndroidCompanion/README.md) · [音频协议](AudioProbe/README.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
+
+## 目录结构
+
+| 目录 | 用途 |
+| --- | --- |
+| Sources/SIMAIAssistant | macOS 应用、连接及接待控制 |
+| Sources/SIMAICore | 可独立测试的协议与业务规则 |
+| AndroidCompanion | Android 伴侣及共享应用 Logo |
+| AudioProbe | Android 电话音频 Helper |
+| LocalReception | 本地识别程序 |
+| Resources | macOS 应用元数据 |
+| Scripts | 构建、签名、发行和维护 |
+| Tests | 核心自动化测试 |
+| Docs | 验收与签名维护文档 |
 
 ## 运行环境
 
