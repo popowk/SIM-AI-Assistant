@@ -39,6 +39,14 @@ public struct GPTAnswerDelay {
 /// This is a PCM heuristic, not proof that either party heard the audio.
 public struct GPTCallerSilenceTracker {
     public static let minimumSeconds = 15
+
+    /// The simplified GPT toggle keeps the existing shared preference.
+    /// Explicitly enabling a disabled setting uses a 3-second local fallback.
+    public static func enabledSetting(_ enabled: Bool, existing: Int) -> Int {
+        guard enabled else { return 0 }
+        let normalized = SilenceHangupPolicy.normalized(existing)
+        return normalized == 0 ? 3 : normalized
+    }
     private let seconds: Int
     private var quietSince: TimeInterval?
     private var quietFrames = 0
