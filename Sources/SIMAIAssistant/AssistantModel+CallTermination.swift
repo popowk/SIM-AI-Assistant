@@ -67,7 +67,9 @@ extension AssistantModel {
         let expectedSequence = automaticOffhookSequence
         let adb = selectedADBPath
         let existingLink = bridgeLink
-        autoCallStatus = "Voice 已结束，正在请求手机挂断自动接听的电话……"
+        autoCallStatus = reason == "GPT_BIDIRECTIONAL_PCM_SILENCE" || reason == "CALLER_PCM_SILENCE"
+            ? "持续静默，正在请求手机挂断自动接听的电话……"
+            : "Voice 已结束，正在请求手机挂断自动接听的电话……"
         log(.info, .call, "已触发 Voice 自动挂断保护",
             details: ["trigger": reason, "guard": "AUTO_ANSWER_SESSION_SEQUENCE"])
         Task { [weak self] in

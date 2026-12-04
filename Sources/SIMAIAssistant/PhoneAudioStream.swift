@@ -19,6 +19,7 @@ enum LiveAudioEvent {
     case downlinkSignal(peakRMS: Double, recentRMS: Double)
     case replyWindowSignal(recentRMS: Double)
     case callerSilenceLimit
+    case gptSilenceLimit
     case finished(reason: String, received: Int, sent: Int, endedAt: TimeInterval)
 }
 
@@ -55,6 +56,25 @@ final class PhoneAudioStream {
     private var transportRecovering = false
     private var awaitingFreshGPTForward = false
     private let silenceSeconds: Int
+    private let gptAutomaticReception: Bool
+    // Accessed only under gate. A route change invalidates prior GPT reply evidence.
+    private var gptRouteEpoch: UInt64 = 0
+    private var gptReplySent = false
+    private var gptQuietEligible = false
+
+    private func resetGPTSilenceRouteLocked() {
+        gptRouteEpoch &+= 1
+        gptReplySent = false
+        gptQuietEligible = false
+    }
+
+    var gptSilenceStillEligible: Bool {
+        gate.lock(); defer { gate.unlock() }
+        return active && !closed && !transportRecovering && !takeoverPending &&
+            takeoverEngine == nil && aiReplyToPhone && gptReplySent && gptQuietEligible &&
+            chatGPTVirtualMic != nil && aiReplyCapture != nil &&
+            Date().timeIntervalSince(lastAudibleUplink) >= 1.0
+    }
     private var setup: ADBAudioStreamSetup?
     private var active = false
     private let onEvent: (LiveAudioEvent) -> Void
@@ -66,6 +86,7 @@ final class PhoneAudioStream {
          capturePreauthorized: Bool = false,
          allowOwnedLocalReconnect: Bool = false,
          allowOwnedGPTReconnect: Bool = false,
+         gptAutomaticReception: Bool = false,
          silenceSeconds: Int = 0,
          onEvent: @escaping (LiveAudioEvent) -> Void) {
         self.physicalMonitorOutput = physicalMonitorOutput
@@ -75,6 +96,7 @@ final class PhoneAudioStream {
         self.capturePreauthorized = capturePreauthorized
         self.allowOwnedLocalReconnect = allowOwnedLocalReconnect
         self.allowOwnedGPTReconnect = allowOwnedGPTReconnect
+        self.gptAutomaticReception = gptAutomaticReception
         self.silenceSeconds = SilenceHangupPolicy.normalized(silenceSeconds)
         self.onEvent = onEvent
         self.microphone = LiveMacMicrophone(queue: microphoneQueue)
@@ -92,6 +114,7 @@ final class PhoneAudioStream {
         gate.lock()
         guard active, !closed, !transportRecovering, localReception == nil, takeoverEngine == nil, !takeoverPending else { gate.unlock(); return false }
         takeoverPending = true
+        resetGPTSilenceRouteLocked()
         aiReplyToPhone = false
         let virtualMic = chatGPTVirtualMic; chatGPTVirtualMic = nil
         let aiCapture = aiReplyCapture; aiReplyCapture = nil
@@ -195,6 +218,7 @@ final class PhoneAudioStream {
             gate.lock()
             let old = chatGPTVirtualMic
             chatGPTVirtualMic = nil
+            resetGPTSilenceRouteLocked()
             gate.unlock()
             old?.stop()
             return
@@ -211,7 +235,10 @@ final class PhoneAudioStream {
         gate.lock()
         let available = active && !closed
         let previous = chatGPTVirtualMic
-        if available { chatGPTVirtualMic = output }
+        if available {
+            chatGPTVirtualMic = output
+            resetGPTSilenceRouteLocked()
+        }
         gate.unlock()
         guard available else {
             output.stop()
@@ -227,6 +254,7 @@ final class PhoneAudioStream {
         if !enabled {
             gate.lock()
             aiReplyToPhone = false
+            resetGPTSilenceRouteLocked()
             let previous = aiReplyCapture
             aiReplyCapture = nil
             gate.unlock()
@@ -257,6 +285,7 @@ final class PhoneAudioStream {
         if available {
             aiReplyToPhone = false
             aiReplyCapture = capture
+            resetGPTSilenceRouteLocked()
         }
         gate.unlock()
         guard available else {
@@ -272,6 +301,7 @@ final class PhoneAudioStream {
             // Muting remains legal during reconnect and after socket close.
             gate.lock()
             aiReplyToPhone = false
+            resetGPTSilenceRouteLocked()
             let capture = aiReplyCapture
             gate.unlock()
             capture?.setPhoneForwarding(false)
@@ -296,6 +326,7 @@ final class PhoneAudioStream {
             gate.lock()
             let accepted = capture != nil && aiReplyCapture === capture && active && !closed && !transportRecovering
             if accepted {
+                if !aiReplyToPhone { resetGPTSilenceRouteLocked() }
                 aiReplyToPhone = true
                 awaitingFreshGPTForward = false
             }
@@ -537,6 +568,8 @@ final class PhoneAudioStream {
         var downlinkPeakRMS = 0.0
         var downlinkWindowRMS = 0.0
         var silence = CallerSilenceTracker(seconds: silenceSeconds)
+        var gptSilence = GPTCallerSilenceTracker(seconds: silenceSeconds)
+        var observedGPTEpoch: UInt64?
         var arrivalGaps = PCMGapTracker()
         localCapture?.setDownlinkProtocol(protocolVersion)
         // Keep the original engine, capture, authorization and overall time
@@ -571,7 +604,10 @@ final class PhoneAudioStream {
                     guard let ack = PCMUplinkAckTracker.acknowledgedFrames(packet),
                           uplinkAck.observe(ack) else { reason = "AUDIO_SEQUENCE_INVALID"; break }
                 }
-                if gap > 0 { silence = CallerSilenceTracker(seconds: silenceSeconds) }
+                if gap > 0 {
+                    silence = CallerSilenceTracker(seconds: silenceSeconds)
+                    gptSilence.reset()
+                }
                 localCapture?.noteDownlinkSequence(missing: gap, sourceGapMs: sequenceTracker.maxSourceIntervalMs)
                 frame = Array(packet.dropFirst(protocolVersion == 3 ? 12 : 8))
             } else {
@@ -588,6 +624,7 @@ final class PhoneAudioStream {
             if arrivalGaps.observe(ProcessInfo.processInfo.systemUptime) {
                 // Do not carry pre-stall silence into an automatic hangup.
                 silence = CallerSilenceTracker(seconds: silenceSeconds)
+                gptSilence.reset()
             }
             let rms = sqrt(power / 320.0)
             downlinkPeakRMS = max(downlinkPeakRMS, rms)
@@ -599,9 +636,32 @@ final class PhoneAudioStream {
             let switching = takeoverPending || transportRecovering
             let suppressSilence = switching || awaitingFreshGPTForward
             let currentLocal = takeoverEngine ?? localReception
+            let gptEpoch = gptRouteEpoch
+            let replySent = gptReplySent
+            let routeOutput = chatGPTVirtualMic
+            let gptRouteReady = aiReplyToPhone && aiReplyCapture != nil && !suppressSilence
             gate.unlock()
-            if silence.observe(rms: rms, assistantSpeaking: assistantSpeaking, switching: suppressSilence) {
-                report(.callerSilenceLimit)
+            if currentLocal != nil {
+                gptSilence.reset()
+                if silence.observe(rms: rms, assistantSpeaking: assistantSpeaking, switching: suppressSilence) {
+                    report(.callerSilenceLimit)
+                }
+            } else if gptAutomaticReception {
+                if observedGPTEpoch != gptEpoch {
+                    gptSilence.reset()
+                    observedGPTEpoch = gptEpoch
+                }
+                let ready = gptRouteReady && (routeOutput?.renderedFrames() ?? 0) > 0
+                let hangup = gptSilence.observe(rms: rms, routeReady: ready, replySent: replySent,
+                    assistantSpeaking: assistantSpeaking, now: ProcessInfo.processInfo.systemUptime)
+                gate.lock()
+                let stillCurrent = gptRouteEpoch == gptEpoch && !closed && !transportRecovering
+                if stillCurrent {
+                    gptQuietEligible = gptSilence.limitReached && ready && replySent && !assistantSpeaking &&
+                        rms.isFinite && rms >= 0 && rms < 0.004
+                }
+                gate.unlock()
+                if hangup && stillCurrent { report(.gptSilenceLimit) }
             }
             gate.lock()
             let callerMonitor = callerMonitorEnabled
@@ -709,6 +769,7 @@ final class PhoneAudioStream {
                 localCapture?.noteTransportRecovery(gapMs: Int(max(0,
                     ProcessInfo.processInfo.systemUptime - interruptedAt) * 1000))
                 silence = CallerSilenceTracker(seconds: silenceSeconds)
+                gptSilence.reset()
                 arrivalGaps = PCMGapTracker()
                 reason = "STREAM_DISCONNECTED"
                 report(.status("同一通话音频已恢复"))
@@ -791,6 +852,7 @@ final class PhoneAudioStream {
     private func suspendGPTForTransportRecovery() {
         gate.lock()
         transportRecovering = true
+        resetGPTSilenceRouteLocked()
         awaitingFreshGPTForward = true
         aiReplyToPhone = false
         let previousCapture = aiReplyCapture
@@ -907,6 +969,7 @@ final class PhoneAudioStream {
             }
             gate.lock()
             let forwardAI = aiReplyToPhone
+            let gptEpoch = gptRouteEpoch
             let capture = aiReplyCapture
             let currentLocal = takeoverEngine ?? localReception
             let switching = takeoverPending || transportRecovering || (awaitingFreshGPTForward && currentLocal == nil)
@@ -931,7 +994,14 @@ final class PhoneAudioStream {
             }
             if hasAudio && !switching { currentLocal?.noteAudibleReplySent() }
             gate.lock()
-            if hasAudio { lastAudibleUplink = Date() }
+            if hasAudio {
+                lastAudibleUplink = Date()
+                gptQuietEligible = false
+                if forwardAI && capture != nil && currentLocal == nil && !switching &&
+                    gptRouteEpoch == gptEpoch && aiReplyToPhone && aiReplyCapture === capture {
+                    gptReplySent = true
+                }
+            }
             sent += 1
             txLateFrames = priorLate + pacing.lateFrames
             gate.unlock()

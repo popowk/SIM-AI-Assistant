@@ -450,6 +450,7 @@ final class AssistantModel: ObservableObject {
     var autoCallState = AutoCallStateMachine()
     private var autoCallAudioRequested = false
     var incomingVoicePending = false
+    private var gptAnswerDelay = GPTAnswerDelay()
     /// The current ringing session owns this WebKit Voice page even if the
     /// Android answer response was lost. It is safe to close on real IDLE.
     var autoStartedWebVoiceForRing = false
@@ -698,6 +699,7 @@ final class AssistantModel: ObservableObject {
     }
 
     private func onEmbeddedVoiceCapture(_ active: Bool) {
+        if !active { gptAnswerDelay.reset() }
         embeddedVoiceCaptureActive = active
         guard useEmbeddedVoiceBrowser, !localFallbackForCurrentRing, !gptTransportRecovering,
               !userStoppedReceptionForCall else { return }
@@ -1292,6 +1294,20 @@ final class AssistantModel: ObservableObject {
             automaticVoiceReadinessIssues().isEmpty && !adbInstalling &&
             (state != "OFFHOOK" || (matchesObservedRing &&
                 (automaticAnswerAcknowledged || (!useShizukuWiFi && automaticAnswerRequested))))
+        // Only GPT waits for stable readiness. Local reception returns above.
+        if state == "RINGING" && !automaticAnswerRequested && !answerCallBusy {
+            let settled = gptAnswerDelay.canAnswer(session: bridgeCursor.session,
+                sequence: bridgeCursor.lastSequence, ready: armed && matchesObservedRing,
+                now: ProcessInfo.processInfo.systemUptime)
+            guard settled else {
+                if armed && matchesObservedRing {
+                    autoCallStatus = "GPT 已就绪，等待音频稳定后接听（约 3 秒）"
+                }
+                return
+            }
+        } else if state != "RINGING" {
+            gptAnswerDelay.reset()
+        }
         let action = autoCallState.update(state: state, armed: armed)
         switch action {
         case .answerIncoming:
@@ -1440,6 +1456,8 @@ final class AssistantModel: ObservableObject {
                                           autoCallAudioRequested && ownedAutomaticCall &&
                                           useEmbeddedVoiceBrowser && isolatedChatGPTOutputEnabled &&
                                           embeddedVoiceBrowser.automaticVoiceButtonEnabled,
+                                      gptAutomaticReception: localEngine == nil && ownedAutomaticCall &&
+                                          autoCallAudioRequested && useEmbeddedVoiceBrowser,
                                       silenceSeconds: silenceHangupSeconds) { [weak self] update in
             Task { @MainActor in
                 guard let self, self.voiceSessionID == id else { return }
@@ -1528,6 +1546,14 @@ final class AssistantModel: ObservableObject {
                     if !self.gptTransportRecovering && self.voiceRecoveryDeadline == nil &&
                        self.automaticAnswerAcknowledged && self.livePhoneState == "OFFHOOK" {
                         self.requestAutomaticHangup(reason: "CALLER_PCM_SILENCE")
+                    }
+                case .gptSilenceLimit:
+                    if !self.gptTransportRecovering && self.voiceRecoveryDeadline == nil &&
+                       self.automaticAnswerAcknowledged && self.livePhoneState == "OFFHOOK" &&
+                       !self.localFallbackForCurrentRing && self.embeddedVoiceCaptureActive &&
+                       self.chatGPTVoiceRouteEnabled && self.aiReplyToPhoneEnabled &&
+                       self.voiceStream?.gptSilenceStillEligible == true {
+                        self.requestAutomaticHangup(reason: "GPT_BIDIRECTIONAL_PCM_SILENCE")
                     }
                 case .downlinkSignal(let peakRMS, let recentRMS):
                     self.liveDownlinkPeakRMS = peakRMS
