@@ -208,8 +208,10 @@ struct DashboardView: View {
                         Text(model.localModelDownloading ? model.localModelStatus : model.localReceptionStatus)
                             .font(.caption)
                         Spacer()
-                        Menu(model.localModelDownloading || model.localReceptionPreparing ? "准备中…" :
-                             model.localReceptionReady ? "模型维护" : "准备模型") {
+                        if model.localModelDownloading || model.localReceptionPreparing {
+                            ProgressView().controlSize(.small)
+                        }
+                        HStack(spacing: 8) {
                             Button(LocalModelStore.filesPresent ? "准备本地模型" : "下载并准备模型") {
                                 if LocalModelStore.filesPresent { model.prepareLocalReception() }
                                 else { model.downloadLocalModel() }
@@ -556,26 +558,31 @@ struct DashboardView: View {
                             Text(model.adbBridgeHealthDetail).font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    Menu("维护操作") {
-                        if model.useShizukuWiFi {
-                            Button("重新建立信任") { model.reestablishWiFiTrust() }
-                        } else {
-                            Button("选择 adb") { model.selectADB() }
-                            if !model.selectedADBPath.isEmpty {
-                                Button("恢复自动搜索") { model.resetADBSelection() }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            if model.useShizukuWiFi {
+                                Button("重新建立信任") { model.reestablishWiFiTrust() }
+                            } else {
+                                Button("选择 adb") { model.selectADB() }
+                                if !model.selectedADBPath.isEmpty {
+                                    Button("恢复自动搜索") { model.resetADBSelection() }
+                                }
+                                Button("重启 ADB") { model.restartADB() }
+                                Button("诊断连接") { model.inspectBridgeHealth() }
+                                    .disabled(model.adbBridgeHealthChecking)
                             }
-                            Button("重启 ADB") { model.restartADB() }
-                            Button("诊断连接") { model.inspectBridgeHealth() }
-                                .disabled(model.adbBridgeHealthChecking)
-                            Button("手机权限") { model.openPhonePermissionSettings() }
-                            Button("打开 Shizuku") { model.launchShizukuOnPhone() }
-                                .disabled(model.shizukuLaunching)
                         }
-                        Button("恢复系统声音") {
-                            model.restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
+                        HStack {
+                            if !model.useShizukuWiFi {
+                                Button("手机权限") { model.openPhonePermissionSettings() }
+                                Button("打开 Shizuku") { model.launchShizukuOnPhone() }
+                                    .disabled(model.shizukuLaunching)
+                            }
+                            Button("恢复系统声音") {
+                                model.restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
+                            }
                         }
                         if !model.useShizukuWiFi {
-                            Divider()
                             Button("卸载并重装 APK", role: .destructive) { confirmAPKReset = true }
                                 .disabled(!model.embeddedAPKAvailable)
                         }
@@ -597,20 +604,19 @@ struct DashboardView: View {
             HStack {
                 Button("导出诊断") { previewExport = true }
                     .disabled(model.phoneDiagnosticsCollecting)
-                Menu("日志") {
-                    Button("打开日志目录") { model.openLogFolder() }
-                    Button("手机日志") { showPhoneDiagnostics = true; model.readPhoneDiagnostics() }
-                        .disabled(model.phoneDiagnosticsCollecting || model.liveVoiceActive || model.liveVoiceStarting)
-                    Divider()
-                    ForEach([1, 7, 14, 0], id: \.self) { days in
-                        Button(days == 0 ? "清空全部日志" : "清理 \(days) 天前的日志",
-                               role: .destructive) {
-                            cleanupDays = days
-                            if model.prepareLogCleanup(days: days) { confirmLogCleanup = true }
-                        }.disabled(model.phoneDiagnosticsCollecting)
-                    }
-                }
+                Button("打开日志目录") { model.openLogFolder() }
+                Button("手机日志") { showPhoneDiagnostics = true; model.readPhoneDiagnostics() }
+                    .disabled(model.phoneDiagnosticsCollecting || model.liveVoiceActive || model.liveVoiceStarting)
                 Spacer()
+            }
+            HStack {
+                ForEach([1, 7, 14, 0], id: \.self) { days in
+                    Button(days == 0 ? "清空全部日志" : "清理 \(days) 天前的日志",
+                           role: .destructive) {
+                        cleanupDays = days
+                        if model.prepareLogCleanup(days: days) { confirmLogCleanup = true }
+                    }.disabled(model.phoneDiagnosticsCollecting)
+                }
             }
             Text(model.phoneDiagnosticsStatus).font(.caption).foregroundStyle(.secondary)
         }
