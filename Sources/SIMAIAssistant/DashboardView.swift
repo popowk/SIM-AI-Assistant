@@ -187,12 +187,12 @@ struct DashboardView: View {
             }
             if !model.localReceptionEnabled {
                 if model.localFallbackEnabled {
-                    LabeledContent("GPT 静默挂机", value: model.silenceHangupSeconds > 0 ? "15 秒" : "关闭")
+                    LabeledContent("GPT 静默挂机", value: model.silenceHangupSeconds > 0 ? "\(GPTCallerSilenceTracker.minimumSeconds) 秒" : "关闭")
                 } else {
-                    Toggle("静默挂机（15 秒）", isOn: Binding(
+                    Toggle("静默挂机（\(GPTCallerSilenceTracker.minimumSeconds) 秒）", isOn: Binding(
                         get: { model.silenceHangupSeconds > 0 },
                         set: { enabled in
-                            model.silenceHangupSeconds = enabled ? max(3, model.silenceHangupSeconds) : 0
+                            model.silenceHangupSeconds = GPTCallerSilenceTracker.enabledSetting(enabled, existing: model.silenceHangupSeconds)
                         }
                     ))
                     .disabled(callBusy)
@@ -230,7 +230,8 @@ struct DashboardView: View {
                 if !model.localReceptionEnabled {
                     DisclosureGroup("GPT 接待话术") {
                         TextEditor(text: $model.gptReceptionPrompt).frame(minHeight: 90)
-                        Button("复制到 ChatGPT") { model.copyGPTReceptionPrompt() }
+                            .accessibilityLabel("GPT 接待话术")
+                        Button("复制话术") { model.copyGPTReceptionPrompt() }
                             .help("复制至剪贴板，需在 ChatGPT 中粘贴。")
                     }
                     Toggle("GPT 失败时使用本地备用接待", isOn: Binding(
@@ -292,7 +293,7 @@ struct DashboardView: View {
                         model.setCurrentCallCaptureApproval(!model.callCaptureApproved)
                     }
                 }
-                if model.callCaptureAwaitingApproval || (model.liveVoiceActive && (model.localRecordAudio || model.localSendTranscript)) {
+                if model.localRecordAudio || model.localSendTranscript || model.callCaptureAwaitingApproval {
                     Text(model.localCaptureStatus).font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -309,10 +310,6 @@ struct DashboardView: View {
                 }
                 .buttonStyle(.borderedProminent)
 
-                if model.useEmbeddedVoiceBrowser && !callBusy {
-                    Button("测试 Voice") { model.tryStartEmbeddedVoice() }
-                }
-
                 if !callBusy && (model.voiceSessionPrepared || model.aiReplyToPhoneEnabled) {
                     Button("停止值守会话") {
                         model.setVoiceSessionPrepared(false)
@@ -327,7 +324,7 @@ struct DashboardView: View {
             // 状态详情
             HStack {
                 Text(model.autoCallStatus)
-                    .font(.caption.weight(.medium))
+                    .font(.caption)
                 Spacer()
                 if model.liveVoiceActive && showAdvancedTools {
                     Text("下行 \(model.liveVoiceRxFrames) · 上行 \(model.liveVoiceTxFrames)")
@@ -493,7 +490,7 @@ struct DashboardView: View {
                 Spacer()
             }
             HStack(spacing: 12) {
-                Text("客户端：\((model.useShizukuWiFi ? model.wifiDirectActive : model.adbWasAuthorized) ? model.installedCompanionVersion : "待连接")")
+                Text("手机：\((model.useShizukuWiFi ? model.wifiDirectActive : model.adbWasAuthorized) ? model.installedCompanionVersion : "待连接")")
                 Text("内置：\(model.embeddedAPKVersionLabel)")
                 Spacer()
                 Button {
@@ -509,8 +506,19 @@ struct DashboardView: View {
             }
             .font(.caption).foregroundStyle(.secondary)
             if model.lastAndroidAnswerPermission == false && model.connectionTransport != "DISCONNECTED" {
-                Text("手机系统接听权限未授权；Shizuku 接听能力需单独确认")
+                Label("系统接听权限未授权", systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
+                    .help("Shizuku 接听能力需单独确认。")
+            }
+            let permissions = model.companionPermissions
+            if (model.useShizukuWiFi ? model.wifiDirectActive : model.adbWasAuthorized),
+               model.installedCompanionVersion != "未安装",
+               permissions.phoneState == false || permissions.answerCalls == false ||
+               permissions.receiveSMS == false || permissions.notifications == false ||
+               permissions.batteryExempt == false || (model.useShizukuWiFi && permissions.shizukuAuthorized == false) {
+                Label("部分手机权限未满足", systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+                    .accessibilityHint("展开权限与维护查看详情")
             }
             DisclosureGroup("权限与维护", isExpanded: $showPhoneMaintenance) {
                 VStack(alignment: .leading, spacing: 8) {
