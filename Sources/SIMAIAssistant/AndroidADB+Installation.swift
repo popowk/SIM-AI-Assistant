@@ -146,19 +146,6 @@ extension ADBInspector {
         }
     }
 
-    static func installedCompanionVersion(at selected: String?, expectedSerial: String? = nil) -> String {
-        guard let adb = executable(at: selected) else { return "ADB 不可用" }
-        let authorized: [(serial: String, state: String)]
-        switch run(adb, args: ["devices"], timeout: 8) {
-        case .completed(0, let raw): authorized = parseDevices(raw)
-        default: return "暂时无法查询手机 APK"
-        }
-        let phones = authorized.filter { $0.state == "device" }
-        guard phones.count == 1, expectedSerial == nil || expectedSerial == phones[0].serial else { return "设备未确认" }
-        return installedVersionForSerial(executable: adb, serial: phones[0].serial)
-            ?? "版本未确认"
-    }
-
     /// Query the unique current device, never infer package absence from a failed command.
     static func inspectCompanion(at selected: String?, expectedSerial: String?) -> (String, CompanionPermissions) {
         guard let adb = executable(at: selected),

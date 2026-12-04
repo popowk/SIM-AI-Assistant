@@ -39,15 +39,18 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/SIMAIAssistant"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 
+# Use the Android resource as the single source for both application icons.
+LOGO="$ROOT/AndroidCompanion/app/src/main/res/mipmap-nodpi/simai_logo.jpg"
+test -s "$LOGO"
 # Generate the native iconset from the shared compressed logo.
 ICON_TMP="$(mktemp -d)"
 trap 'rm -rf "$ICON_TMP"' EXIT
 ICONSET="$ICON_TMP/AppIcon.iconset"
 mkdir -p "$ICONSET"
 for SIZE in 16 32 128 256 512; do
-  sips -s format png -z "$SIZE" "$SIZE" "$ROOT/Resources/AppIcon.jpg" --out "$ICONSET/icon_${SIZE}x${SIZE}.png" >/dev/null
+  sips -s format png -z "$SIZE" "$SIZE" "$LOGO" --out "$ICONSET/icon_${SIZE}x${SIZE}.png" >/dev/null
   DOUBLE=$((SIZE * 2))
-  sips -s format png -z "$DOUBLE" "$DOUBLE" "$ROOT/Resources/AppIcon.jpg" --out "$ICONSET/icon_${SIZE}x${SIZE}@2x.png" >/dev/null
+  sips -s format png -z "$DOUBLE" "$DOUBLE" "$LOGO" --out "$ICONSET/icon_${SIZE}x${SIZE}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 test -s "$APP/Contents/Resources/AppIcon.icns"
