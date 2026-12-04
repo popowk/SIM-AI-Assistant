@@ -57,6 +57,45 @@ public struct LocalReceptionPolicy {
     }
 }
 
+/// One effective phrase table shared by the editor, approval and renderer.
+public enum LocalSpeechPhrases {
+    public static let maxLength = 100
+
+    public static var editable: [LocalReceptionPolicy.Reply] {
+        LocalReceptionPolicy.Reply.allCases.filter { $0 != .noSensitive }
+    }
+
+    public static func text(for reply: LocalReceptionPolicy.Reply, custom: String?) -> String {
+        guard reply != .noSensitive else { return reply.text }
+        let trimmed = (custom ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? reply.text : String(trimmed.prefix(maxLength))
+    }
+
+    public static func effective(_ custom: [String: String]) -> [String: String] {
+        Dictionary(uniqueKeysWithValues: LocalReceptionPolicy.Reply.allCases.map {
+            ($0.rawValue, text(for: $0, custom: custom[$0.rawValue]))
+        })
+    }
+
+    public static func review(_ custom: [String: String]) -> String {
+        LocalReceptionPolicy.Reply.allCases.map {
+            text(for: $0, custom: custom[$0.rawValue])
+        }.joined(separator: "\n")
+    }
+
+    /// Editing is explicit, bounded and single-line. Blank restores the
+    /// existing default. The sensitive-information warning stays fixed.
+    public static func validated(_ draft: [String: String]) -> [String: String]? {
+        var result: [String: String] = [:]
+        for reply in editable {
+            let value = (draft[reply.rawValue] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard value.count <= maxLength, !value.contains(where: \.isNewline) else { return nil }
+            result[reply.rawValue] = text(for: reply, custom: value)
+        }
+        return result
+    }
+}
+
 /// Explicit authorization is required; unknown or negative answers never grant it.
 public enum LocalCaptureConsent {
     public static func canStartAutomatically(configured: Bool, ownedCall: Bool,
