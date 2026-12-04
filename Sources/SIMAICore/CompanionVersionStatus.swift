@@ -83,11 +83,19 @@ public struct CompanionPermissions: Codable, Equatable, Sendable {
         self.shizukuAuthorized = shizukuAuthorized
     }
 
-    public func summary(wifi: Bool) -> String {
-        let permissions: [(String, Bool?)] = [
+    private func entries(wifi: Bool) -> [(String, Bool?)] {
+        [
             ("电话状态", phoneState), ("接听", answerCalls), ("短信", receiveSMS),
             ("通知", notifications), ("电池白名单", batteryExempt)
         ] + (wifi ? [("Shizuku 就绪", shizukuAuthorized)] : [])
+    }
+
+    public func hasMissingPermission(wifi: Bool) -> Bool {
+        entries(wifi: wifi).contains { $0.1 == false }
+    }
+
+    public func summary(wifi: Bool) -> String {
+        let permissions = entries(wifi: wifi)
         let confirmed = permissions.filter { $0.1 == true }.map { $0.0 }
         let missing = permissions.filter { $0.1 == false }.map { $0.0 }
         let unknown = permissions.filter { $0.1 == nil }.map { $0.0 }
