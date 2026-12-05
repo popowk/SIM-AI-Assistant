@@ -52,7 +52,7 @@ struct DashboardView: View {
             .padding(10)
         }
         .disclosureGroupStyle(CompactDashboardDisclosureStyle())
-        .frame(minWidth: 430, idealWidth: 460, minHeight: 520)
+        .frame(minWidth: 380, idealWidth: 410, minHeight: 520)
         .confirmationDialog("下载官方 BlackHole 安装包？", isPresented: $confirmBlackHoleDownload,
                             titleVisibility: .visible) {
             Button("确认下载并打开安装包（\(requestedBlackHoleChannels)ch）") {
@@ -104,7 +104,7 @@ struct DashboardView: View {
                     Spacer()
                     Button("关闭") { showPhoneDiagnostics = false }
                 }
-            }.padding(10).frame(width: 460, height: 480)
+            }.padding(8).frame(width: 390, height: 480)
         }
         .sheet(isPresented: $showWiFiPairing) {
             DirectWiFiPairingView(discovery: model.wifiDiscovery).environmentObject(model)
@@ -138,13 +138,25 @@ struct DashboardView: View {
                     .help("Build \(model.buildNumber)")
                     .accessibilityLabel("客户端版本 \(model.version)，Build \(model.buildNumber)")
                 Spacer()
-                Button(model.appUpdating ? "更新中…" : "检查更新") { model.updateApplication() }
-                    .disabled(callBusy || model.appUpdating || !model.canInstallAppUpdate)
+                Menu {
+                    Button("检查更新") { model.updateApplication() }
+                        .disabled(callBusy || model.appUpdating || !model.canInstallAppUpdate)
+                    Picker("下载源", selection: $model.downloadSource) {
+                        ForEach(DownloadSource.allCases, id: \.self) { source in
+                            Text(source.label).tag(source)
+                        }
+                    }.disabled(model.appUpdating || model.localModelDownloading)
+                    Divider()
+                    Button("国内下载") { NSWorkspace.shared.open(DownloadSource.domesticReleasePage) }
+                    Button("官方下载") { NSWorkspace.shared.open(DownloadSource.officialReleasePage) }
+                } label: {
+                    Label(model.appUpdating ? "更新中" : "更新", systemImage: "arrow.down.circle")
+                }.fixedSize().help("更新与下载 · " + model.downloadSource.label)
                 Button {
                     model.smsSendStatus = ""
                     showSMSComposer = true
                 } label: {
-                    Label("短信", systemImage: "message")
+                    Image(systemName: "message").help("短信").accessibilityLabel("发送短信")
                 }.disabled(callBusy || model.smsSendBusy)
                 Button { showCallRecords = true } label: {
                     Image(systemName: "clock.arrow.circlepath")
@@ -234,22 +246,17 @@ struct DashboardView: View {
                         if model.localModelDownloading || model.localReceptionPreparing {
                             ProgressView().controlSize(.small)
                         }
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 6) {
-                                Button(LocalModelStore.filesPresent ? "准备本地模型" : "下载并准备模型") {
-                                if LocalModelStore.filesPresent { model.prepareLocalReception() }
-                                else { model.downloadLocalModel() }
-                            }
-                                Button("重新下载并校验") { model.downloadLocalModel() }
-                            }
-                            VStack(alignment: .trailing, spacing: 4) {
-                                Button(LocalModelStore.filesPresent ? "准备本地模型" : "下载并准备模型") {
-                                    if LocalModelStore.filesPresent { model.prepareLocalReception() }
-                                    else { model.downloadLocalModel() }
-                                }
-                                Button("重新下载并校验") { model.downloadLocalModel() }
-                            }
+                        Button(LocalModelStore.filesPresent ? "加载模型" : "下载模型") {
+                            if LocalModelStore.filesPresent { model.prepareLocalReception() }
+                            else { model.downloadLocalModel() }
                         }.disabled(model.localModelDownloading || model.localReceptionPreparing || callBusy)
+                        Menu {
+                            Button("下载 / 校验") { model.downloadLocalModel() }
+                            Picker("下载源", selection: $model.downloadSource) {
+                                ForEach(DownloadSource.allCases, id: \.self) { source in Text(source.label).tag(source) }
+                            }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                            .fixedSize().disabled(model.localModelDownloading || model.localReceptionPreparing || callBusy)
                     }
                 }
                 if model.localReceptionEnabled || model.localFallbackEnabled {
@@ -618,15 +625,15 @@ struct DashboardView: View {
                                 .help("同版本完整覆盖测试，不清空数据")
                         }
                         if !model.useShizukuWiFi {
-                            HStack(spacing: 6) {
-                                Button("选择 adb") { model.selectADB() }
+                            Menu("ADB 工具") {
+                                Button("选择 ADB") { model.selectADB() }
                                 if !model.selectedADBPath.isEmpty {
                                     Button("恢复自动搜索") { model.resetADBSelection() }
                                 }
                                 Button("重启 ADB") { model.restartADB() }
                                 Button("诊断连接") { model.inspectBridgeHealth() }
                                     .disabled(model.adbBridgeHealthChecking)
-                            }
+                            }.fixedSize()
                         }
                         HStack(spacing: 6) {
                             if model.useShizukuWiFi {
@@ -666,13 +673,13 @@ struct DashboardView: View {
             HStack {
                 Button("导出诊断") { previewExport = true }
                     .disabled(model.phoneDiagnosticsCollecting)
-                Button("打开日志目录") { model.openLogFolder() }
+                Button("目录") { model.openLogFolder() }.help("打开日志目录")
                 Button("手机日志") { showPhoneDiagnostics = true; model.readPhoneDiagnostics() }
                     .disabled(model.phoneDiagnosticsCollecting || model.liveVoiceActive || model.liveVoiceStarting)
                 Spacer()
             }
             HStack {
-                Toggle("自动清理 7 天前的日志", isOn: $model.autoLogCleanupEnabled)
+                Toggle("自动清理旧日志（7 天）", isOn: $model.autoLogCleanupEnabled)
                     .toggleStyle(.checkbox)
                     .help("仅清理 Mac 应用旧日志；关闭后仍保留原有日志容量和最长保留期限保护。")
                 Spacer()
@@ -757,7 +764,7 @@ private struct LocalSpeechEditor: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(LocalSpeechPhrases.editable, id: \.rawValue) { reply in
                 HStack(spacing: 6) {
-                    Text(title(reply)).frame(width: 82, alignment: .leading)
+                    Text(title(reply)).frame(width: 68, alignment: .leading)
                     TextField(reply.text, text: Binding(
                         get: { draft[reply.rawValue] ?? reply.text },
                         set: { draft[reply.rawValue] = $0 }
@@ -768,7 +775,7 @@ private struct LocalSpeechEditor: View {
                 }
             }
             HStack(alignment: .top, spacing: 6) {
-                Text(title(.noSensitive)).frame(width: 82, alignment: .leading)
+                Text(title(.noSensitive)).frame(width: 68, alignment: .leading)
                 Text(LocalReceptionPolicy.Reply.noSensitive.text)
                     .font(.caption).foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -830,7 +837,7 @@ private struct ExportPreviewView: View {
             }
         }
         .padding(22)
-        .frame(width: 460, height: 500)
+        .frame(width: 390, height: 500)
     }
 }
 #endif

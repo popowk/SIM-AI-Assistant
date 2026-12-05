@@ -29,12 +29,11 @@ struct EmbeddedChatGPTVoiceWindow: View {
                 }
                 .accessibilityLabel("重新加载 ChatGPT")
                 .help("重新加载")
-                Button("浏览器打开") {
-                    NSWorkspace.shared.open(browser.configuredURL)
-                }
-                Button(showSettings ? "收起设置" : "设置") {
-                    showSettings.toggle()
-                }
+                Menu {
+                    Button("浏览器打开") { NSWorkspace.shared.open(browser.configuredURL) }
+                    Button(showSettings ? "收起设置" : "设置") { showSettings.toggle() }
+                } label: { Image(systemName: "gearshape") }
+                    .fixedSize().accessibilityLabel("Voice 设置")
             }
             if showSettings {
                 VStack(alignment: .leading, spacing: 8) {
@@ -65,7 +64,7 @@ struct EmbeddedChatGPTVoiceWindow: View {
                     Label(browser.isolatedOutputReady ? "输出已验证" : "输出待验证",
                           systemImage: browser.isolatedOutputReady ? "checkmark.shield" : "speaker.slash")
                     Spacer()
-                    Button("检查音频") {
+                    Button("检查") {
                         browser.checkMicrophoneCapture()
                         browser.routeCurrentVoiceAudioIfNeeded(force: true)
                     }

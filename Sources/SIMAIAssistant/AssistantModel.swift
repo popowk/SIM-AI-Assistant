@@ -22,6 +22,9 @@ final class AssistantModel: ObservableObject {
     @Published var smsSendStatus = ""
     @Published var appUpdating = false
     @Published var appUpdateVersion = ""
+    @Published var downloadSource = DownloadSource(rawValue: UserDefaults.standard.string(forKey: DownloadSource.preferenceKey) ?? "") ?? .official {
+        didSet { UserDefaults.standard.set(downloadSource.rawValue, forKey: DownloadSource.preferenceKey) }
+    }
     @Published var appUpdateStatus = ""
     @Published var appUpdateDownloadedBytes = 0
     @Published var appUpdateTotalBytes: Int?
@@ -482,10 +485,10 @@ final class AssistantModel: ObservableObject {
             window = existing
         } else {
             let created = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 540, height: 720),
+                contentRect: NSRect(x: 0, y: 0, width: 460, height: 720),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered, defer: false)
-            created.contentMinSize = NSSize(width: 430, height: 580)
+            created.contentMinSize = NSSize(width: 380, height: 580)
             created.title = "ChatGPT Voice · 内嵌浏览器"
             created.isReleasedWhenClosed = false
             created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]

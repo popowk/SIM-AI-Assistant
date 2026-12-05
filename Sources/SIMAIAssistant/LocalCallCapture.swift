@@ -224,6 +224,11 @@ final class LocalCallCapture {
                 try Self.write(Self.wav(mixed), to: dir.appendingPathComponent("mixed.wav"))
                 try Self.write(Data(text.utf8), to: dir.appendingPathComponent("transcript.txt"))
                 var metadata = payload.3
+                // Local authorized archive only, after diagnostic metrics
+                // were extracted. Do not persist unknown or invalid numbers.
+                if let number = CallRecordNumber.validated(callerNumber) {
+                    metadata["callerNumber"] = number
+                }
                 metadata["mixedAlignment"] = placements == nil ? "FIRST_FRAME_ONLY_FALLBACK" : "PER_TRANSPORT_SEGMENT_MAC_TIMING_ESTIMATE"
                 metadata["mixedDurationMs"] = mixed.count / 32
                 diagnosticMetrics["mixedDurationMs"] = String(mixed.count / 32)

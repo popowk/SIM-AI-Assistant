@@ -14,6 +14,7 @@ struct CallRecordingsView: View {
     @State private var selected: String?
     @State private var search = ""
     @State private var transcript = ""
+    @State private var showCoverage = false
     @State private var player: AVAudioPlayer?
     @State private var playing = false
     @State private var channel = "mixed"
@@ -32,6 +33,7 @@ struct CallRecordingsView: View {
         let folder: URL
         let date: Date
         let seconds: Double?
+        let callerNumber: String?
         let coverage: String
         let recovered: Bool
         var label: String { date.formatted(date: .abbreviated, time: .standard) + (recovered ? " · 应急恢复" : "") }
@@ -39,7 +41,7 @@ struct CallRecordingsView: View {
     private var filtered: [Record] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         if query.isEmpty { return records }
-        return records.filter { $0.label.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query) }
+        return records.filter { $0.label.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query) || ($0.callerNumber?.localizedCaseInsensitiveContains(query) ?? false) }
     }
     private var current: Record? { records.first { $0.id == selected } }
 
@@ -48,8 +50,12 @@ struct CallRecordingsView: View {
             HStack {
                 Text("通话记录").font(.headline)
                 Spacer()
-                Button("打开目录") { model.openLocalRecordings() }
-                Button("刷新记录") { reload() }
+                Menu {
+                    Button("打开目录") { model.openLocalRecordings() }
+                    Button("刷新记录") { reload() }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }.fixedSize().accessibilityLabel("记录操作")
                 Button("关闭") { dismiss() }
             }
             if !recoverable.isEmpty {
@@ -67,21 +73,24 @@ struct CallRecordingsView: View {
                     .disabled(callActive || model.recordingRecoveryBusy || model.pendingCaptureFinalizations > 0 || model.appUpdating)
                 }
             }
-            TextField("按时间或记录编号搜索", text: $search)
-            HStack(alignment: .top, spacing: 12) {
+            TextField("搜索号码、时间或编号", text: $search)
+            VStack(alignment: .leading, spacing: 8) {
                 List(selection: $selected) {
                     ForEach(filtered) { record in
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(record.label)
-                            Text(record.seconds.map { String(format: "%.1f 秒", $0) } ?? "时长未知")
+                            Text(record.callerNumber ?? "未知号码").font(.body.weight(.medium))
+                            Text(record.label + " · " + (record.seconds.map { String(format: "%.0f 秒", $0) } ?? "未知时长"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }.tag(record.id)
                     }
-                }.frame(width: 160)
+                }.frame(height: 140)
                 VStack(alignment: .leading, spacing: 8) {
                     if let current {
-                        Text(current.label).font(.headline)
-                        Text(current.coverage).font(.caption).foregroundStyle(.secondary)
+                        Text(current.callerNumber ?? "未知号码").font(.headline).textSelection(.enabled)
+                        Text(current.label).font(.caption).foregroundStyle(.secondary)
+                        DisclosureGroup("录音详情", isExpanded: $showCoverage) {
+                            Text(current.coverage).font(.caption).foregroundStyle(.secondary)
+                        }
                         Picker("播放", selection: $channel) {
                             if !current.recovered { Text("双方").tag("mixed") }
                             Text("来电者").tag("caller")
@@ -120,7 +129,7 @@ struct CallRecordingsView: View {
                 .help("到期完整录音移入废纸篓；应急录音不自动清理。")
             }
         }
-        .padding(10).frame(width: 480, height: 500)
+        .padding(8).frame(width: 390, height: 560)
         .confirmationDialog("启用录音自动清理？", isPresented: $confirmRetention, titleVisibility: .visible) {
             Button("确认保留 \(proposedRetention) 天") { model.setRecordingRetentionDays(proposedRetention) }
             Button("取消", role: .cancel) {}
@@ -140,6 +149,7 @@ struct CallRecordingsView: View {
         .onAppear { reload() }
         .onDisappear { stop() }
         .onChange(of: selected) { _ in
+            showCoverage = false
             stop()
             if current?.recovered == true && channel == "mixed" { channel = "caller" }
             loadTranscript()
@@ -163,12 +173,14 @@ struct CallRecordingsView: View {
                   safeFile(folder, name: "transcript.txt") != nil,
                   let date = values.creationDate ?? values.contentModificationDate else { return nil }
             var seconds: Double?
+            var callerNumber: String?
             var recovered = false
             var coverage = "录音完整性未知"
             if let file = safeFile(folder, name: "recording-info.json"),
                let data = boundedRead(file, limit: 64 * 1024),
                let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
                 recovered = info["recoveredEmergency"] as? Bool == true
+                callerNumber = CallRecordNumber.validated(info["callerNumber"] as? String)
                 if let rx = info["callerDurationMs"] as? Double, let tx = info["assistantDurationMs"] as? Double {
                     seconds = max(rx, tx) / 1000
                 }
@@ -217,7 +229,7 @@ struct CallRecordingsView: View {
             } else {
                 guard safeFile(folder, name: "mixed.wav") != nil else { return nil }
             }
-            return Record(id: folder.lastPathComponent, folder: folder, date: date, seconds: seconds, coverage: coverage, recovered: recovered)
+            return Record(id: folder.lastPathComponent, folder: folder, date: date, seconds: seconds, callerNumber: callerNumber, coverage: coverage, recovered: recovered)
         }.sorted { $0.date > $1.date }
         if !records.contains(where: { $0.id == selected }) { selected = records.first?.id }
         if current?.recovered == true && channel == "mixed" { channel = "caller" }

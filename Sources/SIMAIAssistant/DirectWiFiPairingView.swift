@@ -10,7 +10,7 @@ struct DirectWiFiPairingView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("无线配对").font(.headline)
-            Text("手机 Companion 点击「配对 Mac」，选择对应设备。两端核对码一致后，在手机确认。").font(.caption)
+            Text("手机点击「配对 Mac」，核对两端配对码并确认。").font(.caption)
             if discovery.candidates.isEmpty {
                 Text("正在发现同一局域网内的 Companion…").foregroundStyle(.secondary).font(.caption)
             }
@@ -23,7 +23,7 @@ struct DirectWiFiPairingView: View {
                 Button("关闭") { dismiss() }
             }
         }
-        .padding(12).frame(width: 340)
+        .padding(10).frame(width: 320)
     }
 }
 #endif

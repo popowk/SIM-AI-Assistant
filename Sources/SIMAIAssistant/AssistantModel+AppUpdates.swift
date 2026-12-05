@@ -47,13 +47,14 @@ extension AssistantModel {
         appUpdateStatus = "正在检查发行版本…"
         appUpdateDownloadedBytes = 0
         appUpdateTotalBytes = nil
+        let source = downloadSource
         appUpdateTask = Task { [weak self] in
             defer {
                 self?.appUpdating = false
                 self?.appUpdateTask = nil
             }
             do {
-                let prepared = try await IncrementalAppUpdater.prepare { [weak self] progress in
+                let prepared = try await IncrementalAppUpdater.prepare(source: source) { [weak self] progress in
                     await MainActor.run { [weak self] in
                         guard let self, self.appUpdateTask?.isCancelled == false else { return }
                         self.appUpdateVersion = progress.version

@@ -28,7 +28,7 @@ SIM AI Assistant 是一套运行于 Apple Silicon Mac 与 Android 手机的 AI �
 
 ## 下载与维护
 
-- [下载安装](https://github.com/popowk/SIM-AI-Assistant/releases/tag/dev-latest)
+- [官方下载](https://github.com/popowk/SIM-AI-Assistant/releases/tag/dev-latest) · [国内代理下载](https://git.wksite.cn/popowk/SIM-AI-Assistant/releases/tag/dev-latest)
 - [维护与验收](Docs/MAINTENANCE.md)
 - [第三方声明](THIRD_PARTY_NOTICES.md)
 
