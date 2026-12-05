@@ -227,6 +227,8 @@ struct ShizukuWiFiTransport: Sendable {
         case "VERSION_DOWNGRADE": return "检测到版本降级，已取消安装"
         case "APK_HASH_MISMATCH": return "APK SHA-256 校验失败，已取消安装"
         case "PACKAGE_MISMATCH": return "APK 包名不匹配，已取消安装"
+        case "SECURE_KEYGUARD": return "手机处于有密码或安全凭据的锁屏状态，未执行安装"
+        case "SCREEN_PREPARATION_FAILED": return "手机唤醒或解除无密码锁屏未成功，未执行安装"
         case "INSTALL_BLOCKED": return "Android 系统拒绝安装，已安全停止并保留旧版"
         case "STORAGE_FULL": return "手机存储空间不足，旧版本未主动卸载"
         default: return "Shizuku Wi-Fi 更新失败（HTTP \(status)）；旧版本未主动卸载"

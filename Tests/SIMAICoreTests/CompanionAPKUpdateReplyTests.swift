@@ -11,7 +11,7 @@ final class CompanionAPKUpdateReplyTests: XCTestCase {
     }
 
     func testOnlyDefiniteFailuresSkipVersionReconciliation() {
-        for code in ["CALL_ACTIVE", "CALL_OR_TRUST_CHANGED", "SIGNATURE_MISMATCH", "INSTALL_BUSY", "STAGE_OR_HASH_FAILED"] {
+        for code in ["CALL_ACTIVE", "CALL_OR_TRUST_CHANGED", "SIGNATURE_MISMATCH", "INSTALL_BUSY", "STAGE_OR_HASH_FAILED", "SECURE_KEYGUARD", "SCREEN_PREPARATION_FAILED"] {
             XCTAssertTrue(CompanionAPKUpdateReply.isDefiniteRejection(code))
         }
         for code in ["", "INSTALL_VERIFY_FAILED", "INSTALL_SENT_VERIFY_PENDING", "SHELL_OPERATION_FAILED", "UPLOAD_OR_INSTALL_EXCEPTION"] {

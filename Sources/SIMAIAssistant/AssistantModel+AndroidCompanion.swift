@@ -290,7 +290,8 @@ extension AssistantModel {
                 self.log(outcome.succeeded ? .info : .warn, .system,
                     outcome.succeeded ? "Shizuku Wi-Fi APK 更新已确认" : "Shizuku Wi-Fi APK 更新未确认",
                     details: ["success": String(outcome.succeeded),
-                              "transport": "PINNED_TLS_SHIZUKU"])
+                              "transport": "PINNED_TLS_SHIZUKU",
+                              "reason": outcome.status])
                 if !outcome.didInstall { self.inspectInstalledCompanionVersion() }
                 if outcome.didInstall {
                     // App replacement may restart the Android listener. Keep
