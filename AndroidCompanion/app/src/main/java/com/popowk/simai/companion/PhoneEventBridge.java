@@ -59,6 +59,8 @@ final class PhoneEventBridge {
     private volatile boolean apkInstallInProgress;
     private volatile String lastState = "UNKNOWN";
     private int sequence = 0;
+    // RAM only; protected by events lock. Never included in disk snapshots.
+    private String currentCallerNumber;
     private volatile ServerSocket listener;
     private Thread worker;
     private ThreadPoolExecutor requests;
@@ -127,11 +129,19 @@ final class PhoneEventBridge {
         if (state.equals(lastState)) return;
         synchronized (events) {
             lastState = state;
+            if ("RINGING".equals(state) || "IDLE".equals(state)) currentCallerNumber = null;
             events.add(new CallEvent(++sequence, state, System.currentTimeMillis()));
             while (events.size() > MAX_EVENTS) events.remove(0);
         }
         // Asynchronously persist snapshot via executor to prevent lock-order deadlock
         persistSnapshot();
+    }
+
+    void updateCallerNumber(String number) {
+        if (number == null || !number.matches("[+0-9*#() .-]{1,40}") || !number.matches(".*[0-9].*")) return;
+        synchronized (events) {
+            if ("RINGING".equals(lastState)) currentCallerNumber = number;
+        }
     }
 
     void start() throws Exception {
@@ -878,7 +888,7 @@ final class PhoneEventBridge {
         try { since = Long.parseLong(first.substring(start, end)); }
         catch (NumberFormatException ignored) { since = 0; }
         if (since < 0) since = 0;
-        JSONObject body = snapshot(since);
+        JSONObject body = snapshot(since, true);
         reply(client, 200, body.toString());
     }
 
@@ -907,7 +917,7 @@ final class PhoneEventBridge {
         }
     }
 
-    private JSONObject snapshot(long since) throws Exception {
+    private JSONObject snapshot(long since, boolean includeCallerNumber) throws Exception {
         JSONObject body = new JSONObject();
         body.put("schema", 1);
         body.put("session", session);
@@ -934,6 +944,9 @@ final class PhoneEventBridge {
         synchronized (events) {
             body.put("state", lastState);
             body.put("seq", sequence);
+            if (includeCallerNumber && currentCallerNumber != null &&
+                    context.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
+                body.put("callerNumber", currentCallerNumber);
             for (CallEvent event : events) {
                 if (event.seq <= since) continue;
                 JSONObject row = new JSONObject();
@@ -965,7 +978,7 @@ final class PhoneEventBridge {
         synchronized (snapshotWriteLock) {
             FileOutputStream out = null;
             try {
-                byte[] bytes = snapshot(0).toString().getBytes(StandardCharsets.UTF_8);
+                byte[] bytes = snapshot(0, false).toString().getBytes(StandardCharsets.UTF_8);
                 out = snapshotFile.startWrite();
                 out.write(bytes);
                 snapshotFile.finishWrite(out);
