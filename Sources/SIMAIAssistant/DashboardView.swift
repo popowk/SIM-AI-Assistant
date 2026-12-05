@@ -148,7 +148,9 @@ struct DashboardView: View {
                         set: { model.downloadSource = $0 ? .domestic : .official }
                     )).disabled(model.appUpdating || model.localModelDownloading)
                 } label: {
-                    Label(model.appUpdating ? "更新中" : "更新", systemImage: "arrow.down.circle")
+                    Label(model.appUpdating ? "更新中" : (model.appUpdateStatus == "已是当前发布版本" ? "最新版" : "更新"),
+                          systemImage: model.appUpdateStatus == "已是当前发布版本" && !model.appUpdating
+                              ? "checkmark.circle" : "arrow.down.circle")
                 }.fixedSize().help("更新与下载 · " + model.downloadSource.label)
                 Button {
                     model.smsSendStatus = ""
@@ -169,9 +171,16 @@ struct DashboardView: View {
                     Spacer()
                     if model.appUpdating {
                         Button("取消") { model.cancelAppUpdate() }
+                    } else {
+                        Button {
+                            model.appUpdateStatus = ""
+                        } label: { Image(systemName: "xmark.circle") }
+                            .buttonStyle(.borderless)
+                            .help("关闭更新提示")
+                            .accessibilityLabel("关闭更新提示")
                     }
                 }.font(.caption)
-                if let total = model.appUpdateTotalBytes {
+                if model.appUpdating, let total = model.appUpdateTotalBytes {
                     let current = model.appUpdateDownloadedBytes
                     if total > 0 {
                         ProgressView(value: Double(min(current, total)), total: Double(total))
@@ -322,7 +331,7 @@ struct DashboardView: View {
                     model.setEmbeddedVoiceBrowserEnabled(true)
                     model.showEmbeddedVoiceWindow(activate: true)
                 } label: {
-                    Label("打开 ChatGPT Voice", systemImage: "macwindow")
+                    Label("ChatGPT Voice", systemImage: "macwindow")
                 }
                 .buttonStyle(.borderedProminent)
 
@@ -378,59 +387,61 @@ struct DashboardView: View {
     @ViewBuilder
     private var callStateBanner: some View {
         if model.livePhoneState == "OFFHOOK" {
-            HStack {
+            VStack(alignment: .leading, spacing: 6) {
                 Label("通话中", systemImage: "phone.fill")
                     .font(.headline)
                     .foregroundStyle(.green)
-                Spacer()
-                if model.liveVoiceActive || model.liveVoiceStarting {
-                    Button("停止接待") {
-                        model.stopReceptionForCurrentCall()
+                HStack(spacing: 6) {
+                    if model.liveVoiceActive || model.liveVoiceStarting {
+                        Button("停止接待") { model.stopReceptionForCurrentCall() }
+                            .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.bordered)
+                    Button(role: .destructive) {
+                        model.hangupCurrentCall()
+                    } label: {
+                        Label("挂断", systemImage: "phone.down.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
                 }
-                Button(role: .destructive) {
-                    model.hangupCurrentCall()
-                } label: {
-                    Label("挂断电话", systemImage: "phone.down.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
             }
-            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
             .background(.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
         } else if model.livePhoneState == "RINGING" {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("来电响铃中", systemImage: "phone.arrow.down.left.fill")
-                        .font(.headline).foregroundStyle(.orange)
-                    if !model.answerCallStatus.isEmpty {
-                        Text(model.answerCallStatus).font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                Label("来电", systemImage: "phone.arrow.down.left.fill")
+                    .font(.headline).foregroundStyle(.orange)
+                if !model.answerCallStatus.isEmpty {
+                    Text(model.answerCallStatus).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 6) {
+                    Button {
+                        model.answerIncomingPhoneCall()
+                    } label: {
+                        Label("接听", systemImage: "phone.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .disabled(model.answerCallBusy)
+
+                    Button(role: .destructive) {
+                        model.hangupCurrentCall()
+                    } label: {
+                        Label("拒接", systemImage: "phone.down.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+
+                    if model.autoCallEnabled || model.liveVoiceActive || model.liveVoiceStarting {
+                        Button("停止接待") { model.stopReceptionForCurrentCall() }
+                            .buttonStyle(.bordered)
                     }
                 }
-                Spacer()
-                if model.autoCallEnabled || model.liveVoiceActive || model.liveVoiceStarting {
-                    Button("停止接待") { model.stopReceptionForCurrentCall() }
-                        .buttonStyle(.bordered)
-                }
-                Button {
-                    model.answerIncomingPhoneCall()
-                } label: {
-                    Label("接听电话", systemImage: "phone.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-                .disabled(model.answerCallBusy)
-
-                Button(role: .destructive) {
-                    model.hangupCurrentCall()
-                } label: {
-                    Label("拒接", systemImage: "phone.down.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
             }
-            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
             .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
         } else {
             HStack {
@@ -700,7 +711,7 @@ struct DashboardView: View {
                 Spacer()
             }
             HStack {
-                Toggle("自动清理旧日志（7 天）", isOn: $model.autoLogCleanupEnabled)
+                Toggle("自动清理（7 天）", isOn: $model.autoLogCleanupEnabled)
                     .toggleStyle(.checkbox)
                     .help("仅清理 Mac 应用旧日志；关闭后仍保留原有日志容量和最长保留期限保护。")
                 Spacer()
