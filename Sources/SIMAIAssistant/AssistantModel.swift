@@ -492,6 +492,7 @@ final class AssistantModel: ObservableObject {
     var autoStartedWebVoiceForRing = false
     // Hand-answered calls may still route PCM, but may NEVER gain the
     // automatic-hangup authority reserved for acknowledged AI answers.
+    var currentCallerNumber: String?
     var observedRingingSession = ""
     var observedRingingSequence = 0
     var observedConnectionSession = ""
@@ -1457,6 +1458,7 @@ final class AssistantModel: ObservableObject {
         let gptEngine = wantsGPTCapture && localReceptionReady && localReceptionEngine?.isReady == true && (localRecordAudio || validWebhook != nil) ? localReceptionEngine : nil
         let capture = (localEngine != nil || gptEngine != nil) && (localRecordAudio || validWebhook != nil)
             ? LocalCallCapture(recordAudio: localRecordAudio, webhook: validWebhook, gptMode: gptEngine != nil,
+                callerNumber: currentCallerNumber,
                 observedConnectionUptime: observedConnectionSession == bridgeCursor.session &&
                     observedConnectionSequence == bridgeCursor.lastSequence ? observedConnectionUptime : nil,
                 estimatedConnectionUptime: observedConnectionSession == bridgeCursor.session &&
