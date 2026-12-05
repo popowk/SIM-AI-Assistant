@@ -23,7 +23,7 @@ struct SIMAIApp: App {
         Window("SIM AI Assistant", id: "dashboard") {
             DashboardView().environmentObject(model)
         }
-        .defaultSize(width: 680, height: 680)
+        .defaultSize(width: 580, height: 680)
     }
 }
 

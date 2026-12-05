@@ -9,6 +9,7 @@ struct DashboardView: View {
     @State private var previewExport = false
     @State private var showPhoneDiagnostics = false
     @State private var showCallRecords = false
+    @State private var showSMSComposer = false
     @State private var confirmLogCleanup = false
     @State private var confirmAPKReset = false
     @State private var requestedBlackHoleChannels = 16
@@ -46,10 +47,10 @@ struct DashboardView: View {
                 }
                 .font(.subheadline)
             }
-            .padding(14)
+            .padding(10)
         }
         .disclosureGroupStyle(CompactDashboardDisclosureStyle())
-        .frame(minWidth: 600, idealWidth: 620, minHeight: 520)
+        .frame(minWidth: 520, idealWidth: 560, minHeight: 520)
         .confirmationDialog("下载官方 BlackHole 安装包？", isPresented: $confirmBlackHoleDownload,
                             titleVisibility: .visible) {
             Button("确认下载并打开安装包（\(requestedBlackHoleChannels)ch）") {
@@ -97,6 +98,9 @@ struct DashboardView: View {
                 }
             }.padding(20).frame(width: 680, height: 480)
         }
+        .sheet(isPresented: $showSMSComposer) {
+            SMSComposerView().environmentObject(model)
+        }
         .sheet(isPresented: $showCallRecords) {
             CallRecordingsView()
                 .environmentObject(model)
@@ -125,6 +129,12 @@ struct DashboardView: View {
                 Spacer()
                 Button(model.appUpdating ? "更新中…" : "检查更新") { model.updateApplication() }
                     .disabled(callBusy || model.appUpdating || !model.canInstallAppUpdate)
+                Button {
+                    model.smsSendStatus = ""
+                    showSMSComposer = true
+                } label: {
+                    Label("短信", systemImage: "message")
+                }.disabled(callBusy || model.smsSendBusy)
                 Button { showCallRecords = true } label: {
                     Label("通话记录", systemImage: "clock.arrow.circlepath")
                 }.disabled(callBusy)
@@ -159,7 +169,7 @@ struct DashboardView: View {
 
             Divider()
 
-            HStack(spacing: 16) {
+            HStack(spacing: 8) {
                 Picker("接待模式", selection: Binding(
                     get: { model.localReceptionEnabled },
                     set: { model.setLocalReceptionEnabled($0) }
@@ -255,7 +265,7 @@ struct DashboardView: View {
                     set: { model.setEmbeddedVoiceBrowserEnabled($0) }
                 ))
                 if model.useEmbeddedVoiceBrowser {
-                    HStack(spacing: 16) {
+                    HStack(spacing: 8) {
                         Toggle("隔离 GPT 声音", isOn: Binding(
                             get: { model.isolatedChatGPTOutputEnabled },
                             set: { model.setIsolatedChatGPTOutputEnabled($0) }
@@ -504,7 +514,7 @@ struct DashboardView: View {
                     Button {
                         model.inspectInstalledCompanionVersion()
                     } label: {
-                        Label("刷新版本", systemImage: "arrow.clockwise")
+                        Image(systemName: "arrow.clockwise")
                     }
                     .buttonStyle(.borderless)
                     .help("刷新手机 APK 版本")

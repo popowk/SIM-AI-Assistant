@@ -41,6 +41,7 @@ public final class MainActivity extends Activity {
     private boolean returningFromShizukuManager;
     private Button secureWifi;
     private Button stopWhilePermissionMissing;
+    private Button smsSendPermission;
     private TextView smsStatus;
     private TextView log;
 
@@ -112,6 +113,11 @@ public final class MainActivity extends Activity {
         stopWhilePermissionMissing.setText("停止监听");
         stopWhilePermissionMissing.setOnClickListener(v -> stopMonitor());
         column.addView(stopWhilePermissionMissing);
+        smsSendPermission = new Button(this);
+        smsSendPermission.setText("授权发送短信");
+        smsSendPermission.setOnClickListener(v -> requestPermissions(
+                new String[]{Manifest.permission.SEND_SMS}, 1021));
+        column.addView(smsSendPermission);
 
         shizukuGrant = new Button(this);
         shizukuGrant.setText("授权 Shizuku 特权（免 Root 极速接听／挂断）");
@@ -428,6 +434,9 @@ public final class MainActivity extends Activity {
 
     private void refresh() {
         startPhoneMonitorIfAllowed();
+        if (smsSendPermission != null) smsSendPermission.setVisibility(
+                checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
+                        ? View.GONE : View.VISIBLE);
         boolean hasPhone = checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED;
         boolean hasAnswer = checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED;
         boolean hasSms = checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED;

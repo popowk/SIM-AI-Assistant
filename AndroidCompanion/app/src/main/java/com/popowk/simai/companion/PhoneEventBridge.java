@@ -726,6 +726,34 @@ final class PhoneEventBridge {
             }, sequencedAudio ? (uplinkAck ? 3 : 2) : 1);
             return;
         }
+        if (first.startsWith("POST /sms/send HTTP/1.")) {
+            if (contentLength < 2 || contentLength > 4096 || !contentType.startsWith("application/json")) {
+                reply(client, 400, "{\"error\":\"INVALID_SMS\"}");
+                return;
+            }
+            byte[] body = new byte[contentLength];
+            int received = 0;
+            while (received < body.length) {
+                int n = in.read(body, received, body.length - received);
+                if (n <= 0) return;
+                received += n;
+            }
+            String result;
+            final String sendToken = accessToken;
+            try {
+                JSONObject sms = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                result = OutgoingSms.submit(context, sms, () -> {
+                    if (!active || apkInstallInProgress || !"IDLE".equals(lastState)) return false;
+                    if (secure ? !secureBridge.authorize(sendToken) : !token.equals(sendToken)) return false;
+                    try {
+                        TelephonyManager phone = context.getSystemService(TelephonyManager.class);
+                        return phone != null && phone.getCallState() == TelephonyManager.CALL_STATE_IDLE;
+                    } catch (Throwable unavailable) { return false; }
+                });
+            } catch (org.json.JSONException invalid) { result = "INVALID_SMS"; }
+            reply(client, "SUBMITTED".equals(result) ? 200 : 409, new JSONObject().put("result", result).toString());
+            return;
+        }
         if (secure && first.startsWith("POST /sms/")) {
             reply(client, 403, "{\"error\":\"usb_configuration_only\"}");
             return;
