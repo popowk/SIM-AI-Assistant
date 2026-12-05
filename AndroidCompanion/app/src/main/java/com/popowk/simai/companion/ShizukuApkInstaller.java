@@ -106,6 +106,11 @@ final class ShizukuApkInstaller {
 
             // Recheck idle state and trust after staging, immediately before committing.
             if (!stillAllowed.getAsBoolean()) return fail("CALL_OR_TRUST_CHANGED");
+            // Wake only through the already-authorized shell. Do not unlock or
+            // interact with OEM security confirmation dialogs.
+            try { runShell(new String[]{"input", "keyevent", "KEYCODE_WAKEUP"}, null, 4000L); }
+            catch (Throwable ignored) {}
+            if (!stillAllowed.getAsBoolean()) return fail("CALL_OR_TRUST_CHANGED");
             // The OS may kill this app during pm install. The new package's
             // MY_PACKAGE_REPLACED receiver restores its opted-in monitor.
             // A shell-side service start is an additional best-effort fallback.
