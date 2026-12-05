@@ -283,8 +283,20 @@ extension AssistantModel {
                           "transport": "PINNED_TLS_SHIZUKU",
                           "scope": "SAME_PACKAGE_SAME_SIGNER_REPLACE"])
             Task { [weak self] in
+                let confirmationMonitor = Task { [weak self] in
+                    while !Task.isCancelled {
+                        if let inspected = await transport.inspectCompanion(), inspected.manualInstallConfirmation {
+                            guard !Task.isCancelled, let self, self.adbInstalling else { return }
+                            self.apkInstallStatus = "等待手机系统安装确认；确认后自动完成更新，不需要再次点击更新"
+                        }
+                        do { try await Task.sleep(nanoseconds: 2_000_000_000) }
+                        catch { return }
+                    }
+                }
+                defer { confirmationMonitor.cancel() }
                 let outcome = await transport.installCompanionAPK(
                     at: resource, expectedVersionCode: expectedVersionCode, reinstallTest: reinstallTest)
+                confirmationMonitor.cancel()
                 guard let self else { return }
                 self.adbInstalling = false
                 self.apkInstallStatus = reinstallTest

@@ -238,6 +238,7 @@ struct ShizukuWiFiTransport: Sendable {
         case "SECURE_KEYGUARD": return "手机处于有密码或安全凭据的锁屏状态，未执行安装"
         case "SCREEN_PREPARATION_FAILED": return "手机唤醒或解除无密码锁屏未成功，未执行安装"
         case "INSTALL_BLOCKED": return "Android 系统拒绝安装，已安全停止并保留旧版"
+        case "INSTALL_CONFIRMATION_REQUIRED": return "手机系统需要确认安装；旧版本及数据保留，未自动重复安装"
         case "INSTALL_FAILED": return "手机系统未完成安装；请检查安装确认页面，旧版及数据保留"
         case "TEST_VERSION_MISMATCH": return "覆盖测试仅允许相同版本 APK"
         case "UPLOAD_OR_INSTALL_EXCEPTION": return "手机安装流程异常；请在重新连接后导出手机诊断"

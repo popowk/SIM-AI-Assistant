@@ -168,6 +168,7 @@ public enum CompanionInspectionPolicy {
         public let permissions: CompanionPermissions
         public let lastUpdateTime: Int64?
         public let reinstallTestSupported: Bool
+        public let manualInstallConfirmation: Bool
     }
 
     public static func confirmsInstallation(_ observed: WiFiInspection, expectedCode: Int,
@@ -186,6 +187,7 @@ public enum CompanionInspectionPolicy {
             let permissions: CompanionPermissions?
             let lastUpdateTime: Int64?
             let reinstallTestSupported: Bool?
+            let manualInstallConfirmation: Bool?
         }
         guard status == 200, data.count <= 16_384,
               let response = try? JSONDecoder().decode(Response.self, from: data),
@@ -193,6 +195,7 @@ public enum CompanionInspectionPolicy {
               let version = CompanionVersionStatus(name: response.versionName, code: response.versionCode) else { return nil }
         return WiFiInspection(version: version, permissions: response.permissions ?? .init(),
                               lastUpdateTime: response.lastUpdateTime,
-                              reinstallTestSupported: response.reinstallTestSupported == true)
+                              reinstallTestSupported: response.reinstallTestSupported == true,
+                              manualInstallConfirmation: response.manualInstallConfirmation == true)
     }
 }
