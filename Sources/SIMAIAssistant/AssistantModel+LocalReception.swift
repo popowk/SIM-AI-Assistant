@@ -89,11 +89,14 @@ extension AssistantModel {
         guard !localModelDownloading, !liveVoiceActive, !liveVoiceStarting,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         localModelDownloading = true
-        localModelStatus = "正在下载并校验模型…"
+        localModelStatus = LocalModelStore.filesPresent ? "校验模型…" : "下载模型…"
         let source = downloadSource
         Task { [weak self] in
             do {
-                try await LocalModelStore.download(source: source)
+                // Check and repair on a worker, never block the UI with model hashes.
+                try await Task.detached(priority: .utility) {
+                    try await LocalModelStore.download(source: source)
+                }.value
                 guard let self else { return }
                 self.localModelDownloading = false
                 self.localModelStatus = "模型已下载并校验，升级时保留"
@@ -101,7 +104,8 @@ extension AssistantModel {
             } catch {
                 guard let self else { return }
                 self.localModelDownloading = false
-                self.localModelStatus = "模型下载或校验失败，请手动重试"
+                self.localModelStatus = "模型下载或校验失败"
+                self.alertText = "模型下载或校验失败，请重试。"
             }
         }
     }

@@ -3,6 +3,22 @@ import Foundation
 import SIMAICore
 
 enum CallRecordingMaintenance {
+    /// Only an explicitly selected, validated archive and its matching older
+    /// checkpoint. Trash rather than unlink so accidental deletion is reversible.
+    static func moveRecordToTrash(root: URL, id: String, checkpointBefore: Date) -> Bool {
+        let fm = FileManager.default
+        guard let targets = CallRecordDeletionPolicy.targets(root: root, id: id,
+                                                             checkpointBefore: checkpointBefore) else { return false }
+        do {
+            // Move the checkpoint first: deleting the completed archive must
+            // not make its already-restored source reappear in recovery.
+            for target in targets {
+                try fm.trashItem(at: target, resultingItemURL: nil)
+            }
+            return true
+        } catch { return false }
+    }
+
     /// Move only known, fully completed archives to the user's Trash.
     /// Unknown files, symlinks, incomplete checkpoints and old pre-metadata
     /// archives are deliberately excluded.
