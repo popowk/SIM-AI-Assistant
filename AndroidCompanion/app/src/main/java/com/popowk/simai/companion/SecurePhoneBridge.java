@@ -272,6 +272,8 @@ final class SecurePhoneBridge {
         if (executor != null) executor.shutdownNow();
     }
 
+    private final java.util.concurrent.atomic.AtomicBoolean audioRelayActive = new java.util.concurrent.atomic.AtomicBoolean(false);
+
     private static void closePair(ParcelFileDescriptor fd) {
         try { Os.shutdown(fd.getFileDescriptor(), OsConstants.SHUT_RDWR); } catch (Exception ignored) {}
         try { fd.close(); } catch (Exception ignored) {}
@@ -285,21 +287,48 @@ final class SecurePhoneBridge {
     }
     void relayAudio(Socket socket, java.util.function.BooleanSupplier sameCall, int protocol) throws Exception {
         if (!audioReady() || !sameCall.getAsBoolean()) { socket.getOutputStream().write("ERR SHIZUKU_NOT_READY\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII)); return; }
-        ParcelFileDescriptor[] pair = ParcelFileDescriptor.createSocketPair();
-        ParcelFileDescriptor app = pair[0], shell = pair[1];
-        boolean started;
-        try { started = audio.start(shell, protocol); } finally { try { shell.close(); } catch (Exception ignored) {} }
-        if (!started) {
-            closePair(app);
+        if (!audioRelayActive.compareAndSet(false, true)) {
             socket.getOutputStream().write("ERR SHIZUKU_AUDIO_BUSY\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
             return;
         }
+        try {
+            if (!sameCall.getAsBoolean() || !audioReady()) return;
+            if (audio.usingShellFallback()) {
+                ShizukuShellAudio.Pipe pipe = audio.openShellAudio(protocol);
+                if (pipe == null) {
+                    socket.getOutputStream().write("ERR SHIZUKU_AUDIO_BUSY\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                    return;
+                }
+                try {
+                    if (sameCall.getAsBoolean() && audioReady())
+                        relayConnected(socket, sameCall, pipe.input(), pipe.output(), pipe::close);
+                } finally { pipe.close(); }
+                return;
+            }
+            ParcelFileDescriptor[] pair = ParcelFileDescriptor.createSocketPair();
+            ParcelFileDescriptor app = pair[0], shell = pair[1];
+            try {
+                boolean started;
+                try { started = audio.start(shell, protocol); }
+                finally { try { shell.close(); } catch (Exception ignored) {} }
+                if (!started) {
+                    socket.getOutputStream().write("ERR SHIZUKU_AUDIO_BUSY\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                    return;
+                }
+                relayConnected(socket, sameCall, new FileInputStream(app.getFileDescriptor()),
+                        new FileOutputStream(app.getFileDescriptor()), () -> closePair(app));
+            } finally { closePair(app); }
+        } finally { audioRelayActive.set(false); }
+    }
+
+    private void relayConnected(Socket socket, java.util.function.BooleanSupplier sameCall,
+                                InputStream downlink, OutputStream uplinkStream, Runnable closeAudio) throws Exception {
         socket.setSoTimeout(6000);
         java.util.concurrent.atomic.AtomicBoolean finished = new java.util.concurrent.atomic.AtomicBoolean(false);
         Runnable finish = () -> {
             if (!finished.compareAndSet(false, true)) return;
-            closePair(app);
             try { socket.close(); } catch (IOException ignored) {}
+            closeAudio.run();
         };
         Thread watchdog = new Thread(() -> {
             long deadline = android.os.SystemClock.elapsedRealtime() + 615000;
@@ -311,11 +340,11 @@ final class SecurePhoneBridge {
         }, "SIMAI-TLS-CallGuard");
         watchdog.setDaemon(true); watchdog.start();
         Thread uplink = new Thread(() -> {
-            try { copy(socket.getInputStream(), new FileOutputStream(app.getFileDescriptor())); }
+            try { copy(socket.getInputStream(), uplinkStream); }
             catch (Exception ignored) {} finally { finish.run(); }
         }, "SIMAI-TLS-Uplink");
         uplink.setDaemon(true); uplink.start();
-        try { copy(new FileInputStream(app.getFileDescriptor()), socket.getOutputStream()); }
+        try { copy(downlink, socket.getOutputStream()); }
         finally {
             finish.run(); watchdog.interrupt();
             try { uplink.join(1000); } catch (InterruptedException ignored) {}

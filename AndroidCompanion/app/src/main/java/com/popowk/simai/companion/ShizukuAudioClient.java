@@ -30,6 +30,10 @@ final class ShizukuAudioClient {
     private volatile IShizukuAudio service;
     private volatile boolean verified;
     private volatile boolean enabled;
+    private volatile boolean shellVerified;
+    private boolean shellProbing;
+    private long shellProbeGeneration;
+    private long nextShellProbe;
     private volatile String startupStage = "WAITING";
     private long lastForegroundRecovery;
     private boolean binding;
@@ -160,15 +164,63 @@ final class ShizukuAudioClient {
         }
     }
 
+    private void probeShellFallback() {
+        long now = SystemClock.elapsedRealtime();
+        if (shellVerified || shellProbing || now < nextShellProbe || !enabled ||
+                !ShizukuTelephonyBridge.isReady() || !"IDLE".equals(CallMonitorService.lastState)) return;
+        shellProbing = true;
+        nextShellProbe = now + 60_000L;
+        final long generation = ++shellProbeGeneration;
+        AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND", "stage=SHELL_FALLBACK_PROBE");
+        Thread worker = new Thread(() -> {
+            boolean result = ShizukuShellAudio.probe(context);
+            main.post(() -> {
+                if (generation != shellProbeGeneration) return;
+                shellProbing = false;
+                if (!enabled || !ShizukuTelephonyBridge.isReady() || service != null ||
+                        !"IDLE".equals(CallMonitorService.lastState)) return;
+                AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
+                        "stage=" + (result ? "SHELL_FALLBACK_READY" : "SHELL_FALLBACK_FAILED"));
+                if (!result) return;
+                // Only switch after a successful non-recording probe. Do not
+                // fall back after a connected Binder reports a capability denial.
+                unbind();
+                shellVerified = true;
+                startupStage = "READY";
+            });
+        }, "SIMAI-ShellAudioProbe");
+        worker.setDaemon(true); worker.start();
+    }
+
+    boolean usingShellFallback() { return shellVerified && enabled && ShizukuTelephonyBridge.isReady(); }
+    ShizukuShellAudio.Pipe openShellAudio(int protocol) {
+        if (!usingShellFallback()) return null;
+        try { return ShizukuShellAudio.open(context, protocol); }
+        catch (Throwable unavailable) {
+            main.post(() -> {
+                shellVerified = false;
+                lastBind = 0;
+                startupStage = "BINDING";
+                AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND", "stage=SHELL_FALLBACK_START_FAILED");
+            });
+            return null;
+        }
+    }
+
     void reconcile(boolean wanted) {
         enabled = wanted;
         main.post(() -> {
             if (!enabled || !ShizukuTelephonyBridge.isReady()) {
+                shellVerified = false;
+                shellProbing = false;
+                shellProbeGeneration++;
+                nextShellProbe = 0;
                 if (connection != null || service != null || binding) unbind();
                 lastBind = 0;
                 startupStage = enabled ? "WAIT_PERMISSION" : "WAITING";
                 return;
             }
+            if (shellVerified) { startupStage = "READY"; return; }
             IShizukuAudio current = service;
             if (current != null && current.asBinder().isBinderAlive()) {
                 if (verified) retireLegacyIfIdle();
@@ -183,7 +235,7 @@ final class ShizukuAudioClient {
                 if (action == AudioBindingRecoveryPolicy.Action.PEEK) {
                     try {
                         int version = Shizuku.peekUserService(args, connection);
-                        if (version < 0) startupStage = "BINDING";
+                        if (version < 0) { startupStage = "BINDING"; probeShellFallback(); }
                         AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
                             "stage=" + (version >= 0 ? "PEEK_RUNNING" : "PEEK_MISSING") +
                             " serviceVersion=" + AUDIO_SERVICE_VERSION + " waitedMs=" + waited);
@@ -209,6 +261,7 @@ final class ShizukuAudioClient {
                     unbind();
                     startupStage = "MANAGER_REQUIRED";
                     lastBind = now;
+                    probeShellFallback();
                 }
                 return;
             }
@@ -292,12 +345,12 @@ final class ShizukuAudioClient {
 
     boolean ready() {
         IShizukuAudio current = service;
-        return enabled && verified && ShizukuTelephonyBridge.isReady() &&
-                current != null && current.asBinder().isBinderAlive();
+        return usingShellFallback() || (enabled && verified && ShizukuTelephonyBridge.isReady() &&
+                current != null && current.asBinder().isBinderAlive());
     }
     boolean start(ParcelFileDescriptor fd, int protocol) {
         IShizukuAudio current = service;
-        if (!ready() || current == null) return false;
+        if (!ready() || usingShellFallback() || current == null) return false;
         try { return protocol == 3 ? current.startAudioV3(fd) :
                 protocol == 2 ? current.startAudioV2(fd) : current.startAudio(fd); } catch (Throwable ignored) { return false; }
     }
