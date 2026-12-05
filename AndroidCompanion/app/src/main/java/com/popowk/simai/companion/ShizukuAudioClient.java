@@ -20,7 +20,13 @@ final class ShizukuAudioClient {
     private final AtomicInteger probeWorkers = new AtomicInteger();
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
+    // Independent audio implementation revision: change only when the
+    // UserService, AIDL or AudioProbe implementation changes.
+    private static final int AUDIO_SERVICE_VERSION = 1;
+    private static final String AUDIO_SERVICE_TAG = "simai_audio_service";
     private final Shizuku.UserServiceArgs args;
+    private final Shizuku.UserServiceArgs legacyArgs;
+    private boolean legacyRetired;
     private volatile IShizukuAudio service;
     private volatile boolean verified;
     private volatile boolean enabled;
@@ -36,10 +42,15 @@ final class ShizukuAudioClient {
 
     ShizukuAudioClient(Context context) {
         this.context = context.getApplicationContext();
-        args = new Shizuku.UserServiceArgs(new ComponentName(context.getPackageName(),
-                ShizukuAudioUserService.class.getName()))
-                .daemon(false).processNameSuffix("simai_audio")
-                .version(BuildConfig.VERSION_CODE).debuggable(false);
+        ComponentName component = new ComponentName(context.getPackageName(),
+                ShizukuAudioUserService.class.getName());
+        // A fresh, stable key avoids reattaching to a pending record created
+        // by the old APK-version-coupled service. Keep non-daemon semantics.
+        args = new Shizuku.UserServiceArgs(component)
+                .tag(AUDIO_SERVICE_TAG).daemon(false).processNameSuffix("simai_audio_v1")
+                .version(AUDIO_SERVICE_VERSION).debuggable(false);
+        legacyArgs = new Shizuku.UserServiceArgs(component)
+                .daemon(false).processNameSuffix("simai_audio");
     }
 
     // Each bind gets its own callback identity. A delayed callback from an
@@ -100,6 +111,9 @@ final class ShizukuAudioClient {
                 probing = false;
                 verified = code == 1;
                 startupStage = verified ? "READY" : "PROBE_FAILED";
+                // Retire only our obsolete, untagged audio service, once the
+                // replacement is verified and the phone is known idle.
+                if (verified) retireLegacyIfIdle();
                 String stage;
                 switch (code) {
                     case 1: stage = "READY"; break;
@@ -127,6 +141,25 @@ final class ShizukuAudioClient {
         worker.start();
     }
 
+    private void retireLegacyIfIdle() {
+        if (legacyRetired || !enabled || !ShizukuTelephonyBridge.isReady() ||
+                !"IDLE".equals(CallMonitorService.lastState)) return;
+        try {
+            android.telephony.TelephonyManager phone =
+                    context.getSystemService(android.telephony.TelephonyManager.class);
+            if (phone == null || phone.getCallState() != android.telephony.TelephonyManager.CALL_STATE_IDLE) return;
+            Shizuku.unbindUserService(legacyArgs, null, true);
+            legacyRetired = true;
+            AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND", "stage=LEGACY_RETIRED");
+        } catch (Throwable failure) {
+            // One attempt per client lifecycle; don't disrupt working audio
+            // or repeatedly call the server when legacy removal is unavailable.
+            legacyRetired = true;
+            AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_UNBIND_FAILURE",
+                    "stage=LEGACY_RETIRE_FAILED error=" + failure.getClass().getSimpleName());
+        }
+    }
+
     void reconcile(boolean wanted) {
         enabled = wanted;
         main.post(() -> {
@@ -138,6 +171,7 @@ final class ShizukuAudioClient {
             }
             IShizukuAudio current = service;
             if (current != null && current.asBinder().isBinderAlive()) {
+                if (verified) retireLegacyIfIdle();
                 if (!verified && SystemClock.elapsedRealtime() - lastProbe >= 10000) probe(current);
                 return;
             }
@@ -149,10 +183,10 @@ final class ShizukuAudioClient {
                 if (action == AudioBindingRecoveryPolicy.Action.PEEK) {
                     try {
                         int version = Shizuku.peekUserService(args, connection);
-                        if (version < 0) startupStage = "MANAGER_REQUIRED";
+                        if (version < 0) startupStage = "BINDING";
                         AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
                             "stage=" + (version >= 0 ? "PEEK_RUNNING" : "PEEK_MISSING") +
-                            " serviceVersion=" + BuildConfig.VERSION_CODE + " waitedMs=" + waited);
+                            " serviceVersion=" + AUDIO_SERVICE_VERSION + " waitedMs=" + waited);
                     } catch (Throwable failure) {
                         AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND_FAILURE",
                             "stage=PEEK_FAILED error=" + failure.getClass().getSimpleName());
@@ -163,7 +197,7 @@ final class ShizukuAudioClient {
                     try {
                         Shizuku.bindUserService(args, connection);
                         AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
-                            "stage=REATTACH_REQUESTED serviceVersion=" + BuildConfig.VERSION_CODE +
+                            "stage=REATTACH_REQUESTED serviceVersion=" + AUDIO_SERVICE_VERSION +
                             " waitedMs=" + waited);
                     } catch (Throwable failure) {
                         AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND_FAILURE",
@@ -171,7 +205,7 @@ final class ShizukuAudioClient {
                     }
                 } else if (action == AudioBindingRecoveryPolicy.Action.REBUILD) {
                     AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
-                        "stage=TIMEOUT_REBUILD serviceVersion=" + BuildConfig.VERSION_CODE + " waitedMs=" + waited);
+                        "stage=TIMEOUT_REBUILD serviceVersion=" + AUDIO_SERVICE_VERSION + " waitedMs=" + waited);
                     unbind();
                     startupStage = "MANAGER_REQUIRED";
                     lastBind = now;
@@ -184,12 +218,12 @@ final class ShizukuAudioClient {
             bindingRecovery.reset();
             connection = newConnection();
             AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
-                "stage=REQUESTED serviceVersion=" + BuildConfig.VERSION_CODE);
+                "stage=REQUESTED serviceVersion=" + AUDIO_SERVICE_VERSION);
             try {
-                // Reuse an already-running, matching service first. Do not
-                // destroy a healthy instance when the foreground UI opens.
-                int existing = Shizuku.peekUserService(args, connection);
-                if (existing != BuildConfig.VERSION_CODE) Shizuku.bindUserService(args, connection);
+                // bindUserService handles matching live services itself.
+                // Avoid the peek-then-bind race and duplicate registration
+                // of callbacks against a stale service record.
+                Shizuku.bindUserService(args, connection);
             }
             catch (Throwable failure) {
                 unbind();
@@ -243,7 +277,7 @@ final class ShizukuAudioClient {
                     lastBind = now;
                     bindingRecovery.reset();
                     AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
-                        "stage=MANAGER_RETURN_RETRY serviceVersion=" + BuildConfig.VERSION_CODE);
+                        "stage=MANAGER_RETURN_RETRY serviceVersion=" + AUDIO_SERVICE_VERSION);
                 } catch (Throwable failure) {
                     startupStage = "MANAGER_REQUIRED";
                     AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND_FAILURE",
