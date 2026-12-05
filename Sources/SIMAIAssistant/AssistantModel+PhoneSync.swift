@@ -148,6 +148,7 @@ extension AssistantModel {
                           "source": source])
         }
         if priorSession != snapshot.session || snapshot.state == "IDLE" ||
+            received.contains(where: { $0.state == "IDLE" || $0.state == "RINGING" }) ||
             (snapshot.state == "RINGING" && (observedRingingSession != snapshot.session || observedRingingSequence != snapshot.seq)) {
             currentCallerNumber = nil
         }
