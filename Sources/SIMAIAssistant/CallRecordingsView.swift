@@ -49,154 +49,212 @@ struct CallRecordingsView: View {
     private var current: Record? { records.first { $0.id == selected } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("通话记录").font(.headline)
-                Spacer()
-                Menu {
-                    Button("打开目录") { model.openLocalRecordings() }
-                    Button("刷新记录") { reload() }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }.fixedSize().accessibilityLabel("记录操作")
-                Button("关闭") { dismiss() }
-            }
-            if !recoverable.isEmpty {
-                DisclosureGroup("恢复应急录音（\(recoverable.count)）") {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(recoverable) { candidate in
-                                Button("恢复 " + candidate.date.formatted(date: .abbreviated, time: .standard)) {
-                                    recoverySelection = candidate
-                                    confirmRecovery = true
-                                }
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(maxHeight: 100)
-                    .disabled(callActive || model.recordingRecoveryBusy || model.pendingCaptureFinalizations > 0 || model.appUpdating)
-                }
-            }
-            TextField("搜索号码、时间或编号", text: $search)
-            VStack(alignment: .leading, spacing: 8) {
-                List(selection: $selected) {
-                    ForEach(filtered) { record in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(record.callerNumber ?? "未知号码").font(.body.weight(.medium))
-                            Text(record.label + " · " + (record.seconds.map { String(format: "%.0f 秒", $0) } ?? "未知时长"))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }.tag(record.id)
-                            .contextMenu {
-                                Button("删除记录", role: .destructive) {
-                                    deleteSelection = record
-                                    confirmDelete = true
-                                }.disabled(!model.canDeleteCallRecording)
-                            }
-                    }
-                }.frame(height: 140)
-                VStack(alignment: .leading, spacing: 8) {
-                    if let current {
-                        Text(current.callerNumber ?? "未知号码").font(.headline).textSelection(.enabled)
-                        Text(current.label).font(.caption).foregroundStyle(.secondary)
-                        DisclosureGroup("录音详情", isExpanded: $showCoverage) {
-                            Text(current.coverage).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Picker("播放", selection: $channel) {
-                            if !current.recovered { Text("双方").tag("mixed") }
-                            Text("来电者").tag("caller")
-                            Text("助理").tag("assistant")
-                        }.pickerStyle(.segmented)
-                        HStack {
-                            Button(playing ? "停止" : "播放") {
-                                if playing { stop() } else { play(current) }
-                            }.disabled(callActive || (current.recovered && channel == "mixed"))
-                            if !message.isEmpty && !playing {
-                                Text(message).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button(role: .destructive) {
-                                deleteSelection = current
-                                confirmDelete = true
-                            } label: {
-                                Image(systemName: "trash")
-                            }.disabled(!model.canDeleteCallRecording)
-                                .help("删除记录及对应文件")
-                                .accessibilityLabel("删除通话记录")
-                        }
-                        ScrollView {
-                            Text(transcript.isEmpty ? "暂无识别文字" : transcript)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    } else {
-                        Text(records.isEmpty ? "暂无已完成录音" : "请选择通话记录")
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                    }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
-            HStack {
-                Picker("录音保留", selection: Binding(
-                    get: { model.recordingRetentionDays },
-                    set: { days in
-                        if days == 0 { model.setRecordingRetentionDays(0) }
-                        else { proposedRetention = days; confirmRetention = true }
-                    })) {
-                    Text("永久保留").tag(0)
-                    ForEach([7, 30, 90, 180], id: \.self) { days in Text("\(days) 天").tag(days) }
-                }.frame(maxWidth: 210).disabled(callActive)
-                .help("到期完整录音移入废纸篓；应急录音不自动清理。")
-            }
-        }
-        .padding(8).frame(width: 390, height: 560)
-        .confirmationDialog("删除通话记录？", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("删除记录及文件", role: .destructive) {
-                guard let record = deleteSelection else { return }
-                deleteSelection = nil
+        recoveryDialogs
+            .onChange(of: model.recordingRecoveryBusy) { busy in if !busy { reload() } }
+            .onChange(of: model.recordingMaintenanceBusy) { busy in if !busy { reload() } }
+            .onAppear { reload() }
+            .onDisappear { stop() }
+            .onChange(of: selected) { _ in
+                showCoverage = false
                 stop()
-                Task {
-                    let deleted = await model.deleteCallRecording(id: record.id)
-                    reload()
-                    deletionFailed = !deleted
+                if current?.recovered == true && channel == "mixed" { channel = "caller" }
+                loadTranscript()
+            }
+            .onChange(of: channel) { _ in stop() }
+            .onChange(of: callActive) { active in if active { stop() } }
+            .onReceive(tick) { _ in if playing && player?.isPlaying != true { stop() } }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            header
+            if !recoverable.isEmpty { recoveryPanel }
+            TextField("搜索号码、时间或编号", text: $search)
+            recordList
+            detailPanel
+            retentionPicker
+        }
+        .padding(8)
+        .frame(width: 390, height: 560)
+    }
+
+    private var header: some View {
+        HStack {
+            Text("通话记录").font(.headline)
+            Spacer()
+            Menu {
+                Button("打开目录") { model.openLocalRecordings() }
+                Button("刷新记录") { reload() }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }.fixedSize().accessibilityLabel("记录操作")
+            Button("关闭") { dismiss() }
+        }
+    }
+
+    private var recoveryPanel: some View {
+        DisclosureGroup("恢复应急录音（\(recoverable.count)）") {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(recoverable) { candidate in
+                        Button("恢复 " + candidate.date.formatted(date: .abbreviated, time: .standard)) {
+                            recoverySelection = candidate
+                            confirmRecovery = true
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 100)
+            .disabled(callActive || model.recordingRecoveryBusy ||
+                      model.pendingCaptureFinalizations > 0 || model.appUpdating)
+        }
+    }
+
+    private var recordList: some View {
+        List(selection: $selected) {
+            ForEach(filtered) { record in
+                recordRow(record)
+                    .tag(record.id)
+                    .contextMenu {
+                        Button("删除记录", role: .destructive) { requestDelete(record) }
+                            .disabled(!model.canDeleteCallRecording)
+                    }
+            }
+        }.frame(height: 140)
+    }
+
+    private func recordRow(_ record: Record) -> some View {
+        let duration = record.seconds.map { String(format: "%.0f 秒", $0) } ?? "未知时长"
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(record.callerNumber ?? "未知号码").font(.body.weight(.medium))
+            Text(record.label + " · " + duration)
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var detailPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let record = current {
+                recordDetails(record)
+            } else {
+                Text(records.isEmpty ? "暂无已完成录音" : "请选择通话记录")
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func recordDetails(_ record: Record) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(record.callerNumber ?? "未知号码").font(.headline).textSelection(.enabled)
+            Text(record.label).font(.caption).foregroundStyle(.secondary)
+            DisclosureGroup("录音详情", isExpanded: $showCoverage) {
+                Text(record.coverage).font(.caption).foregroundStyle(.secondary)
+            }
+            Picker("播放", selection: $channel) {
+                if !record.recovered { Text("双方").tag("mixed") }
+                Text("来电者").tag("caller")
+                Text("助理").tag("assistant")
+            }.pickerStyle(.segmented)
+            playbackControls(record)
+            ScrollView {
+                Text(transcript.isEmpty ? "暂无识别文字" : transcript)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func playbackControls(_ record: Record) -> some View {
+        HStack {
+            Button(playing ? "停止" : "播放") {
+                if playing { stop() } else { play(record) }
+            }.disabled(callActive || (record.recovered && channel == "mixed"))
+            if !message.isEmpty && !playing {
+                Text(message).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(role: .destructive) { requestDelete(record) } label: {
+                Image(systemName: "trash")
+            }.disabled(!model.canDeleteCallRecording)
+                .help("删除记录及对应文件")
+                .accessibilityLabel("删除通话记录")
+        }
+    }
+
+    private var retentionPicker: some View {
+        let retention = Binding<Int>(
+            get: { model.recordingRetentionDays },
+            set: { days in
+                if days == 0 { model.setRecordingRetentionDays(0) }
+                else { proposedRetention = days; confirmRetention = true }
+            }
+        )
+        return HStack {
+            Picker("录音保留", selection: retention) {
+                Text("永久保留").tag(0)
+                ForEach([7, 30, 90, 180], id: \.self) { days in Text("\(days) 天").tag(days) }
+            }.frame(maxWidth: 210).disabled(callActive)
+                .help("到期完整录音移入废纸篓；应急录音不自动清理。")
+        }
+    }
+
+    private func requestDelete(_ record: Record) {
+        guard model.canDeleteCallRecording else { return }
+        deleteSelection = record
+        confirmDelete = true
+    }
+
+    private func performDelete() {
+        guard let record = deleteSelection else { return }
+        deleteSelection = nil
+        stop()
+        let id = record.id
+        Task {
+            let deleted = await model.deleteCallRecording(id: id)
+            reload()
+            deletionFailed = !deleted
+        }
+    }
+
+    private var deletePrompt: String {
+        let number = deleteSelection?.callerNumber ?? "未知号码"
+        let date = deleteSelection?.label ?? ""
+        return number + " · " + date + "\n录音、文字及对应应急备份将移入废纸篓。"
+    }
+
+    private var deleteDialogs: some View {
+        content
+            .confirmationDialog("删除通话记录？", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除记录及文件", role: .destructive) { performDelete() }
+                Button("取消", role: .cancel) { deleteSelection = nil }
+            } message: {
+                Text(deletePrompt)
+            }
+            .alert("未能完整删除记录", isPresented: $deletionFailed) {
+                Button("确定", role: .cancel) {}
+            } message: {
+                Text("记录正在使用、文件不符合安全检查或移动失败。请刷新列表后重试。")
+            }
+    }
+
+    private var recoveryDialogs: some View {
+        deleteDialogs
+            .confirmationDialog("启用录音自动清理？", isPresented: $confirmRetention, titleVisibility: .visible) {
+                Button("确认保留 \(proposedRetention) 天") { model.setRecordingRetentionDays(proposedRetention) }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("已完成且超过保留期限的本地录音及文字将自动移入废纸篓。旧录音可能立即符合条件；不会清理应急录音或飞书消息。")
+            }
+            .confirmationDialog("恢复这份未完成录音？", isPresented: $confirmRecovery, titleVisibility: .visible) {
+                Button("确认具备必要授权并恢复") {
+                    if let candidate = recoverySelection { model.recoverEmergencyRecording(candidate) }
+                    recoverySelection = nil
                 }
+                Button("取消", role: .cancel) { recoverySelection = nil }
+            } message: {
+                Text("仅恢复本机已有音频片段。录音可能缺失或不同步，不生成混合录音、不自动转写或转发，保留原始应急文件。无法确认授权时请不要恢复。")
             }
-            Button("取消", role: .cancel) { deleteSelection = nil }
-        } message: {
-            Text((deleteSelection?.callerNumber ?? "未知号码") + " · " +
-                 (deleteSelection?.label ?? "") + "\n录音、文字及对应应急备份将移入废纸篓。")
-        }
-        .alert("未能完整删除记录", isPresented: $deletionFailed) {
-            Button("确定", role: .cancel) {}
-        } message: {
-            Text("记录正在使用、文件不符合安全检查或移动失败。请刷新列表后重试。")
-        }
-        .confirmationDialog("启用录音自动清理？", isPresented: $confirmRetention, titleVisibility: .visible) {
-            Button("确认保留 \(proposedRetention) 天") { model.setRecordingRetentionDays(proposedRetention) }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("已完成且超过保留期限的本地录音及文字将自动移入废纸篓。旧录音可能立即符合条件；不会清理应急录音或飞书消息。")
-        }
-        .confirmationDialog("恢复这份未完成录音？", isPresented: $confirmRecovery, titleVisibility: .visible) {
-            Button("确认具备必要授权并恢复") {
-                if let candidate = recoverySelection { model.recoverEmergencyRecording(candidate) }
-                recoverySelection = nil
-            }
-            Button("取消", role: .cancel) { recoverySelection = nil }
-        } message: {
-            Text("仅恢复本机已有音频片段。录音可能缺失或不同步，不生成混合录音、不自动转写或转发，保留原始应急文件。无法确认授权时请不要恢复。")
-        }
-        .onChange(of: model.recordingRecoveryBusy) { busy in if !busy { reload() } }
-        .onChange(of: model.recordingMaintenanceBusy) { busy in if !busy { reload() } }
-        .onAppear { reload() }
-        .onDisappear { stop() }
-        .onChange(of: selected) { _ in
-            showCoverage = false
-            stop()
-            if current?.recovered == true && channel == "mixed" { channel = "caller" }
-            loadTranscript()
-        }
-        .onChange(of: channel) { _ in stop() }
-        .onChange(of: callActive) { active in if active { stop() } }
-        .onReceive(tick) { _ in if playing && player?.isPlaying != true { stop() } }
     }
 
     private func reload() {
