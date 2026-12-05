@@ -587,6 +587,7 @@ final class PhoneEventBridge {
                 version.put("lastUpdateTime", info.lastUpdateTime);
                 version.put("reinstallTestSupported", true);
                 version.put("installInProgress", apkInstallInProgress);
+                version.put("manualInstallConfirmation", apkInstallInProgress && ShizukuApkInstaller.manualConfirmationRequired());
                 version.put("shizukuReady", ShizukuTelephonyBridge.isReady());
                 JSONObject permissions = new JSONObject();
                 permissions.put("phoneState", context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE)

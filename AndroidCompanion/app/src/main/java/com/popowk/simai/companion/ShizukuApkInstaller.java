@@ -53,6 +53,8 @@ final class ShizukuApkInstaller {
     private ShizukuApkInstaller() {}
 
     private static volatile java.util.function.BooleanSupplier preparationGuard;
+    private static volatile boolean manualConfirmationRequired;
+    static boolean manualConfirmationRequired() { return manualConfirmationRequired; }
     static boolean preparationAllowed() {
         java.util.function.BooleanSupplier guard = preparationGuard;
         try { return guard != null && guard.getAsBoolean(); }
@@ -62,6 +64,7 @@ final class ShizukuApkInstaller {
     static Result install(Context context, File apk, long expectedSize,
                           String expectedSha256, long expectedVersionCode,
                           java.util.function.BooleanSupplier stillAllowed, boolean reinstallTest) {
+        manualConfirmationRequired = false;
         if (context == null || apk == null || !ShizukuTelephonyBridge.isReady())
             return fail("SHIZUKU_NOT_READY");
         if (!stillAllowed.getAsBoolean()) return fail("CALL_OR_TRUST_CHANGED");
@@ -198,6 +201,13 @@ final class ShizukuApkInstaller {
                         Thread.sleep(1000);
                         if (!confirming.get() || !stillAllowed.getAsBoolean()) return;
                         ShellResult scan = runShell(new String[]{"sh", "-c", CompanionInstallConfirmation.SCANNER}, null, 7000L);
+                        if (scan.exitCode == 0 && "MANUAL_CONFIRMATION".equals(scan.stdout.trim())) {
+                            if (!manualConfirmationRequired) {
+                                manualConfirmationRequired = true;
+                                AndroidDiagnostics.event(context, "WIFI_APK_UPDATE", "stage=MANUAL_CONFIRMATION_REQUIRED");
+                            }
+                            continue;
+                        }
                         String[] fields = scan.stdout.trim().split("\\s+");
                         if (scan.exitCode != 0 || fields.length != 3 ||
                                 !CompanionInstallConfirmation.isInstaller(fields[0])) continue;
@@ -207,7 +217,8 @@ final class ShizukuApkInstaller {
                             if (!confirming.get() || !stillAllowed.getAsBoolean()) return;
                             String click = "focus=$(dumpsys window windows | grep -m 1 'mCurrentFocus=' || true); " +
                                     "printf '%s\\n' \"$focus\" | grep -Fq ' " + fields[0] + "/' && input tap " + x + " " + y;
-                            runShell(new String[]{"sh", "-c", click}, null, 4000L);
+                            ShellResult tapped = runShell(new String[]{"sh", "-c", click}, null, 4000L);
+                            AndroidDiagnostics.event(context, "WIFI_APK_UPDATE", "stage=ORDINARY_CONFIRMATION exit=" + tapped.exitCode);
                         }
                         return; // One verified ordinary confirmation at most.
                     } catch (InterruptedException stopped) {
@@ -236,7 +247,9 @@ final class ShizukuApkInstaller {
                 if (output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")) return fail("SIGNATURE_MISMATCH");
                 if (output.contains("INSTALL_FAILED_VERSION_DOWNGRADE")) return fail("VERSION_DOWNGRADE");
                 if (output.contains("INSTALL_FAILED_INSUFFICIENT_STORAGE")) return fail("STORAGE_FULL");
-                if (output.contains("INSTALL_FAILED_USER_RESTRICTED")) return fail("INSTALL_BLOCKED");
+                if (output.contains("INSTALL_FAILED_USER_RESTRICTED"))
+                    return fail(manualConfirmationRequired ? "INSTALL_CONFIRMATION_REQUIRED" : "INSTALL_BLOCKED");
+                if (manualConfirmationRequired) return fail("INSTALL_CONFIRMATION_REQUIRED");
                 AndroidDiagnostics.event(context, "WIFI_APK_UPDATE", "stage=INSTALL_FAILED exit=" + installedResult.exitCode);
                 Log.w(TAG, "Shizuku package install failed: exit=" + installedResult.exitCode);
                 return fail("INSTALL_FAILED");
@@ -259,6 +272,7 @@ final class ShizukuApkInstaller {
             return fail("SHELL_OPERATION_FAILED");
         } finally {
             preparationGuard = null;
+            manualConfirmationRequired = false;
             if (screenLock != null && screenLock.isHeld()) {
                 try { screenLock.release(); } catch (RuntimeException ignored) {}
             }
