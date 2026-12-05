@@ -194,7 +194,7 @@ struct ShizukuWiFiTransport: Sendable {
                              installedVersion: label, didInstall: true, permissions: verified.permissions)
             }
             let reason = (error as? WiFiControlError)?.errorDescription ?? "Shizuku Wi-Fi 连接中断"
-            return .init(succeeded: false, status: reason + "；尚未确认安装结果，请打开手机 Companion 恢复连接后再次检查版本")
+            return .init(succeeded: false, status: reason + "；尚未确认安装结果，保持原信任连接并自动恢复检测；不会重复安装")
         }
     }
 
@@ -206,10 +206,11 @@ struct ShizukuWiFiTransport: Sendable {
     }
 
     private func waitForInstalledVersion(expectedVersionCode: Int) async -> CompanionInspectionPolicy.WiFiInspection? {
-        for attempt in 0..<8 {
+        for attempt in 0..<12 {
+            if Task.isCancelled { return nil }
             if let installed = await inspectCompanion(),
                installed.version.code == expectedVersionCode { return installed }
-            if attempt < 7 { try? await Task.sleep(nanoseconds: 1_500_000_000) }
+            if attempt < 11 { try? await Task.sleep(nanoseconds: 1_500_000_000) }
         }
         return nil
     }
@@ -233,7 +234,7 @@ struct ShizukuWiFiTransport: Sendable {
         case "VERSION_METADATA_MISMATCH": return "APK 内置版本信息不一致，已取消安装"
         case "STAGE_OR_HASH_FAILED": return "手机暂存 APK 或 SHA-256 校验失败，已取消安装"
         case "INSTALL_VERIFY_FAILED", "INSTALL_SENT_VERIFY_PENDING", "SHELL_OPERATION_FAILED":
-            return "安装结果尚未确认；请打开手机 Companion 恢复连接后再次检查版本"
+            return "安装结果尚未确认；将自动恢复连接检测，不重复安装"
         case "INSTALL_BUSY": return "手机已有 APK 更新任务正在执行"
         case "SHIZUKU_NOT_READY": return "Shizuku 未运行或未授权，请在手机启动官方 Shizuku"
         case "NOT_INSTALLED": return "Shizuku Wi-Fi 更新只覆盖现有安装；首次安装请使用 USB ADB"
@@ -241,7 +242,7 @@ struct ShizukuWiFiTransport: Sendable {
         case "VERSION_DOWNGRADE": return "检测到版本降级，已取消安装"
         case "APK_HASH_MISMATCH": return "APK SHA-256 校验失败，已取消安装"
         case "PACKAGE_MISMATCH": return "APK 包名不匹配，已取消安装"
-        case "INSTALL_BLOCKED": return "Android 系统拒绝安装，请检查系统安装限制"
+        case "INSTALL_BLOCKED": return "Android 系统拒绝安装，已安全停止并保留旧版"
         case "STORAGE_FULL": return "手机存储空间不足，旧版本未主动卸载"
         default: return "Shizuku Wi-Fi 更新失败（HTTP \(status)）；旧版本未主动卸载"
         }

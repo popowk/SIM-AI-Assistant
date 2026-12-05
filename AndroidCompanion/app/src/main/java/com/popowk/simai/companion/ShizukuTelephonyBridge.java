@@ -65,6 +65,25 @@ public final class ShizukuTelephonyBridge {
         }, "SIMAI-ShizukuAutoGrant").start();
     }
 
+    // Used only following a protected package-replaced event, with the
+    // existing Shizuku grant. Never request a grant or dismiss the keyguard.
+    static boolean launchCompanionAfterUpdate(Context context) {
+        if (!isReady() || !idleForUpdateLaunch(context)) return false;
+        exec(new String[]{"input", "keyevent", "KEYCODE_WAKEUP"});
+        if (!isReady() || !idleForUpdateLaunch(context)) return false;
+        return exec(new String[]{"am", "start", "--user", "current", "-n",
+                "com.popowk.simai.companion/.MainActivity"}) == 0;
+    }
+
+    private static boolean idleForUpdateLaunch(Context context) {
+        try {
+            android.telephony.TelephonyManager phone = context.getSystemService(android.telephony.TelephonyManager.class);
+            return phone != null && phone.getCallState() == android.telephony.TelephonyManager.CALL_STATE_IDLE
+                    && !"RINGING".equals(CallMonitorService.lastState)
+                    && !"OFFHOOK".equals(CallMonitorService.lastState);
+        } catch (Throwable unavailable) { return false; }
+    }
+
     private static int exec(String[] command) {
         Process process = null;
         try {
