@@ -72,7 +72,7 @@ final class ShizukuShellAudio {
             while (android.os.SystemClock.elapsedRealtime() < deadline) {
                 if (!ShizukuTelephonyBridge.isReady()) return ProbeResult.AUTH_LOST;
                 try { return classifyExit(process.exitValue()); }
-                catch (IllegalThreadStateException | IllegalArgumentException pending) {
+                catch (IllegalArgumentException pending) {
                     Thread.sleep(100);
                 }
             }
