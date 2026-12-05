@@ -9,7 +9,7 @@ import SIMAICore
 @MainActor
 extension AssistantModel {
     var canInstallAppUpdate: Bool {
-        !adbInstalling && !answerCallBusy && !liveVoiceActive && !liveVoiceStarting &&
+        !adbInstalling && !smsSendBusy && !answerCallBusy && !liveVoiceActive && !liveVoiceStarting &&
         !localModelDownloading && !phoneDiagnosticsCollecting && !webhookSyncBusy &&
         !wifiTrustImporting && !shizukuLaunching && !incomingVoicePending && !incomingPreflightRunning &&
         pendingCaptureFinalizations == 0 && !recordingRecoveryBusy &&

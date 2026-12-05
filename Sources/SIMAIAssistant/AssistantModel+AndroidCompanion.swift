@@ -53,7 +53,7 @@ extension AssistantModel {
         ReceptionMaintenancePolicy.permitsCallSensitiveOperation(
             state: livePhoneState, audioActive: liveVoiceActive, audioStarting: liveVoiceStarting,
             answering: answerCallBusy, installing: adbInstalling, updating: appUpdating)
-            && !wifiTrustImporting && !webhookSyncBusy
+            && !wifiTrustImporting && !webhookSyncBusy && !smsSendBusy
     }
 
     var companionAction: CompanionVersionStatus.Action {

@@ -18,6 +18,8 @@ final class AssistantModel: ObservableObject {
     @Published var adbDiscoveryDescription = "自动识别中"
     @Published var lastADBScanAt: Date?
     @Published var adbInstalling = false
+    @Published var smsSendBusy = false
+    @Published var smsSendStatus = ""
     @Published var appUpdating = false
     @Published var appUpdateVersion = ""
     @Published var appUpdateStatus = ""
@@ -62,7 +64,7 @@ final class AssistantModel: ObservableObject {
         PhoneTransportReadiness.ready(wifi: useShizukuWiFi, adbAuthorized: adbWasAuthorized, authenticatedWiFi: wifiDirectActive, shizukuAuthorized: isShizukuReady, shizukuAudioReady: shizukuAudioReady)
     }
     func selectPhoneTransport(_ wifi: Bool) {
-        guard wifi != useShizukuWiFi, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy, !webhookSyncBusy,
+        guard wifi != useShizukuWiFi, !smsSendBusy, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy, !webhookSyncBusy,
               !adbInstalling, !wifiTrustImporting, !appUpdating,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         closeLiveBridge()
@@ -83,7 +85,7 @@ final class AssistantModel: ObservableObject {
         pollLiveBridge()
     }
     func reestablishWiFiTrust() {
-        guard useShizukuWiFi, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
+        guard useShizukuWiFi, !smsSendBusy, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
               !wifiTrustImporting, !webhookSyncBusy, !adbInstalling, !appUpdating,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         guard ShizukuWiFiCredentials.clear() else {
