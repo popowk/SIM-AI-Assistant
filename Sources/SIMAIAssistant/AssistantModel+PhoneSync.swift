@@ -147,6 +147,17 @@ extension AssistantModel {
                 details: ["state": event.state, "sequence": "\(event.seq)",
                           "source": source])
         }
+        if priorSession != snapshot.session || snapshot.state == "IDLE" ||
+            (snapshot.state == "RINGING" && (observedRingingSession != snapshot.session || observedRingingSequence != snapshot.seq)) {
+            currentCallerNumber = nil
+        }
+        if snapshot.state == "RINGING" || snapshot.state == "OFFHOOK" {
+            if let number = snapshot.callerNumber,
+               number.range(of: #"^[+0-9*#() .-]{1,40}$"#, options: .regularExpression) != nil,
+               number.range(of: "[0-9]", options: .regularExpression) != nil {
+                currentCallerNumber = number
+            }
+        }
         if snapshot.state == "RINGING" &&
            (observedRingingSession != snapshot.session ||
             observedRingingSequence != snapshot.seq) {
