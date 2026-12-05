@@ -2,6 +2,10 @@
 
 SIM AI Assistant 是一套运行于 Apple Silicon Mac 与 Android 手机的 AI 电话接待软件，配合实体 SIM 卡使用，支持 GPT 在线接待和本地离线接待。
 
+<p align="center">
+  <img src="Docs/dashboard.webp" width="600" alt="SIM AI Assistant macOS 主界面" />
+</p>
+
 ## 功能介绍
 
 | 功能 | 描述 |
