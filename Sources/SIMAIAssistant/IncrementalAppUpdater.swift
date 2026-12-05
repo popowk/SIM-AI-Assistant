@@ -12,14 +12,14 @@ enum AppUpdateFailure: Error {
         case .invalidFile: return "更新文件校验失败"
         case .invalidInstall: return "请先将 App 放到可写的应用程序目录"
         case .invalidSignature: return "完整 App 代码签名验证失败"
-        case .network: return "无法从官方 GitHub 发行页下载更新"
+        case .network: return "更新下载失败"
         case .releaseNotReady: return "发行清单尚未同步，无法确认最新版，请稍后重试"
         }
     }
 }
 
 enum IncrementalAppUpdater {
-    private static let release = URL(string: "https://github.com/popowk/SIM-AI-Assistant/releases/download/dev-latest/")!
+    private static let release = DownloadSource.officialAssetBase
     private static let releaseAPI = URL(string: "https://api.github.com/repos/popowk/SIM-AI-Assistant/releases/tags/dev-latest")!
     private static let manifestSession: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
@@ -93,11 +93,12 @@ enum IncrementalAppUpdater {
         return (try? digest(url)) == hash
     }
 
-    private static func responseOK(_ response: URLResponse) -> Bool {
+    private static func responseOK(_ response: URLResponse, mirror: Bool = false) -> Bool {
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               http.url?.scheme == "https", let host = http.url?.host?.lowercased() else { return false }
-        return ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
-                "github-releases.githubusercontent.com"].contains(host)
+        return (mirror && host == "git.wksite.cn") ||
+            ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+             "github-releases.githubusercontent.com"].contains(host)
     }
 
     private static func uncachedRequest(_ url: URL) -> URLRequest {
@@ -121,6 +122,30 @@ enum IncrementalAppUpdater {
             throw AppUpdateFailure.network
         }
         return file
+    }
+
+    // A mirror must never supply the authoritative manifest. Try it only
+    // for content-addressed blobs and verify each before accepting it.
+    private static func fetchBlob(hash: String, length: Int, source: DownloadSource) async throws -> URL {
+        var lastError: Error = AppUpdateFailure.network
+        for base in source.assetBases {
+            try Task.checkCancellation()
+            do {
+                let request = URLRequest(url: base.appendingPathComponent("SIMAI-file-" + hash + ".bin"),
+                    cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
+                let (file, response) = try await URLSession.shared.download(for: request)
+                guard responseOK(response, mirror: base == DownloadSource.domesticAssetBase),
+                      sameFile(file, size: length, hash: hash) else {
+                    try? FileManager.default.removeItem(at: file)
+                    throw AppUpdateFailure.invalidFile
+                }
+                return file
+            } catch {
+                try Task.checkCancellation()
+                lastError = error
+            }
+        }
+        throw lastError
     }
 
     private static func advertisedManifest() async throws -> UpdateReleaseCatalog.Candidate? {
@@ -176,7 +201,7 @@ enum IncrementalAppUpdater {
         var stage: String
     }
 
-    static func prepare(progress: @escaping @Sendable (Progress) async -> Void = { _ in }) async throws -> Prepared? {
+    static func prepare(source: DownloadSource = .official, progress: @escaping @Sendable (Progress) async -> Void = { _ in }) async throws -> Prepared? {
         let fm = FileManager.default
         let original = Bundle.main.bundleURL.standardizedFileURL
         guard Bundle.main.bundleIdentifier == "com.simai.assistant",
@@ -232,7 +257,7 @@ enum IncrementalAppUpdater {
             } else {
                 await progress(.init(version: version, totalBytes: totalBytes, downloadedBytes: bytes,
                                      stage: "正在下载增量文件…"))
-                let downloaded = try await fetch("SIMAI-file-" + hash + ".bin")
+                let downloaded = try await fetchBlob(hash: hash, length: length, source: source)
                 defer { try? fm.removeItem(at: downloaded) }
                 guard sameFile(downloaded, size: length, hash: hash) else { throw AppUpdateFailure.invalidFile }
                 try fm.copyItem(at: downloaded, to: destination)

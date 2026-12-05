@@ -1,6 +1,7 @@
 #if os(macOS)
 import Foundation
 import CryptoKit
+import SIMAICore
 
 /// Model weights are deliberately not bundled. The pinned revision and build-time
 /// checksums are shared with the ASR fixture test. No network access occurs on load.
@@ -38,7 +39,7 @@ enum LocalModelStore {
         guard let hashes = try? manifest() else { return false }
         return names.allSatisfy { (try? checksum(directory.appendingPathComponent($0))) == hashes[$0] }
     }
-    static func download() async throws {
+    static func download(source: DownloadSource = .official) async throws {
         if validate() { return }
         let hashes = try manifest()
         let fm = FileManager.default
@@ -47,7 +48,7 @@ enum LocalModelStore {
         let stage = parent.appendingPathComponent(".download-" + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: stage) }
-        let base = URL(string: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23/resolve/" + revision)!
+        let bases = source.modelBases(revision: revision)
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 600
@@ -55,11 +56,24 @@ enum LocalModelStore {
         defer { session.invalidateAndCancel() }
         for name in names {
             try Task.checkCancellation()
-            let (tmp, response) = try await session.download(from: base.appendingPathComponent(name))
-            defer { try? fm.removeItem(at: tmp) }
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  http.url?.scheme == "https", try checksum(tmp) == hashes[name] else { throw ModelError.checksum }
-            try fm.moveItem(at: tmp, to: stage.appendingPathComponent(name))
+            var downloaded = false
+            var lastError: Error = ModelError.download
+            for base in bases {
+                try Task.checkCancellation()
+                do {
+                    let (tmp, response) = try await session.download(from: base.appendingPathComponent(name))
+                    defer { try? fm.removeItem(at: tmp) }
+                    guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                          http.url?.scheme == "https", try checksum(tmp) == hashes[name] else { throw ModelError.checksum }
+                    try fm.moveItem(at: tmp, to: stage.appendingPathComponent(name))
+                    downloaded = true
+                    break
+                } catch {
+                    try Task.checkCancellation()
+                    lastError = error
+                }
+            }
+            guard downloaded else { throw lastError }
         }
         if fm.fileExists(atPath: directory.path) {
             _ = try fm.replaceItemAt(directory, withItemAt: stage)

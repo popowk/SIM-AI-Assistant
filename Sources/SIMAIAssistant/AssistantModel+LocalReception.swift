@@ -90,9 +90,10 @@ extension AssistantModel {
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         localModelDownloading = true
         localModelStatus = "正在下载并校验模型…"
+        let source = downloadSource
         Task { [weak self] in
             do {
-                try await LocalModelStore.download()
+                try await LocalModelStore.download(source: source)
                 guard let self else { return }
                 self.localModelDownloading = false
                 self.localModelStatus = "模型已下载并校验，升级时保留"

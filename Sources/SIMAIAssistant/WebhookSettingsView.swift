@@ -33,10 +33,7 @@ struct WebhookSettingsView: View {
                 .help(showWebhook ? "隐藏地址" : "显示地址")
             }
 
-            if let provider = WebhookProvider.detect(model.webhookDraft) {
-                Text(provider.label)
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if !model.webhookDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if WebhookProvider.detect(model.webhookDraft) == nil && !model.webhookDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("请输入官方飞书或企业微信机器人地址")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -53,10 +50,10 @@ struct WebhookSettingsView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(model.webhookSyncBusy || model.appUpdating || callBusy)
                 if model.webhookSavedOnMac {
-                    HStack(spacing: 8) {
+                    Menu("更多") {
                         Button("同步已保存配置") { model.syncWebhookSettings() }
-                        Button("测试已保存机器人") { model.testSavedWebhook() }
-                    }.disabled(model.webhookSyncBusy || model.appUpdating || callBusy)
+                        Button("测试机器人") { model.testSavedWebhook() }
+                    }.fixedSize().disabled(model.webhookSyncBusy || model.appUpdating || callBusy)
                 }
             }
 
@@ -67,7 +64,7 @@ struct WebhookSettingsView: View {
 
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
+        .padding(8)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 14))
     }
 }
