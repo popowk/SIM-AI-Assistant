@@ -35,6 +35,10 @@ final class CompanionApkUpdatePolicy {
         return decision;
     }
 
+    static boolean permitsInstall(String decision, boolean reinstallTest) {
+        return reinstallTest ? "CURRENT".equals(decision) : "UPDATE".equals(decision);
+    }
+
     static String versionDecision(long installedVersionCode, long candidateVersionCode) {
         if (candidateVersionCode <= 0) return "INVALID";
         if (installedVersionCode < 0) return "NOT_INSTALLED";

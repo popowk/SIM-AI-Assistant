@@ -486,6 +486,7 @@ final class PhoneEventBridge {
         String contentType = "";
         String apkSha256 = "";
         long apkVersionCode = -1;
+        boolean reinstallTest = false;
         boolean headersEnded = false;
         for (int i = 0; i < 32; i++) {
             String line = readHeaderLine(in, 512);
@@ -517,6 +518,8 @@ final class PhoneEventBridge {
                 contentType = line.substring(13).trim().toLowerCase(Locale.US);
             } else if (lower.startsWith("x-simai-apk-sha256:")) {
                 apkSha256 = line.substring("x-simai-apk-sha256:".length()).trim();
+            } else if (lower.startsWith("x-simai-apk-reinstall-test:")) {
+                reinstallTest = "1".equals(line.substring("x-simai-apk-reinstall-test:".length()).trim());
             } else if (lower.startsWith("x-simai-apk-version-code:")) {
                 try { apkVersionCode = Long.parseLong(line.substring("x-simai-apk-version-code:".length()).trim()); }
                 catch (NumberFormatException invalid) { return; }
@@ -554,6 +557,8 @@ final class PhoneEventBridge {
                 version.put("packageName", info.packageName);
                 version.put("versionName", info.versionName == null ? "" : info.versionName);
                 version.put("versionCode", ShizukuApkInstaller.versionCode(info));
+                version.put("lastUpdateTime", info.lastUpdateTime);
+                version.put("reinstallTestSupported", true);
                 version.put("installInProgress", apkInstallInProgress);
                 version.put("shizukuReady", ShizukuTelephonyBridge.isReady());
                 JSONObject permissions = new JSONObject();
@@ -650,7 +655,7 @@ final class PhoneEventBridge {
                 AndroidDiagnostics.event(context, "WIFI_APK_UPDATE", "stage=VALIDATED bytes=" + received);
                 ShizukuApkInstaller.Result result = ShizukuApkInstaller.install(
                         context, staged, received, actualHash, apkVersionCode,
-                        () -> updateStillAllowed(updateToken));
+                        () -> updateStillAllowed(updateToken), reinstallTest);
                 resultCode = result.code;
                 JSONObject body = new JSONObject();
                 body.put("ok", result.succeeded);

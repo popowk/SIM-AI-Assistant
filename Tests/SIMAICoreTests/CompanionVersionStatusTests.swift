@@ -101,6 +101,18 @@ final class CompanionVersionStatusTests: XCTestCase {
         XCTAssertEqual(CompanionInspectionPolicy.presence(packageList: "package:com.popowk.simai.companion.other", commandSucceeded: true), .unknown)
     }
 
+    func testReinstallRequiresNewPackageUpdateTimestamp() throws {
+        func inspection(_ time: Int) throws -> CompanionInspectionPolicy.WiFiInspection {
+            let data = Data("""
+                {"packageName":"com.popowk.simai.companion","versionName":"0.3.57","versionCode":62,"lastUpdateTime":\(time),"reinstallTestSupported":true}
+                """.utf8)
+            return try XCTUnwrap(CompanionInspectionPolicy.decodeWiFi(status: 200, data: data))
+        }
+        XCTAssertFalse(CompanionInspectionPolicy.confirmsInstallation(try inspection(100), expectedCode: 62, previousUpdateTime: 100))
+        XCTAssertTrue(CompanionInspectionPolicy.confirmsInstallation(try inspection(101), expectedCode: 62, previousUpdateTime: 100))
+        XCTAssertFalse(CompanionInspectionPolicy.confirmsInstallation(try inspection(101), expectedCode: 63, previousUpdateTime: 100))
+    }
+
     func testActualWiFiVersionResponseAndOlderEndpoint() throws {
         let older = Data(#"{"packageName":"com.popowk.simai.companion","versionName":"0.3.48","versionCode":53}"#.utf8)
         let current = Data(#"{"packageName":"com.popowk.simai.companion","versionName":"0.3.49","versionCode":54,"permissions":{"phoneState":true,"answerCalls":false}}"#.utf8)

@@ -161,6 +161,16 @@ public enum CompanionInspectionPolicy {
     public struct WiFiInspection: Equatable, Sendable {
         public let version: CompanionVersionStatus
         public let permissions: CompanionPermissions
+        public let lastUpdateTime: Int64?
+        public let reinstallTestSupported: Bool
+    }
+
+    public static func confirmsInstallation(_ observed: WiFiInspection, expectedCode: Int,
+                                            previousUpdateTime: Int64? = nil) -> Bool {
+        guard observed.version.code == expectedCode else { return false }
+        guard let previousUpdateTime else { return true }
+        guard let updated = observed.lastUpdateTime else { return false }
+        return updated > previousUpdateTime
     }
 
     public static func decodeWiFi(status: Int, data: Data) -> WiFiInspection? {
@@ -169,11 +179,15 @@ public enum CompanionInspectionPolicy {
             let versionName: String
             let versionCode: Int
             let permissions: CompanionPermissions?
+            let lastUpdateTime: Int64?
+            let reinstallTestSupported: Bool?
         }
         guard status == 200, data.count <= 16_384,
               let response = try? JSONDecoder().decode(Response.self, from: data),
               response.packageName == "com.popowk.simai.companion",
               let version = CompanionVersionStatus(name: response.versionName, code: response.versionCode) else { return nil }
-        return WiFiInspection(version: version, permissions: response.permissions ?? .init())
+        return WiFiInspection(version: version, permissions: response.permissions ?? .init(),
+                              lastUpdateTime: response.lastUpdateTime,
+                              reinstallTestSupported: response.reinstallTestSupported == true)
     }
 }

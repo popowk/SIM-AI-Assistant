@@ -100,7 +100,8 @@ struct ShizukuWiFiTransport: Sendable {
     /// Upload the embedded Companion APK over the already trusted, pinned
     /// Shizuku TLS channel. The phone validates package, version, SHA-256 and
     /// signing identity before invoking its shell installer.
-    func installCompanionAPK(at url: URL, expectedVersionCode: Int) async -> ShizukuAPKUpdateOutcome {
+    func installCompanionAPK(at url: URL, expectedVersionCode: Int,
+                             reinstallTest: Bool = false) async -> ShizukuAPKUpdateOutcome {
         guard expectedVersionCode > 0,
               url.pathExtension.lowercased() == "apk",
               let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
@@ -126,7 +127,12 @@ struct ShizukuWiFiTransport: Sendable {
             return .init(succeeded: false,
                          status: (error as? WiFiControlError)?.errorDescription ?? "无法读取手机 Companion 版本")
         }
-        if before.version.code >= expectedVersionCode {
+        if reinstallTest {
+            guard before.reinstallTestSupported, before.version.code == expectedVersionCode,
+                  let previous = before.lastUpdateTime, previous > 0 else {
+                return .init(succeeded: false, status: "请先安装与内置版本一致且支持测试的新版 APK")
+            }
+        } else if before.version.code >= expectedVersionCode {
             let label = before.version.label
             return .init(succeeded: before.version.code == expectedVersionCode,
                          status: before.version.code == expectedVersionCode
@@ -143,6 +149,7 @@ struct ShizukuWiFiTransport: Sendable {
             "X-SIMAI-Token: \(credentials.token)\r\n" +
             "X-SIMAI-APK-SHA256: \(digest)\r\n" +
             "X-SIMAI-APK-Version-Code: \(expectedVersionCode)\r\n" +
+            (reinstallTest ? "X-SIMAI-APK-Reinstall-Test: 1\r\n" : "") +
             "Content-Type: application/vnd.android.package-archive\r\n" +
             "Content-Length: \(size)\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n"
         var uploadStarted = false
@@ -157,14 +164,14 @@ struct ShizukuWiFiTransport: Sendable {
                 if CompanionAPKUpdateReply.isDefiniteRejection(CompanionAPKUpdateReply.code(from: data)) {
                     return .init(succeeded: false, status: Self.updateFailureMessage(status: status, data: data))
                 }
-                if let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
+                if let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode, previousUpdateTime: reinstallTest ? before.lastUpdateTime : nil) {
                     let label = verified.version.label
                     return .init(succeeded: true, status: "更新后已确认手机版本：\(label)",
                                  installedVersion: label, didInstall: true, permissions: verified.permissions)
                 }
                 return .init(succeeded: false, status: Self.updateFailureMessage(status: status, data: data))
             }
-            if let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
+            if let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode, previousUpdateTime: reinstallTest ? before.lastUpdateTime : nil) {
                 let label = verified.version.label
                 return .init(succeeded: true, status: "Shizuku Wi-Fi 更新成功：\(label)",
                              installedVersion: label, didInstall: true, permissions: verified.permissions)
@@ -173,7 +180,7 @@ struct ShizukuWiFiTransport: Sendable {
                          status: "手机已收到更新请求，但尚未确认安装版本；请等待手机服务恢复后重新检查，勿重复卸载或清除数据")
         } catch {
             if uploadStarted,
-               let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode) {
+               let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode, previousUpdateTime: reinstallTest ? before.lastUpdateTime : nil) {
                 let label = verified.version.label
                 return .init(succeeded: true, status: "更新后已重新连接并确认版本：\(label)",
                              installedVersion: label, didInstall: true, permissions: verified.permissions)
@@ -190,11 +197,12 @@ struct ShizukuWiFiTransport: Sendable {
         } catch { return nil }
     }
 
-    private func waitForInstalledVersion(expectedVersionCode: Int) async -> CompanionInspectionPolicy.WiFiInspection? {
+    private func waitForInstalledVersion(expectedVersionCode: Int, previousUpdateTime: Int64? = nil) async -> CompanionInspectionPolicy.WiFiInspection? {
         for attempt in 0..<12 {
             if Task.isCancelled { return nil }
             if let installed = await inspectCompanion(),
-               installed.version.code == expectedVersionCode { return installed }
+               CompanionInspectionPolicy.confirmsInstallation(installed, expectedCode: expectedVersionCode,
+                                                                  previousUpdateTime: previousUpdateTime) { return installed }
             if attempt < 11 { try? await Task.sleep(nanoseconds: 1_500_000_000) }
         }
         return nil

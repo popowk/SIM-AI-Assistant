@@ -12,6 +12,7 @@ struct DashboardView: View {
     @State private var showSMSComposer = false
     @State private var confirmLogCleanup = false
     @State private var confirmAPKReset = false
+    @State private var confirmAPKTest = false
     @State private var requestedBlackHoleChannels = 16
     @State private var confirmBlackHoleDownload = false
     @State private var showAdvancedTools = false
@@ -50,7 +51,7 @@ struct DashboardView: View {
             .padding(10)
         }
         .disclosureGroupStyle(CompactDashboardDisclosureStyle())
-        .frame(minWidth: 520, idealWidth: 560, minHeight: 520)
+        .frame(minWidth: 430, idealWidth: 460, minHeight: 520)
         .confirmationDialog("下载官方 BlackHole 安装包？", isPresented: $confirmBlackHoleDownload,
                             titleVisibility: .visible) {
             Button("确认下载并打开安装包（\(requestedBlackHoleChannels)ch）") {
@@ -59,6 +60,12 @@ struct DashboardView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("将从 Existential Audio 官方 GitHub Releases 下载 BlackHole \(requestedBlackHoleChannels)ch 安装包至 Downloads 目录并自动运行安装器。")
+        }
+        .confirmationDialog("测试同版本覆盖安装？", isPresented: $confirmAPKTest, titleVisibility: .visible) {
+            Button("开始测试") { model.installAndroidCompanion(reinstallTest: true) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("请先熄灭手机屏幕。将通过已信任 Wi-Fi 完整执行一次相同版本覆盖安装，不卸载、不清除数据，并核验实际安装时间。测试会短暂中断监听。")
         }
         .confirmationDialog("确定清空旧版数据并重新安装？", isPresented: $confirmAPKReset,
                             titleVisibility: .visible) {
@@ -136,8 +143,10 @@ struct DashboardView: View {
                     Label("短信", systemImage: "message")
                 }.disabled(callBusy || model.smsSendBusy)
                 Button { showCallRecords = true } label: {
-                    Label("通话记录", systemImage: "clock.arrow.circlepath")
+                    Image(systemName: "clock.arrow.circlepath")
                 }.disabled(callBusy)
+                    .help("通话记录")
+                    .accessibilityLabel("通话记录")
             }
             if !model.appUpdateStatus.isEmpty {
                 HStack {
@@ -221,12 +230,21 @@ struct DashboardView: View {
                         if model.localModelDownloading || model.localReceptionPreparing {
                             ProgressView().controlSize(.small)
                         }
-                        HStack(spacing: 8) {
-                            Button(LocalModelStore.filesPresent ? "准备本地模型" : "下载并准备模型") {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                Button(LocalModelStore.filesPresent ? "准备本地模型" : "下载并准备模型") {
                                 if LocalModelStore.filesPresent { model.prepareLocalReception() }
                                 else { model.downloadLocalModel() }
                             }
-                            Button("重新下载并校验") { model.downloadLocalModel() }
+                                Button("重新下载并校验") { model.downloadLocalModel() }
+                            }
+                            VStack(alignment: .trailing, spacing: 4) {
+                                Button(LocalModelStore.filesPresent ? "准备本地模型" : "下载并准备模型") {
+                                    if LocalModelStore.filesPresent { model.prepareLocalReception() }
+                                    else { model.downloadLocalModel() }
+                                }
+                                Button("重新下载并校验") { model.downloadLocalModel() }
+                            }
                         }.disabled(model.localModelDownloading || model.localReceptionPreparing || callBusy)
                     }
                 }
@@ -487,7 +505,10 @@ struct DashboardView: View {
                         Button(model.companionActionTitle) { model.performCompanionAction() }
                             .buttonStyle(.borderedProminent)
                             .disabled(!model.canUseCompanionAction)
-                    case .current, .newer:
+                    case .current:
+                        Label(model.companionActionTitle, systemImage: "checkmark.circle")
+                            .foregroundStyle(.secondary)
+                    case .newer:
                         Label(model.companionActionTitle, systemImage: "checkmark.circle")
                             .foregroundStyle(.secondary)
                     case .unknown:
@@ -569,6 +590,11 @@ struct DashboardView: View {
                         }
                     }
                     VStack(alignment: .leading, spacing: 6) {
+                        if model.useShizukuWiFi && model.companionAction == .current {
+                            Button("测试覆盖安装") { confirmAPKTest = true }
+                                .disabled(!model.canTestAPKReinstall)
+                                .help("同版本完整覆盖测试，不清空数据")
+                        }
                         if !model.useShizukuWiFi {
                             HStack(spacing: 6) {
                                 Button("选择 adb") { model.selectADB() }
