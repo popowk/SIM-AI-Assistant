@@ -50,6 +50,7 @@ public final class PackageReplacedReceiver extends BroadcastReceiver {
                         .getBoolean("phone_state_monitor_desired", true) ||
                         !SecurePhoneBridge.isEnabled(app)) return;
                 ShizukuTelephonyBridge.grantCallerIdOnce(app);
+                ShizukuTelephonyBridge.grantSendSmsOnce(app);
                 boolean requested = ShizukuTelephonyBridge.launchCompanionAfterUpdate(app);
                 AndroidDiagnostics.event(app, "APK_REPLACED",
                         requested ? "activity=START_REQUESTED" : "activity=NOT_AVAILABLE");

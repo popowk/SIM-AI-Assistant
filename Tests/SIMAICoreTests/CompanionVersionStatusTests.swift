@@ -47,16 +47,20 @@ final class CompanionVersionStatusTests: XCTestCase {
             android.permission.READ_PHONE_STATE: granted=true
             android.permission.ANSWER_PHONE_CALLS: granted=false
             android.permission.RECEIVE_SMS: granted=true
+            android.permission.SEND_SMS: granted=false
             android.permission.READ_CALL_LOG: granted=false
           User 10: installed=true
             android.permission.READ_PHONE_STATE: granted=false
             android.permission.ANSWER_PHONE_CALLS: granted=true
             android.permission.READ_CALL_LOG: granted=true
+            android.permission.SEND_SMS: granted=true
         """
         let result = CompanionPermissions.fromADBDump(dump, user: 0, batteryExempt: true)
         XCTAssertEqual(result.phoneState, true)
         XCTAssertEqual(result.answerCalls, false)
         XCTAssertEqual(result.receiveSMS, true)
+        XCTAssertEqual(result.sendSMS, false)
+        XCTAssertTrue(result.summary(wifi: false).contains("发短信"))
         XCTAssertEqual(result.callerId, false)
         XCTAssertTrue(result.summary(wifi: false).contains("来电号码"))
         XCTAssertNil(result.notifications)
@@ -70,6 +74,7 @@ final class CompanionVersionStatusTests: XCTestCase {
         let old = try JSONDecoder().decode(CompanionPermissions.self, from: Data("{}".utf8))
         XCTAssertNil(old.answerCalls)
         XCTAssertNil(old.callerId)
+        XCTAssertNil(old.sendSMS)
         XCTAssertTrue(old.summary(wifi: true).contains("未知"))
         let partial = try JSONDecoder().decode(CompanionPermissions.self,
             from: Data(#"{"phoneState":true,"answerCalls":false,"shizukuAuthorized":true}"#.utf8))
@@ -77,7 +82,7 @@ final class CompanionVersionStatusTests: XCTestCase {
         XCTAssertTrue(partial.summary(wifi: true).contains("Shizuku 就绪"))
         XCTAssertNil(partial.receiveSMS)
         let complete = CompanionPermissions(phoneState: true, answerCalls: true, receiveSMS: true,
-            notifications: true, batteryExempt: true, shizukuAuthorized: true, callerId: true)
+            notifications: true, batteryExempt: true, shizukuAuthorized: true, callerId: true, sendSMS: true)
         XCTAssertEqual(complete.summary(wifi: true), "权限检查：全部已确认")
     }
 
