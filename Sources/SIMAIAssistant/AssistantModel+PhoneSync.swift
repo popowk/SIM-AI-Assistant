@@ -387,7 +387,7 @@ extension AssistantModel {
                 if wifiDirectActive { wifiDirectActive = false }
                 if shizukuAudioReady { shizukuAudioReady = false }
                 if isShizukuReady { isShizukuReady = false }
-                let status = wifiCredentials == nil ? "等待首次 ADB 信任（USB 或已配对的无线 ADB）" : "正在自动发现已信任的 Shizuku 手机"
+                let status = wifiCredentials == nil ? "等待无线配对" : "正在自动发现已信任的 Shizuku 手机"
                 if liveBridgeStatus != status { liveBridgeStatus = status }
                 return
             }
@@ -398,7 +398,7 @@ extension AssistantModel {
                     guard self.liveSyncEnabled, generation == self.bridgeGeneration, self.useShizukuWiFi else { return }
                     guard status == 200 else {
                         if status == 403 {
-                            self.wifiPairStatus = "手机已撤销信任；可连接已授权 USB 或无线 ADB 并重新建立信任"
+                            self.wifiPairStatus = "手机已撤销信任，请重新无线配对"
                             self.log(.warn, .call, "手机拒绝无线设备认证", details: ["diagnosis": "WIFI_AUTH_REJECTED"])
                         }
                         throw URLError(.userAuthenticationRequired)
@@ -583,7 +583,7 @@ extension AssistantModel {
         guard useShizukuWiFi, liveSyncEnabled, !liveVoiceActive, !liveVoiceStarting,
               !answerCallBusy, !bridgeBusy, !adbInstalling,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
-        guard let credentials = wifiCredentials else { importWiFiTrustIfNeeded(); return }
+        guard let credentials = wifiCredentials else { return }
         guard !wifiDirectActive, Date() >= nextWiFiDiscoveryAttempt else { return }
         if let ip = WiFiDiscoveryCandidate.nextHost(trustedPin: credentials.pin, current: wifiHost,
                 failed: consecutivePollFailures >= 2, candidates: wifiDiscovery.candidates) {

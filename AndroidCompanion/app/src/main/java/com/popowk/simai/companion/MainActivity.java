@@ -40,6 +40,8 @@ public final class MainActivity extends Activity {
     private Button shizukuGrant;
     private boolean returningFromShizukuManager;
     private Button secureWifi;
+    private Button directPair;
+    private String displayedPairCode;
     private Button stopWhilePermissionMissing;
     private Button smsSendPermission;
     private TextView smsStatus;
@@ -159,6 +161,18 @@ public final class MainActivity extends Activity {
             }
         });
         column.addView(secureWifi);
+        directPair = new Button(this);
+        directPair.setOnClickListener(v -> {
+            if (displayedPairCode != null) {
+                DirectWiFiPairing.approve(this, displayedPairCode);
+            } else if (DirectWiFiPairing.armed(this)) {
+                DirectWiFiPairing.cancel();
+            } else {
+                DirectWiFiPairing.arm(this);
+            }
+            refresh();
+        });
+        column.addView(directPair);
 
         LinearLayout maintenance = collapsible(column, "后台设置");
         Button batterySettings = new Button(this);
@@ -458,6 +472,14 @@ public final class MainActivity extends Activity {
         }
         stopWhilePermissionMissing.setVisibility(CallMonitorService.running && !hasAllPhonePermissions() ? View.VISIBLE : View.GONE);
         secureWifi.setText(SecurePhoneBridge.isEnabled(this) ? "关闭 Wi-Fi" : "启用 Wi-Fi");
+        if (directPair != null) {
+            displayedPairCode = DirectWiFiPairing.comparison(this);
+            directPair.setVisibility(SecurePhoneBridge.isEnabled(this) ? View.VISIBLE : View.GONE);
+            directPair.setEnabled(DirectWiFiPairing.eligible(this));
+            directPair.setText(displayedPairCode != null
+                    ? "与 Mac 核对一致后确认 · " + displayedPairCode
+                    : DirectWiFiPairing.armed(this) ? "等待 Mac 配对（点击取消）" : "配对 Mac");
+        }
 
         String ip = getLocalIpAddress();
         if (wifiStatus != null) {
@@ -569,6 +591,7 @@ public final class MainActivity extends Activity {
     @Override protected void onPause() {
         AndroidDiagnostics.event(this, "ACTIVITY_PAUSE", "");
         handler.removeCallbacks(update);
+        DirectWiFiPairing.cancel();
         super.onPause();
     }
 

@@ -51,8 +51,10 @@ final class AssistantModel: ObservableObject {
     @Published var wifiDirectActive = false
     @Published private(set) var useShizukuWiFi = UserDefaults.standard.bool(forKey: "SIMAI_SHIZUKU_WIFI_MODE")
     @Published var shizukuAudioReady = false
-    @Published var wifiPairStatus = ShizukuWiFiCredentials.load() == nil ? "等待首次 ADB 信任" : "已信任手机，自动发现中"
+    @Published var wifiPairStatus = ShizukuWiFiCredentials.load() == nil ? "等待无线配对" : "已信任手机，自动发现中"
     @Published private(set) var wifiTrustImporting = false
+    @Published private(set) var wifiPairingCode = ""
+    private var wifiPairingTask: Task<Void, Never>?
     private var nextUSBTrustAttempt = Date.distantPast
     var nextWiFiDiscoveryAttempt = Date.distantPast
     var wifiTrustGeneration = 0
@@ -101,9 +103,64 @@ final class AssistantModel: ObservableObject {
         nextUSBTrustAttempt = .distantPast
         nextWiFiDiscoveryAttempt = .distantPast
         consecutivePollFailures = 0
-        wifiPairStatus = "请连接已授权 USB 或已配对的无线 ADB，手机启动并授权 Shizuku"
+        wifiPairStatus = "请在手机 Companion 点击配对 Mac"
         resetBridgeRetry()
     }
+    func startDirectWiFiPairing(_ candidate: WiFiDiscoveryCandidate) {
+        guard useShizukuWiFi, wifiCredentials == nil, canPerformPhoneMaintenance,
+              let pairing = DirectWiFiPairing(candidate: candidate) else { return }
+        wifiTrustImporting = true
+        wifiPairingCode = ""
+        wifiPairStatus = "正在连接手机配对…"
+        let generation = wifiTrustGeneration
+        wifiPairingTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.wifiPairingTask = nil
+                self.wifiTrustImporting = false
+                self.wifiPairingCode = ""
+            }
+            do {
+                let (serverNonce, code) = try await pairing.begin()
+                try Task.checkCancellation()
+                self.wifiPairingCode = code
+                self.wifiPairStatus = "请在手机核对并确认配对"
+                let deadline = ProcessInfo.processInfo.systemUptime + 90
+                while ProcessInfo.processInfo.systemUptime < deadline {
+                    try Task.checkCancellation()
+                    guard generation == self.wifiTrustGeneration, self.useShizukuWiFi,
+                          self.wifiCredentials == nil, !self.callInProgress else { break }
+                    if let credential = try await pairing.claim(serverNonce: serverNonce) {
+                        try Task.checkCancellation()
+                        guard generation == self.wifiTrustGeneration, self.useShizukuWiFi,
+                              self.wifiCredentials == nil, !self.callInProgress else { break }
+                        guard credential.save() else {
+                            self.wifiPairStatus = "钥匙串信任保存失败"
+                            return
+                        }
+                        self.wifiCredentials = credential
+                        self.closeLiveBridge()
+                        self.bridgeCursor = PhoneBridgeCursor()
+                        self.consecutivePollFailures = 0
+                        self.wifiHost = candidate.host
+                        self.wifiPairStatus = "无线配对成功"
+                        self.resetBridgeRetry()
+                        self.pollLiveBridge()
+                        return
+                    }
+                    try await Task.sleep(nanoseconds: 800_000_000)
+                }
+                self.wifiPairStatus = "配对超时，请重新配对"
+            } catch {
+                self.wifiPairStatus = Task.isCancelled ? "配对已取消" : "配对失败，请先在手机点击配对 Mac，再重试"
+            }
+        }
+    }
+
+    func cancelDirectWiFiPairing() {
+        wifiPairingTask?.cancel()
+    }
+
     func importWiFiTrustIfNeeded() {
         guard useShizukuWiFi, wifiCredentials == nil, !wifiTrustImporting, !adbInstalling,
               !adbChecking, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,

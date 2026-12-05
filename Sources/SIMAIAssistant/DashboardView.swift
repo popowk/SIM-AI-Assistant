@@ -10,6 +10,7 @@ struct DashboardView: View {
     @State private var showPhoneDiagnostics = false
     @State private var showCallRecords = false
     @State private var showSMSComposer = false
+    @State private var showWiFiPairing = false
     @State private var confirmLogCleanup = false
     @State private var confirmAPKReset = false
     @State private var confirmAPKTest = false
@@ -104,6 +105,9 @@ struct DashboardView: View {
                     Button("关闭") { showPhoneDiagnostics = false }
                 }
             }.padding(10).frame(width: 460, height: 480)
+        }
+        .sheet(isPresented: $showWiFiPairing) {
+            DirectWiFiPairingView(discovery: model.wifiDiscovery).environmentObject(model)
         }
         .sheet(isPresented: $showSMSComposer) {
             SMSComposerView().environmentObject(model)
@@ -492,6 +496,24 @@ struct DashboardView: View {
                 .disabled(!model.canPerformPhoneMaintenance)
 
             Text(model.liveBridgeStatus).font(.callout)
+            if model.useShizukuWiFi && model.wifiCredentials == nil {
+                if !model.wifiPairingCode.isEmpty {
+                    Text(model.wifiPairingCode).font(.title2.monospaced()).textSelection(.enabled)
+                }
+                Text(model.wifiPairStatus).font(.caption).foregroundStyle(.secondary)
+                if model.wifiTrustImporting {
+                    Button("取消配对") { model.cancelDirectWiFiPairing() }
+                } else {
+                    Button("无线配对") {
+                        let candidates = model.wifiDiscovery.candidates
+                        if candidates.count == 1, let candidate = candidates.first {
+                            model.startDirectWiFiPairing(candidate)
+                        } else { showWiFiPairing = true }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!model.canPerformPhoneMaintenance)
+                }
+            }
             if model.useShizukuWiFi && !model.wifiPingStatus.isEmpty && model.wifiPingStatus != model.liveBridgeStatus {
                 Text(model.wifiPingStatus).font(.caption).foregroundStyle(.secondary)
             }
@@ -608,7 +630,11 @@ struct DashboardView: View {
                         }
                         HStack(spacing: 6) {
                             if model.useShizukuWiFi {
-                                Button("重新建立信任") { model.reestablishWiFiTrust() }
+                                if model.wifiCredentials == nil {
+                                    Button("ADB 导入信任") { model.importWiFiTrustIfNeeded() }
+                                } else {
+                                    Button("重新配对") { model.reestablishWiFiTrust() }
+                                }
                             } else {
                                 Button("手机权限") { model.openPhonePermissionSettings() }
                                 Button("打开 Shizuku") { model.launchShizukuOnPhone() }
