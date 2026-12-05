@@ -52,6 +52,13 @@ final class ShizukuApkInstaller {
 
     private ShizukuApkInstaller() {}
 
+    private static volatile java.util.function.BooleanSupplier preparationGuard;
+    static boolean preparationAllowed() {
+        java.util.function.BooleanSupplier guard = preparationGuard;
+        try { return guard != null && guard.getAsBoolean(); }
+        catch (Throwable unavailable) { return false; }
+    }
+
     static Result install(Context context, File apk, long expectedSize,
                           String expectedSha256, long expectedVersionCode,
                           java.util.function.BooleanSupplier stillAllowed) {
@@ -122,18 +129,45 @@ final class ShizukuApkInstaller {
             screenLock.setReferenceCounted(false);
             screenLock.acquire(145_000L);
             AndroidDiagnostics.event(context, "WIFI_APK_UPDATE", "stage=WAKE_REQUESTED");
+            long wakeDeadline = SystemClock.elapsedRealtime() + 2500L;
+            while (!power.isInteractive() && SystemClock.elapsedRealtime() < wakeDeadline) {
+                if (!stillAllowed.getAsBoolean()) return fail("CALL_OR_TRUST_CHANGED");
+                Thread.sleep(100);
+            }
             if (!stillAllowed.getAsBoolean()) return fail("CALL_OR_TRUST_CHANGED");
             if (keyguard.isKeyguardLocked()) {
-                // Only the Android platform may dismiss the non-secure keyguard.
                 if (keyguard.isDeviceSecure() || keyguard.isKeyguardSecure()) return fail("SECURE_KEYGUARD");
+                // The already-authorized Android shell can ask WindowManager
+                // to dismiss a non-secure keyguard without a focused Activity.
+                // This is a platform request, not a lock-screen bypass.
+                try {
+                    ShellResult dismiss = runShell(new String[]{"wm", "dismiss-keyguard"}, null, 3000L);
+                    AndroidDiagnostics.event(context, "WIFI_APK_UPDATE",
+                            "stage=SYSTEM_DISMISS_REQUEST exit=" + dismiss.exitCode);
+                } catch (Exception unavailable) {
+                    AndroidDiagnostics.event(context, "WIFI_APK_UPDATE", "stage=SYSTEM_DISMISS_UNAVAILABLE");
+                }
+                long dismissDeadline = SystemClock.elapsedRealtime() + 1500L;
+                while (keyguard.isKeyguardLocked() && SystemClock.elapsedRealtime() < dismissDeadline) {
+                    if (!stillAllowed.getAsBoolean()) return fail("CALL_OR_TRUST_CHANGED");
+                    if (keyguard.isDeviceSecure() || keyguard.isKeyguardSecure()) return fail("SECURE_KEYGUARD");
+                    Thread.sleep(100);
+                }
+            }
+            if (keyguard.isKeyguardLocked()) {
+                if (keyguard.isDeviceSecure() || keyguard.isKeyguardSecure()) return fail("SECURE_KEYGUARD");
+                if (!stillAllowed.getAsBoolean()) return fail("CALL_OR_TRUST_CHANGED");
+                preparationGuard = stillAllowed;
                 ShellResult launch = runShell(new String[]{"am", "start", "--user", "current",
                         "-n", PACKAGE + "/.UpdatePreparationActivity"}, null, 4000L);
+                AndroidDiagnostics.event(context, "WIFI_APK_UPDATE",
+                        "stage=KEYGUARD_HELPER_REQUEST exit=" + launch.exitCode);
                 if (launch.exitCode != 0 || launch.combined().contains("Error")) {
                     AndroidDiagnostics.event(context, "WIFI_APK_UPDATE", "stage=KEYGUARD_HELPER_FAILED");
                     return fail("SCREEN_PREPARATION_FAILED");
                 }
             }
-            long screenDeadline = SystemClock.elapsedRealtime() + 6500L;
+            long screenDeadline = SystemClock.elapsedRealtime() + 9000L;
             while (!power.isInteractive() || keyguard.isKeyguardLocked()) {
                 if (!stillAllowed.getAsBoolean()) return fail("CALL_OR_TRUST_CHANGED");
                 if (keyguard.isKeyguardLocked() &&
@@ -144,6 +178,7 @@ final class ShizukuApkInstaller {
                 }
                 Thread.sleep(150);
             }
+            preparationGuard = null;
             AndroidDiagnostics.event(context, "WIFI_APK_UPDATE", "stage=SCREEN_READY");
             if (!stillAllowed.getAsBoolean()) return fail("CALL_OR_TRUST_CHANGED");
             // The OS may kill this app during pm install. The new package's
@@ -221,6 +256,7 @@ final class ShizukuApkInstaller {
             Log.w(TAG, "Shizuku APK install transport failed: " + failure.getClass().getSimpleName());
             return fail("SHELL_OPERATION_FAILED");
         } finally {
+            preparationGuard = null;
             if (screenLock != null && screenLock.isHeld()) {
                 try { screenLock.release(); } catch (RuntimeException ignored) {}
             }
