@@ -713,6 +713,27 @@ final class PhoneEventBridge {
             return;
         }
 
+        // Explicit clear, available only to an already trusted TLS client.
+        // Preserve call state/event sequence, pairing, recordings and settings.
+        if (secure && first.startsWith("POST /diagnostics/clear HTTP/1.")) {
+            if (contentLength != 0) {
+                reply(client, 400, "{\"error\":\"INVALID_SIZE\"}");
+                return;
+            }
+            int status;
+            synchronized (this) {
+                if (apkInstallInProgress || !updateStillAllowed(accessToken)) {
+                    status = 409;
+                } else {
+                    status = CallMonitorService.clearDiagnosticHistory(context) ? 200 : 503;
+                }
+            }
+            reply(client, status, status == 200 ? "{\"cleared\":true}" :
+                    status == 409 ? "{\"error\":\"PHONE_BUSY_OR_UNCONFIRMED\"}" :
+                            "{\"error\":\"CLEAR_FAILED\"}");
+            return;
+        }
+
         // Read-only diagnostics are available only after TLS token authentication.
         if (secure && first.startsWith("GET /diagnostics HTTP/1.")) {
             if (!"IDLE".equals(lastState)) {

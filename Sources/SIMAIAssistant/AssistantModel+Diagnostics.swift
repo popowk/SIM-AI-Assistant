@@ -88,14 +88,15 @@ extension AssistantModel {
                 phoneDiagnosticsCollecting = true
                 phoneDiagnosticsStatus = "正在清空手机应用日志…"
                 let path = selectedADBPath, serial = bridgeLink?.serial
+                let wifiSelected = useShizukuWiFi
+                let wireless = wifiSelected ? shizukuTransport : nil
                 Task { [weak self] in
-                    let result = await Task.detached(priority: .utility) {
-                        ADBInspector.clearPhoneDiagnostics(at: path, expectedSerial: serial)
-                    }.value
+                    let result = await PhoneDiagnosticsCollector.clear(
+                        wifiSelected: wifiSelected, wireless: wireless,
+                        adbPath: path, expectedSerial: serial)
                     guard let self else { return }
                     self.phoneDiagnosticsCollecting = false
-                    self.phoneDiagnosticsStatus = result == "CLEARED"
-                        ? "手机应用日志已清空" : "手机日志未确认清空：" + result
+                    self.phoneDiagnosticsStatus = PhoneDiagnosticClearReply.message(result)
                     self.alertText = "Mac 全部应用日志已清空（\(deleted.fileCount) 个文件）。\n" + self.phoneDiagnosticsStatus + "\n系统日志、录音、设置及此前导出的 ZIP 保留；新事件会正常记录。"
                 }
             } else {

@@ -266,6 +266,15 @@ struct ShizukuWiFiTransport: Sendable {
         }
     }
 
+    func clearPhoneDiagnostics() async -> String {
+        do {
+            let (status, data) = try await request("/diagnostics/clear", method: "POST")
+            return PhoneDiagnosticClearReply.result(status: status, data: data)
+        } catch {
+            return "WIFI_CLEAR_NOT_CONFIRMED"
+        }
+    }
+
     func collectPhoneDiagnostics() async -> AndroidDiagnosticReport {
         do {
             let (status, data) = try await request("/diagnostics")

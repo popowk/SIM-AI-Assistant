@@ -19,6 +19,18 @@ enum PhoneDiagnosticsCollector {
         }.value
     }
 
+    @MainActor
+    static func clear(wifiSelected: Bool, wireless: ShizukuWiFiTransport?,
+                      adbPath: String, expectedSerial: String?) async -> String {
+        if wifiSelected {
+            guard let wireless else { return "WIFI_NOT_CONNECTED" }
+            return await wireless.clearPhoneDiagnostics()
+        }
+        return await Task.detached(priority: .utility) {
+            ADBInspector.clearPhoneDiagnostics(at: adbPath, expectedSerial: expectedSerial)
+        }.value
+    }
+
     static func preview(_ report: AndroidDiagnosticReport) -> String? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
