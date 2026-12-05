@@ -39,17 +39,49 @@ final class ShizukuShellAudio {
         thread.setDaemon(true); thread.start();
     }
 
-    static boolean probe(Context context) {
+    enum ProbeResult {
+        READY, TIMEOUT, LAUNCH_FAILED, AUTH_LOST, UNSUPPORTED_ANDROID, WRONG_UID,
+        CONTEXT_FAILED, AUDIO_MANAGER_FAILED, BUFFER_FAILED, UPLINK_UNSUPPORTED,
+        UPLINK_REFLECTION_FAILED, PROCESS_FAILED
+    }
+
+    static ProbeResult classifyExit(int code) {
+        switch (code) {
+            case 0: return ProbeResult.READY;
+            case 2: return ProbeResult.UNSUPPORTED_ANDROID;
+            case 3: return ProbeResult.WRONG_UID;
+            case 4: return ProbeResult.CONTEXT_FAILED;
+            case 5: return ProbeResult.AUDIO_MANAGER_FAILED;
+            case 6: return ProbeResult.BUFFER_FAILED;
+            case 7: return ProbeResult.UPLINK_UNSUPPORTED;
+            case 8: return ProbeResult.UPLINK_REFLECTION_FAILED;
+            default: return ProbeResult.PROCESS_FAILED;
+        }
+    }
+
+    static ProbeResult probe(Context context) {
         Process process = null;
         try {
             process = launch(context, "probe");
             drain(process.getInputStream());
             drain(process.getErrorStream());
             process.getOutputStream().close();
-            return process.waitFor(8, TimeUnit.SECONDS) && process.exitValue() == 0 &&
-                    ShizukuTelephonyBridge.isReady();
+            // Some remote Process implementations do not implement the
+            // timed wait API. Poll their standard exitValue instead.
+            long deadline = android.os.SystemClock.elapsedRealtime() + 8000;
+            while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                if (!ShizukuTelephonyBridge.isReady()) return ProbeResult.AUTH_LOST;
+                try { return classifyExit(process.exitValue()); }
+                catch (IllegalArgumentException pending) {
+                    Thread.sleep(100);
+                }
+            }
+            return ProbeResult.TIMEOUT;
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            return ProbeResult.PROCESS_FAILED;
         } catch (Throwable unavailable) {
-            return false;
+            return ProbeResult.LAUNCH_FAILED;
         } finally {
             if (process != null) closeProcess(process);
         }

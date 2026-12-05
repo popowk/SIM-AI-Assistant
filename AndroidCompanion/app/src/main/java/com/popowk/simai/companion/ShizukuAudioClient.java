@@ -169,19 +169,19 @@ final class ShizukuAudioClient {
         if (shellVerified || shellProbing || now < nextShellProbe || !enabled ||
                 !ShizukuTelephonyBridge.isReady() || !"IDLE".equals(CallMonitorService.lastState)) return;
         shellProbing = true;
-        nextShellProbe = now + 60_000L;
+        nextShellProbe = now + 15_000L;
         final long generation = ++shellProbeGeneration;
         AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND", "stage=SHELL_FALLBACK_PROBE");
         Thread worker = new Thread(() -> {
-            boolean result = ShizukuShellAudio.probe(context);
+            ShizukuShellAudio.ProbeResult result = ShizukuShellAudio.probe(context);
             main.post(() -> {
                 if (generation != shellProbeGeneration) return;
                 shellProbing = false;
                 if (!enabled || !ShizukuTelephonyBridge.isReady() || service != null ||
                         !"IDLE".equals(CallMonitorService.lastState)) return;
                 AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
-                        "stage=" + (result ? "SHELL_FALLBACK_READY" : "SHELL_FALLBACK_FAILED"));
-                if (!result) return;
+                        "stage=SHELL_FALLBACK_" + result.name());
+                if (result != ShizukuShellAudio.ProbeResult.READY) return;
                 // Only switch after a successful non-recording probe. Do not
                 // fall back after a connected Binder reports a capability denial.
                 unbind();
@@ -231,11 +231,16 @@ final class ShizukuAudioClient {
             long now = SystemClock.elapsedRealtime();
             if (binding) {
                 long waited = Math.max(0, now - lastBind);
+                if (AudioBindingRecoveryPolicy.shouldProbeFallback(waited,
+                        "IDLE".equals(CallMonitorService.lastState), service != null,
+                        shellProbing, shellVerified, now, nextShellProbe)) {
+                    probeShellFallback();
+                }
                 AudioBindingRecoveryPolicy.Action action = bindingRecovery.next(waited);
                 if (action == AudioBindingRecoveryPolicy.Action.PEEK) {
                     try {
                         int version = Shizuku.peekUserService(args, connection);
-                        if (version < 0) { startupStage = "BINDING"; probeShellFallback(); }
+                        if (version < 0) startupStage = "BINDING";
                         AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND",
                             "stage=" + (version >= 0 ? "PEEK_RUNNING" : "PEEK_MISSING") +
                             " serviceVersion=" + AUDIO_SERVICE_VERSION + " waitedMs=" + waited);
@@ -282,6 +287,7 @@ final class ShizukuAudioClient {
                 unbind();
                 startupStage = "MANAGER_REQUIRED";
                 AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND_FAILURE", "error=" + failure.getClass().getSimpleName());
+                probeShellFallback();
             }
         });
     }

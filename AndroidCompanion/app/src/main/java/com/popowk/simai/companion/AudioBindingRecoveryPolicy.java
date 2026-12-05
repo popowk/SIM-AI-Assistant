@@ -6,6 +6,13 @@ final class AudioBindingRecoveryPolicy {
     private boolean peeked;
     private boolean retried;
 
+    static boolean shouldProbeFallback(long elapsedMs, boolean idle, boolean binderPresent,
+                                       boolean probing, boolean verified, long now, long nextProbe) {
+        // This check is independent of the slower Binder peek/rebuild schedule.
+        return elapsedMs >= 2000 && idle && !binderPresent && !probing &&
+                !verified && now >= nextProbe;
+    }
+
     Action next(long elapsedMs) {
         if (elapsedMs >= 90000) return Action.REBUILD;
         if (elapsedMs >= 35000 && !retried) {
