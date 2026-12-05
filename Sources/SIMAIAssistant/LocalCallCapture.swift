@@ -10,6 +10,7 @@ final class LocalCallCapture {
     let recordAudio: Bool
     let gptMode: Bool
     private let webhook: WebhookSettings?
+    private let callerNumber: String?
     private let gate = NSLock()
     private let began = Date()
     private let beganUptime = ProcessInfo.processInfo.systemUptime
@@ -49,6 +50,7 @@ final class LocalCallCapture {
     private let limit = 16_000 * 2 * CallAudioSessionPolicy.captureBufferSeconds
 
     init(recordAudio: Bool, webhook: WebhookSettings?, gptMode: Bool = false,
+         callerNumber: String? = nil,
          observedConnectionUptime: TimeInterval? = nil, estimatedConnectionUptime: TimeInterval? = nil) {
         let id = UUID().uuidString
         self.identifier = id
@@ -56,6 +58,7 @@ final class LocalCallCapture {
         self.recordAudio = recordAudio
         self.gptMode = gptMode
         self.webhook = webhook
+        self.callerNumber = callerNumber
         self.observedConnectionUptime = observedConnectionUptime
         self.estimatedConnectionUptime = estimatedConnectionUptime
     }
@@ -251,7 +254,8 @@ final class LocalCallCapture {
             }
         }
         if let webhook {
-            let message = payload.2.isEmpty && reviewed.isEmpty ? text + "（未识别到有效文字）" : text
+            let notification = "来电号码：" + (callerNumber ?? "未知或未授权") + "\n" + text
+            let message = payload.2.isEmpty && reviewed.isEmpty ? notification + "（未识别到有效文字）" : notification
             let outcome = await CallWebhookOutbox.shared.enqueue(id: identifier, text: message, settings: webhook)
             statuses.append(outcome)
         }

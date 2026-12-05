@@ -8,7 +8,7 @@ import android.content.pm.PackageManager;
 import android.telephony.TelephonyManager;
 
 /** Supplement the explicitly enabled foreground listener with Android's
- * protected PHONE_STATE broadcast. Never read the incoming number. */
+ * protected PHONE_STATE broadcast. Optional caller ID is never logged. */
 public final class PhoneStateWakeReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         if (!TelephonyManager.ACTION_PHONE_STATE_CHANGED.equals(intent.getAction())) return;
@@ -18,6 +18,11 @@ public final class PhoneStateWakeReceiver extends BroadcastReceiver {
         if (context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE)
                 != PackageManager.PERMISSION_GRANTED) return;
         String state = intent.getStringExtra(TelephonyManager.EXTRA_STATE);
+        String caller = null;
+        if (TelephonyManager.EXTRA_STATE_RINGING.equals(state) &&
+                context.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED) {
+            caller = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER);
+        }
         int value;
         if (TelephonyManager.EXTRA_STATE_RINGING.equals(state)) value = TelephonyManager.CALL_STATE_RINGING;
         else if (TelephonyManager.EXTRA_STATE_OFFHOOK.equals(state)) value = TelephonyManager.CALL_STATE_OFFHOOK;
@@ -25,7 +30,7 @@ public final class PhoneStateWakeReceiver extends BroadcastReceiver {
         else return;
         AndroidDiagnostics.event(context, "PHONE_BROADCAST", "state=" + state + " running=" + CallMonitorService.running);
         if (CallMonitorService.running) {
-            CallMonitorService.deliverSystemPhoneState(value);
+            CallMonitorService.deliverSystemPhoneState(value, caller);
             return;
         }
         // Only request a restart of the user's existing foreground service.
@@ -33,6 +38,7 @@ public final class PhoneStateWakeReceiver extends BroadcastReceiver {
         try {
             Intent start = new Intent(context, CallMonitorService.class);
             start.putExtra("system_phone_state", value);
+            if (caller != null) start.putExtra("system_caller_number", caller);
             start.putExtra("system_phone_state_elapsed", android.os.SystemClock.elapsedRealtime());
             context.startForegroundService(start);
             CallMonitorService.note("系统电话广播请求恢复前台监听");

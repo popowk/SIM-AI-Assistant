@@ -33,6 +33,7 @@ extension AssistantModel {
                     self.nextIdleMaintenanceAt = Date().addingTimeInterval(5)
                     self.drainCallWebhookIfNeeded()
                     self.maintainRecordingsIfNeeded()
+                    self.maintainLogsIfNeeded()
                     self.maintainUpdateBackupsIfNeeded()
                 }
                 self.checkIdleOwnedVoiceCleanup()
@@ -145,6 +146,18 @@ extension AssistantModel {
             log(.info, .call, "收到 Android 实时电话状态",
                 details: ["state": event.state, "sequence": "\(event.seq)",
                           "source": source])
+        }
+        if priorSession != snapshot.session || snapshot.state == "IDLE" ||
+            received.contains(where: { $0.state == "IDLE" || $0.state == "RINGING" }) ||
+            (snapshot.state == "RINGING" && (observedRingingSession != snapshot.session || observedRingingSequence != snapshot.seq)) {
+            currentCallerNumber = nil
+        }
+        if snapshot.state == "RINGING" || snapshot.state == "OFFHOOK" {
+            if let number = snapshot.callerNumber,
+               number.range(of: #"^[+0-9*#() .-]{1,40}$"#, options: .regularExpression) != nil,
+               number.range(of: "[0-9]", options: .regularExpression) != nil {
+                currentCallerNumber = number
+            }
         }
         if snapshot.state == "RINGING" &&
            (observedRingingSession != snapshot.session ||

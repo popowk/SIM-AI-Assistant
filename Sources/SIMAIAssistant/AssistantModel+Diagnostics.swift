@@ -26,6 +26,27 @@ extension AssistantModel {
             self.phoneDiagnosticsPreview = PhoneDiagnosticsCollector.preview(report) ?? ""
         }
     }
+    // Reuse the idle maintenance tick; never clear all logs or contact the phone automatically.
+    func maintainLogsIfNeeded(now: Date = Date()) {
+        guard autoLogCleanupEnabled, now >= nextLogCleanupAt,
+              !callInProgress, !answerCallBusy, !phoneDiagnosticsCollecting,
+              !adbInstalling, !appUpdating else { return }
+        nextLogCleanupAt = now.addingTimeInterval(3600)
+        do {
+            let deleted = try logs.cleanup(olderThanDays: 7, referenceDate: now)
+            if deleted.fileCount > 0 {
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+                let cutoff = calendar.startOfDay(for: now.addingTimeInterval(-7 * 86_400))
+                events.removeAll { $0.timestamp < cutoff }
+                lastError = events.first(where: { $0.level == .error })
+                logger.info("自动清理 7 天前的应用日志：\(deleted.fileCount) 个文件")
+            }
+        } catch {
+            logger.error("自动清理旧日志失败：\((error as NSError).code)")
+        }
+    }
+
     func prepareLogCleanup(days: Int) -> Bool {
         guard !phoneDiagnosticsCollecting else { return false }
         do {

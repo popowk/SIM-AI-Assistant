@@ -380,6 +380,13 @@ final class AssistantModel: ObservableObject {
     var pendingWebhookRestore: (trustGeneration: Int, expires: Date)?
     @Published var selectedADBPath = UserDefaults.standard.string(forKey: "SIMAI_ADB_PATH") ?? ""
     @Published var cleanupPreviewText = ""
+    @Published var autoLogCleanupEnabled = UserDefaults.standard.object(forKey: "SIMAI_AUTO_LOG_CLEANUP") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(autoLogCleanupEnabled, forKey: "SIMAI_AUTO_LOG_CLEANUP")
+            nextLogCleanupAt = .distantPast
+        }
+    }
+    var nextLogCleanupAt = Date.distantPast
     @Published var isAudioTestRunning = false
     @Published var alertText: String?
     @Published var reproductionNotes = ""
@@ -485,6 +492,7 @@ final class AssistantModel: ObservableObject {
     var autoStartedWebVoiceForRing = false
     // Hand-answered calls may still route PCM, but may NEVER gain the
     // automatic-hangup authority reserved for acknowledged AI answers.
+    var currentCallerNumber: String?
     var observedRingingSession = ""
     var observedRingingSequence = 0
     var observedConnectionSession = ""
@@ -1450,6 +1458,7 @@ final class AssistantModel: ObservableObject {
         let gptEngine = wantsGPTCapture && localReceptionReady && localReceptionEngine?.isReady == true && (localRecordAudio || validWebhook != nil) ? localReceptionEngine : nil
         let capture = (localEngine != nil || gptEngine != nil) && (localRecordAudio || validWebhook != nil)
             ? LocalCallCapture(recordAudio: localRecordAudio, webhook: validWebhook, gptMode: gptEngine != nil,
+                callerNumber: currentCallerNumber,
                 observedConnectionUptime: observedConnectionSession == bridgeCursor.session &&
                     observedConnectionSequence == bridgeCursor.lastSequence ? observedConnectionUptime : nil,
                 estimatedConnectionUptime: observedConnectionSession == bridgeCursor.session &&
