@@ -10,7 +10,9 @@ final class LocalCallCapture {
     let recordAudio: Bool
     let gptMode: Bool
     private let webhook: WebhookSettings?
-    private let callerNumber: String?
+    private var callerNumber: String?
+    private let callSession: String
+    private let callSequence: Int
     private let gate = NSLock()
     private let began = Date()
     private let beganUptime = ProcessInfo.processInfo.systemUptime
@@ -50,7 +52,7 @@ final class LocalCallCapture {
     private let limit = 16_000 * 2 * CallAudioSessionPolicy.captureBufferSeconds
 
     init(recordAudio: Bool, webhook: WebhookSettings?, gptMode: Bool = false,
-         callerNumber: String? = nil,
+         callerNumber: String? = nil, callSession: String = "", callSequence: Int = 0,
          observedConnectionUptime: TimeInterval? = nil, estimatedConnectionUptime: TimeInterval? = nil) {
         let id = UUID().uuidString
         self.identifier = id
@@ -58,7 +60,9 @@ final class LocalCallCapture {
         self.recordAudio = recordAudio
         self.gptMode = gptMode
         self.webhook = webhook
-        self.callerNumber = callerNumber
+        self.callerNumber = CallRecordNumber.validated(callerNumber)
+        self.callSession = callSession
+        self.callSequence = callSequence
         self.observedConnectionUptime = observedConnectionUptime
         self.estimatedConnectionUptime = estimatedConnectionUptime
     }
@@ -169,10 +173,25 @@ final class LocalCallCapture {
         (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory).appendingPathComponent("SIM-AI-Assistant/CallRecordings", isDirectory: true)
     }
+    /// Metadata only: no audio, authorization, transport or capture changes.
+    func acceptLateCallerNumber(_ number: String?, session: String, sequence: Int) {
+        guard let value = CallRecordNumber.lateNumber(number, session: session, sequence: sequence,
+                                                      archiveSession: callSession, archiveSequence: callSequence) else { return }
+        gate.lock(); defer { gate.unlock() }
+        guard !finalized, !revoked, callerNumber == nil else { return }
+        callerNumber = value
+    }
+
+    private func archivedCallerNumber() -> String? {
+        gate.lock(); defer { gate.unlock() }
+        return callerNumber
+    }
+
     /// Returns a fixed, non-content status. No audio/text/URL is logged.
     func finish(reason: String, receivedFrames: Int, sentFrames: Int, endedAt: TimeInterval) async -> (status: String, metrics: [String: String]) {
         let payload = take(endedAt: endedAt)
         guard let payload else { return ("未授权或已停止：未保存、未转发", [:]) }
+        let savedCallerNumber = archivedCallerNumber()
         // Complete the private recovery spool before the potentially slow
         // second-pass recognizer. Normal archives remain the source of truth.
         let checkpointOK = recordAudio ? checkpoint.flush() : false
@@ -226,7 +245,7 @@ final class LocalCallCapture {
                 var metadata = payload.3
                 // Local authorized archive only, after diagnostic metrics
                 // were extracted. Do not persist unknown or invalid numbers.
-                if let number = CallRecordNumber.validated(callerNumber) {
+                if let number = savedCallerNumber {
                     metadata["callerNumber"] = number
                 }
                 metadata["mixedAlignment"] = placements == nil ? "FIRST_FRAME_ONLY_FALLBACK" : "PER_TRANSPORT_SEGMENT_MAC_TIMING_ESTIMATE"
@@ -259,7 +278,7 @@ final class LocalCallCapture {
             }
         }
         if let webhook {
-            let notification = "来电号码：" + (callerNumber ?? "未知或未授权") + "\n" + text
+            let notification = "来电号码：" + (savedCallerNumber ?? "未知或未授权") + "\n" + text
             let message = payload.2.isEmpty && reviewed.isEmpty ? notification + "（未识别到有效文字）" : notification
             let outcome = await CallWebhookOutbox.shared.enqueue(id: identifier, text: message, settings: webhook)
             statuses.append(outcome)

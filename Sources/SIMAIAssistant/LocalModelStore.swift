@@ -28,9 +28,16 @@ enum LocalModelStore {
         return result
     }
     private static func checksum(_ url: URL) throws -> String {
-        let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        guard !data.isEmpty else { throw ModelError.checksum }
-        return SHA256.hash(data: data).map { String(format: "%02x", Int($0)) }.joined()
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink == false,
+              let size = values.fileSize, size > 0 else { throw ModelError.checksum }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var hasher = SHA256()
+        while let chunk = try file.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", Int($0)) }.joined()
     }
     static var filesPresent: Bool {
         names.allSatisfy { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }
@@ -48,7 +55,7 @@ enum LocalModelStore {
         let stage = parent.appendingPathComponent(".download-" + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: stage) }
-        let bases = source.modelBases(revision: revision)
+        var downloadOrder = DownloadAttemptOrder(source.modelBases(revision: revision))
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 600
@@ -56,16 +63,24 @@ enum LocalModelStore {
         defer { session.invalidateAndCancel() }
         for name in names {
             try Task.checkCancellation()
+            let destination = stage.appendingPathComponent(name)
+            let cached = directory.appendingPathComponent(name)
+            if (try? checksum(cached)) == hashes[name] {
+                try fm.copyItem(at: cached, to: destination)
+                guard try checksum(destination) == hashes[name] else { throw ModelError.checksum }
+                continue
+            }
             var downloaded = false
             var lastError: Error = ModelError.download
-            for base in bases {
+            for base in downloadOrder.endpoints {
                 try Task.checkCancellation()
                 do {
                     let (tmp, response) = try await session.download(from: base.appendingPathComponent(name))
                     defer { try? fm.removeItem(at: tmp) }
                     guard let http = response as? HTTPURLResponse, http.statusCode == 200,
                           http.url?.scheme == "https", try checksum(tmp) == hashes[name] else { throw ModelError.checksum }
-                    try fm.moveItem(at: tmp, to: stage.appendingPathComponent(name))
+                    try fm.moveItem(at: tmp, to: destination)
+                    downloadOrder.verified(base)
                     downloaded = true
                     break
                 } catch {
@@ -74,6 +89,10 @@ enum LocalModelStore {
                 }
             }
             guard downloaded else { throw lastError }
+        }
+        try Task.checkCancellation()
+        guard names.allSatisfy({ (try? checksum(stage.appendingPathComponent($0))) == hashes[$0] }) else {
+            throw ModelError.checksum
         }
         if fm.fileExists(atPath: directory.path) {
             _ = try fm.replaceItemAt(directory, withItemAt: stage)

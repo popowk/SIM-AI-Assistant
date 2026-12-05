@@ -153,10 +153,12 @@ extension AssistantModel {
             currentCallerNumber = nil
         }
         if snapshot.state == "RINGING" || snapshot.state == "OFFHOOK" {
-            if let number = snapshot.callerNumber,
-               number.range(of: #"^[+0-9*#() .-]{1,40}$"#, options: .regularExpression) != nil,
-               number.range(of: "[0-9]", options: .regularExpression) != nil {
+            if let number = CallRecordNumber.validated(snapshot.callerNumber) {
                 currentCallerNumber = number
+                if snapshot.state == "OFFHOOK", priorSession == snapshot.session {
+                    currentCallArchive?.acceptLateCallerNumber(number, session: snapshot.session,
+                                                               sequence: snapshot.seq)
+                }
             }
         }
         if snapshot.state == "RINGING" &&

@@ -126,9 +126,9 @@ enum IncrementalAppUpdater {
 
     // A mirror must never supply the authoritative manifest. Try it only
     // for content-addressed blobs and verify each before accepting it.
-    private static func fetchBlob(hash: String, length: Int, source: DownloadSource) async throws -> URL {
+    private static func fetchBlob(hash: String, length: Int, order: DownloadAttemptOrder) async throws -> (file: URL, endpoint: URL) {
         var lastError: Error = AppUpdateFailure.network
-        for base in source.assetBases {
+        for base in order.endpoints {
             try Task.checkCancellation()
             do {
                 let request = URLRequest(url: base.appendingPathComponent("SIMAI-file-" + hash + ".bin"),
@@ -139,7 +139,7 @@ enum IncrementalAppUpdater {
                     try? FileManager.default.removeItem(at: file)
                     throw AppUpdateFailure.invalidFile
                 }
-                return file
+                return (file, base)
             } catch {
                 try Task.checkCancellation()
                 lastError = error
@@ -242,6 +242,7 @@ enum IncrementalAppUpdater {
         // Reuse already verified content across different bundle paths.
         // Copy rather than hard-link: each destination owns its mode bits.
         var verifiedFiles: [String: URL] = [:]
+        var downloadOrder = DownloadAttemptOrder(source.assetBases)
         for entry in manifest.entries where entry.kind == "file" {
             try Task.checkCancellation()
             guard let hash = entry.sha256, let length = entry.size, let mode = entry.mode else {
@@ -257,8 +258,10 @@ enum IncrementalAppUpdater {
             } else {
                 await progress(.init(version: version, totalBytes: totalBytes, downloadedBytes: bytes,
                                      stage: "正在下载增量文件…"))
-                let downloaded = try await fetchBlob(hash: hash, length: length, source: source)
+                let result = try await fetchBlob(hash: hash, length: length, order: downloadOrder)
+                let downloaded = result.file
                 defer { try? fm.removeItem(at: downloaded) }
+                downloadOrder.verified(result.endpoint)
                 guard sameFile(downloaded, size: length, hash: hash) else { throw AppUpdateFailure.invalidFile }
                 try fm.copyItem(at: downloaded, to: destination)
                 count += 1; bytes += length

@@ -2,6 +2,18 @@ import Foundation
 
 /// Only fixed, explicitly selected endpoints. Release metadata stays on GitHub;
 /// mirror payloads must match the authoritative manifest before use.
+/// Per-operation preference, not a persistent settings change. After a
+/// verified fallback, try that endpoint first for subsequent files.
+public struct DownloadAttemptOrder: Sendable {
+    public private(set) var endpoints: [URL]
+    public init(_ endpoints: [URL]) { self.endpoints = endpoints }
+    public mutating func verified(_ endpoint: URL) {
+        guard let index = endpoints.firstIndex(of: endpoint), index > 0 else { return }
+        endpoints.remove(at: index)
+        endpoints.insert(endpoint, at: 0)
+    }
+}
+
 public enum DownloadSource: String, CaseIterable, Sendable {
     case official, domestic
 

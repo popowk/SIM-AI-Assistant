@@ -559,6 +559,7 @@ final class AssistantModel: ObservableObject {
     // Hand-answered calls may still route PCM, but may NEVER gain the
     // automatic-hangup authority reserved for acknowledged AI answers.
     var currentCallerNumber: String?
+    weak var currentCallArchive: LocalCallCapture?
     var observedRingingSession = ""
     var observedRingingSequence = 0
     var observedConnectionSession = ""
@@ -1524,11 +1525,12 @@ final class AssistantModel: ObservableObject {
         let gptEngine = wantsGPTCapture && localReceptionReady && localReceptionEngine?.isReady == true && (localRecordAudio || validWebhook != nil) ? localReceptionEngine : nil
         let capture = (localEngine != nil || gptEngine != nil) && (localRecordAudio || validWebhook != nil)
             ? LocalCallCapture(recordAudio: localRecordAudio, webhook: validWebhook, gptMode: gptEngine != nil,
-                callerNumber: currentCallerNumber,
+                callerNumber: currentCallerNumber, callSession: audioCallSession, callSequence: audioCallSequence,
                 observedConnectionUptime: observedConnectionSession == bridgeCursor.session &&
                     observedConnectionSequence == bridgeCursor.lastSequence ? observedConnectionUptime : nil,
                 estimatedConnectionUptime: observedConnectionSession == bridgeCursor.session &&
                     observedConnectionSequence == bridgeCursor.lastSequence ? estimatedConnectionUptime : nil) : nil
+        currentCallArchive = capture
         let automaticCapture = LocalCaptureConsent.canStartAutomatically(
             configured: capture != nil && preauthorizedCallCapture,
             ownedCall: automaticAnswerAcknowledged && !automaticAnswerSession.isEmpty &&
