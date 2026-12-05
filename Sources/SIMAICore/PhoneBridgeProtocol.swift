@@ -1,7 +1,7 @@
 import Foundation
 
 /// Anonymous phone-state updates from SIM AI Companion over a local USB ADB tunnel.
-/// No subscriber identifiers, phone numbers or conversation audio are represented.
+/// Historical events remain anonymous; authenticated live snapshots may include optional caller ID.
 public struct PhoneBridgeEvent: Codable, Equatable {
     public let seq: Int
     public let state: String
@@ -20,6 +20,7 @@ public struct PhoneBridgeSnapshot: Codable, Equatable {
     public let seq: Int
     public let events: [PhoneBridgeEvent]
     public let updatedAt: Int64?
+    public var callerNumber: String? = nil
     /// Only anonymous Android-side diagnostics; old APKs may omit these keys.
     public var answerPermissionGranted: Bool? = nil
     public var privateAnswerPollerActive: Bool? = nil
