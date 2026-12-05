@@ -78,7 +78,7 @@ struct ShizukuWiFiTransport: Sendable {
         guard (method == "GET" || method == "POST"), path.hasPrefix("/"),
               path.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 }),
               !session.contains("\r"), !session.contains("\n"),
-              jsonBody == nil || (method == "POST" && (path == "/sms/config" || path == "/sms/send") &&
+              jsonBody == nil || (method == "POST" && (["/sms/config", "/sms/send", "/pair/start", "/pair/reveal", "/pair/claim"].contains(path)) &&
                                   (2...4096).contains(jsonBody?.count ?? 0)) else { throw WiFiControlError.invalidRequest }
         var header = "\(method) \(path) HTTP/1.1\r\nHost: \(host):\(Self.port)\r\nX-SIMAI-Token: \(credentials.token)\r\nConnection: close\r\nCache-Control: no-store\r\n"
         if method == "POST" {

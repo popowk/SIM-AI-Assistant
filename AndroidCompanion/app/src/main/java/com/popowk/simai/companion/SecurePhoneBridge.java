@@ -13,8 +13,8 @@ import java.util.*;
 import java.util.concurrent.*;
 import javax.net.ssl.*;
 
-/** Shizuku-authorized TLS listener. Initial trust is provisioned only through
- * the already-authorized physical USB ADB private app directory. */
+/** Shizuku-authorized TLS listener. Initial trust can be provisioned by
+ * explicit local comparison and approval or an already-authorized ADB. */
 final class SecurePhoneBridge {
     static final int PORT = 18766;
     private static final String PREFS = "simai_secure_wifi";
@@ -52,6 +52,7 @@ final class SecurePhoneBridge {
         prefs(context).edit().putBoolean("enabled", true).commit();
     }
     static synchronized void disable(Context context) {
+        DirectWiFiPairing.cancel();
         prefs(context).edit().putBoolean("enabled", false).remove("token").commit();
         new android.util.AtomicFile(new File(context.getFilesDir(), BOOTSTRAP)).delete();
     }
@@ -83,6 +84,10 @@ final class SecurePhoneBridge {
         return enabled() && token != null && token.matches("[a-f0-9]{64}") &&
                 presented != null && MessageDigest.isEqual(token.getBytes(java.nio.charset.StandardCharsets.US_ASCII),
                 presented.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+    }
+    DirectWiFiPairing.Reply pair(String action, org.json.JSONObject request) throws Exception {
+        return DirectWiFiPairing.request(context, action, request, discoveryPin(),
+                prefs(context).getString("token", ""));
     }
     boolean audioReady() { return enabled() && server != null && audio.ready(); }
     String audioStartupStage() { return audio.startupStage(); }

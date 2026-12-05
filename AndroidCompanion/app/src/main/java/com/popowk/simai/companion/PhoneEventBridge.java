@@ -533,6 +533,33 @@ final class PhoneEventBridge {
             return;
         }
 
+        // The only pre-auth TLS routes are the locally armed pairing ceremony.
+        // Never expose any ordinary control endpoint before the token check.
+        if (secure && (first.startsWith("POST /pair/start HTTP/1.") ||
+                first.startsWith("POST /pair/reveal HTTP/1.") ||
+                first.startsWith("POST /pair/claim HTTP/1."))) {
+            if (contentLength < 2 || contentLength > 1024 || !contentType.startsWith("application/json")) {
+                reply(client, 400, "{\"error\":\"PAIRING_INVALID\"}");
+                return;
+            }
+            byte[] body = new byte[contentLength];
+            int received = 0;
+            while (received < body.length) {
+                int n = in.read(body, received, body.length - received);
+                if (n <= 0) return;
+                received += n;
+            }
+            String action = first.split(" ")[1].substring("/pair/".length());
+            try {
+                DirectWiFiPairing.Reply result = secureBridge.pair(action,
+                        new JSONObject(new String(body, StandardCharsets.UTF_8)));
+                reply(client, result.status, result.body.toString());
+            } catch (Exception invalid) {
+                reply(client, 400, "{\"error\":\"PAIRING_INVALID\"}");
+            }
+            return;
+        }
+
         boolean authorized = secure ? secureBridge.authorize(accessToken) : accessToken.equals(token);
         if (!authorized) {
             if (secure) AndroidDiagnostics.event(context, "WIFI_AUTH_REJECTED", "authorized=false");
