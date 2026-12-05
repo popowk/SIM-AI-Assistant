@@ -30,7 +30,7 @@ public final class MainActivity extends Activity {
     private static final int ALL_PERMISSIONS_REQUEST = 1020;
     private static final String ONBOARDING_PREFS = "simai_initial_setup";
     private static final String KEY_SETUP_VERSION = "phone_setup_requested_version";
-    private static final int CURRENT_SETUP_VERSION = 13;
+    private static final int CURRENT_SETUP_VERSION = 14;
     private static final String KEY_MONITOR_DESIRED = "phone_state_monitor_desired";
 
     private TextView statusHeader;
@@ -341,7 +341,8 @@ public final class MainActivity extends Activity {
     private boolean hasAllPhonePermissions() {
         return hasCorePermissions() &&
             checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED &&
-            checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED;
+            checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED &&
+            checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED;
     }
 
     private void stopMonitor() {
@@ -383,6 +384,9 @@ public final class MainActivity extends Activity {
 
     private void requestAllPermissionsAndAutoStart() {
         ArrayList<String> missing = new ArrayList<>();
+        if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
+            missing.add(Manifest.permission.READ_CALL_LOG);
+        }
         if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
             missing.add(Manifest.permission.READ_PHONE_STATE);
         }
@@ -418,14 +422,16 @@ public final class MainActivity extends Activity {
         boolean hasPhone = checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED;
         boolean hasAnswer = checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED;
         boolean hasSms = checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED;
+        boolean hasCallerID = checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED;
 
         String serviceState = CallMonitorService.running ? "🟢 服务运行中" : "⚪ 服务已停止";
         statusHeader.setText(serviceState + " · 通话状态: " + CallMonitorService.lastState +
                 "\n来电识别权限: " + (hasPhone ? "已授权" : "未授权") +
                 " · 接听权限: " + (hasAnswer ? "已授权" : "未授权") +
-                " · 短信权限: " + (hasSms ? "已授权" : "未授权"));
+                " · 短信权限: " + (hasSms ? "已授权" : "未授权") +
+                " · 来电号码: " + (hasCallerID ? "已授权" : "未授权"));
 
-        if (!hasPhone || !hasAnswer || !hasSms) {
+        if (!hasPhone || !hasAnswer || !hasSms || !hasCallerID) {
             startOrRestartButton.setText("授权并启动");
         } else if (CallMonitorService.running) {
             startOrRestartButton.setText("停止监听");
