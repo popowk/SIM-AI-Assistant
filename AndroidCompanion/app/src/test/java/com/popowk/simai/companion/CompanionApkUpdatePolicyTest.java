@@ -54,6 +54,17 @@ public final class CompanionApkUpdatePolicyTest {
         assertEquals("DOWNGRADE", CompanionApkUpdatePolicy.authenticatedVersionDecision(50, 49, false));
     }
 
+    @Test public void explicitTestAllowsOnlySameVersionWithMatchingSigner() {
+        assertFalse(CompanionApkUpdatePolicy.permitsInstall("CURRENT", false));
+        assertTrue(CompanionApkUpdatePolicy.permitsInstall("CURRENT", true));
+        assertTrue(CompanionApkUpdatePolicy.permitsInstall("UPDATE", false));
+        assertFalse(CompanionApkUpdatePolicy.permitsInstall("UPDATE", true));
+        for (String rejection : new String[]{"DOWNGRADE", "SIGNATURE_MISMATCH", "INVALID", "NOT_INSTALLED"}) {
+            assertFalse(CompanionApkUpdatePolicy.permitsInstall(rejection, true));
+            assertFalse(CompanionApkUpdatePolicy.permitsInstall(rejection, false));
+        }
+    }
+
     @Test public void acceptsUppercaseSha256ButNotMalformedValues() {
         assertTrue(CompanionApkUpdatePolicy.isSha256(HASH.toUpperCase()));
         assertFalse(CompanionApkUpdatePolicy.isSha256(HASH.substring(1)));

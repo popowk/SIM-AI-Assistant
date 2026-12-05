@@ -19,7 +19,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 
-/** Installs only a newer, same-package, same-signer Companion APK through Shizuku shell. */
+/** Installs a newer or explicitly requested same-version test APK with the same package and signer. */
 final class ShizukuApkInstaller {
     private static final String TAG = "SIMAIShizukuAPK";
     private static final String PACKAGE = "com.popowk.simai.companion";
@@ -61,7 +61,7 @@ final class ShizukuApkInstaller {
 
     static Result install(Context context, File apk, long expectedSize,
                           String expectedSha256, long expectedVersionCode,
-                          java.util.function.BooleanSupplier stillAllowed) {
+                          java.util.function.BooleanSupplier stillAllowed, boolean reinstallTest) {
         if (context == null || apk == null || !ShizukuTelephonyBridge.isReady())
             return fail("SHIZUKU_NOT_READY");
         if (!stillAllowed.getAsBoolean()) return fail("CALL_OR_TRUST_CHANGED");
@@ -92,9 +92,10 @@ final class ShizukuApkInstaller {
             String decision = CompanionApkUpdatePolicy.authenticatedVersionDecision(
                     installedCode, candidateCode, sameSigners(candidate, installed));
             if ("SIGNATURE_MISMATCH".equals(decision)) return fail("SIGNATURE_MISMATCH");
-            if ("CURRENT".equals(decision)) return new Result(true, "ALREADY_CURRENT",
-                    installed.versionName, installedCode);
-            if (!"UPDATE".equals(decision)) return fail("VERSION_DOWNGRADE");
+            if (reinstallTest && !"CURRENT".equals(decision)) return fail("TEST_VERSION_MISMATCH");
+            if ("CURRENT".equals(decision) && !reinstallTest)
+                return new Result(true, "ALREADY_CURRENT", installed.versionName, installedCode);
+            if (!CompanionApkUpdatePolicy.permitsInstall(decision, reinstallTest)) return fail("VERSION_DOWNGRADE");
         } catch (Throwable failure) {
             Log.w(TAG, "APK metadata validation failed", failure);
             return fail("APK_METADATA_INVALID");
@@ -244,7 +245,8 @@ final class ShizukuApkInstaller {
             try {
                 PackageInfo verified = pm.getPackageInfo(PACKAGE, flags);
                 long verifiedCode = versionCode(verified);
-                if (verifiedCode != candidateCode || !sameSigners(candidate, verified))
+                if (verifiedCode != candidateCode || !sameSigners(candidate, verified) ||
+                        (reinstallTest && verified.lastUpdateTime <= installed.lastUpdateTime))
                     return fail("INSTALL_VERIFY_FAILED");
                 return new Result(true, "INSTALLED", verified.versionName, verifiedCode);
             } catch (Throwable verificationPending) {
