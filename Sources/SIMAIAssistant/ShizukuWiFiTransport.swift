@@ -29,33 +29,18 @@ struct ShizukuWiFiCredentials: Codable, Sendable {
         guard parts.count == 2, parts.allSatisfy({ String($0).range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil }) else { return nil }
         pin = String(parts[0]); token = String(parts[1])
     }
-    private static var keychainQuery: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "com.simai.assistant.secure-wifi",
-         kSecAttrAccount as String: "paired-companion"]
-    }
     static func load() -> Self? {
-        var query = keychainQuery
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data,
-              let decoded = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
-        return Self(code: decoded.pin + ":" + decoded.token)
+        guard let value = AssistantCredentialStore.wifi() else { return nil }
+        return Self(code: value.pin + ":" + value.token)
     }
     func save() -> Bool {
-        guard let data = try? JSONEncoder().encode(self) else { return false }
-        var attributes = Self.keychainQuery
-        attributes[kSecValueData as String] = data
-        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(attributes as CFDictionary, nil)
-        if status == errSecDuplicateItem {
-            return SecItemUpdate(Self.keychainQuery as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecSuccess
-        }
-        return status == errSecSuccess
+        do { try AssistantCredentialStore.saveWiFi(self); return true }
+        catch { return false }
     }
-    static func clear() { SecItemDelete(keychainQuery as CFDictionary) }
+    static func clear() -> Bool {
+        do { try AssistantCredentialStore.clearWiFi(); return true }
+        catch { return false }
+    }
     func matches(_ trust: SecTrust) -> Bool {
         guard let cert = SecTrustGetCertificateAtIndex(trust, 0) else { return false }
         let digest = SHA256.hash(data: SecCertificateCopyData(cert) as Data)

@@ -7,45 +7,14 @@ import SIMAICore
 /// ADB command arguments. Only the user's local login Keychain stores them.
 
 enum WebhookStore {
-    // Retain the original Keychain service so existing credentials are read in place.
-    private static let service = "com.simai.assistant.feishu-sms"
-    private static let account = "desktop-webhook-settings"
-
-    private static var attributes: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: service,
-         kSecAttrAccount as String: account]
-    }
-
-    static func load() -> WebhookSettings? {
-        var query = attributes
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return try? JSONDecoder().decode(WebhookSettings.self, from: data)
-    }
+    static func load() -> WebhookSettings? { AssistantCredentialStore.webhook() }
 
     static func save(_ value: WebhookSettings) throws {
         guard WebhookSettings.validWebhook(value.webhook),
               value.signingSecret.utf8.count <= 256 else {
             throw NSError(domain: "SIMAI.Webhook", code: 1)
         }
-        let data = try JSONEncoder().encode(value)
-        var add = attributes
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        add[kSecValueData as String] = data
-        let status = SecItemAdd(add as CFDictionary, nil)
-        if status == errSecDuplicateItem {
-            let updated = SecItemUpdate(attributes as CFDictionary,
-                                        [kSecValueData as String: data] as CFDictionary)
-            guard updated == errSecSuccess else {
-                throw NSError(domain: "SIMAI.Keychain", code: Int(updated))
-            }
-        } else if status != errSecSuccess {
-            throw NSError(domain: "SIMAI.Keychain", code: Int(status))
-        }
+        try AssistantCredentialStore.saveWebhook(value)
     }
 }
 

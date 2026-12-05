@@ -86,7 +86,10 @@ final class AssistantModel: ObservableObject {
         guard useShizukuWiFi, !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
               !wifiTrustImporting, !webhookSyncBusy, !adbInstalling, !appUpdating,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
-        ShizukuWiFiCredentials.clear()
+        guard ShizukuWiFiCredentials.clear() else {
+            wifiPairStatus = "无法撤回钥匙串信任，请检查系统授权后重新启动"
+            return
+        }
         wifiCredentials = nil
         wifiTrustGeneration += 1
         closeLiveBridge(); bridgeCursor = PhoneBridgeCursor()
