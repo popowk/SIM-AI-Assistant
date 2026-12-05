@@ -60,6 +60,11 @@ extension ADBInspector {
             return .init(succeeded: false, status: "手机通话状态未确认空闲，已取消安装")
         }
         let wireless = serial.contains(":") || serial.contains("._adb-tls-connect._tcp")
+        // Wake without unlocking; keep the same authorized serial and recheck idle.
+        _ = run(executable, args: ["-s", serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP"], timeout: 5)
+        guard confirmedIdleForInstall(executable: executable, serial: serial) else {
+            return .init(succeeded: false, status: "唤醒后手机不再确认空闲，已取消安装")
+        }
         switch run(executable, args: ["-s", serial, "install", "-r", "-g", apk.path], timeout: 150) {
         case .completed(0, let output) where output.contains("Success"):
             let packageName = "com.popowk.simai.companion"
@@ -81,13 +86,21 @@ extension ADBInspector {
             // Whitelist from battery optimization so companion won't be killed in background
             _ = run(executable, args: ["-s", serial, "shell", "dumpsys", "deviceidle", "whitelist", "+\(packageName)"], timeout: 4)
 
-            // Automatically launch Shizuku if installed on phone
-            _ = launchShizuku(at: selected, serial: serial)
-
-            let launch = run(executable, args: ["-s", serial, "shell", "am", "start",
-                "-n", "com.popowk.simai.companion/.MainActivity"], timeout: 12)
-            let launched: Bool
-            if case .completed(0, _) = launch { launched = true } else { launched = false }
+            // A call that arrived during package replacement must not be
+            // interrupted by foreground activity changes.
+            var launched = false
+            if confirmedIdleForInstall(executable: executable, serial: serial) {
+                _ = run(executable, args: ["-s", serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP"], timeout: 5)
+                if confirmedIdleForInstall(executable: executable, serial: serial) {
+                    _ = launchShizuku(at: selected, serial: serial)
+                }
+                if confirmedIdleForInstall(executable: executable, serial: serial) {
+                    let launch = run(executable, args: ["-s", serial, "shell", "am", "start",
+                        "-n", "com.popowk.simai.companion/.MainActivity"], timeout: 12)
+                    if case .completed(0, let output) = launch,
+                       !output.contains("Error"), !output.contains("Exception") { launched = true }
+                }
+            }
             let version = Self.installedVersionForSerial(
                 executable: executable, serial: serial) ?? "版本查询未完成"
             let observed = CompanionVersionStatus.parseLabel(version)
@@ -102,8 +115,8 @@ extension ADBInspector {
             return .init(succeeded: observed != nil && (expectedVersionCode == nil || observed?.code == expectedVersionCode),
                 status: "\(wireless ? "无线 ADB" : "ADB") 安装命令成功 · \(version)；\(versionStatus)；\(permissionStatus)；" +
                     (launched
-                        ? "已请求启动伴侣端；请检查监听状态。"
-                        : "请打开 Companion 完成初始化。"),
+                        ? "已请求自动启动伴侣端，正在恢复监听。"
+                        : "已安装；前台启动未确认，后台监听将按原设置恢复。"),
                 installedVersion: observed?.label, permissions: checkedPermissions, didInstall: true)
         case .completed(_, let output) where output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"):
             return .init(succeeded: false,
@@ -113,10 +126,10 @@ extension ADBInspector {
                 status: "覆盖失败：目标 APK 版本低于已安装版本，未执行降级或卸载。")
         case .completed(_, let output) where output.contains("INSTALL_FAILED_USER_RESTRICTED"):
             return .init(succeeded: false,
-                status: "安卓系统拒绝 ADB 安装。请检查 vivo 的安装确认与开发者选项。")
+                status: "安卓系统拒绝 ADB 安装；已安全停止，保留旧版及数据。")
         case .completed(let code, _):
             return .init(succeeded: false,
-                status: "ADB 安装失败（退出码 \(code)）。请查看手机屏幕的安装授权提示，旧 App 未被主动卸载。")
+                status: "ADB 安装失败（退出码 \(code)）。系统未确认安装，已停止，旧 App 未被主动卸载。")
         case .timedOut:
             return .init(succeeded: false,
                 status: "安装等待超过 150 秒。请在手机上检查是否已显示安装结果；程序不会重试或卸载。")
