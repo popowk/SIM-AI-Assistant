@@ -136,7 +136,7 @@ public final class CallMonitorService extends Service {
         }
         Notification notification = new Notification.Builder(this, CHANNEL)
                 .setContentTitle("SIM AI Companion")
-                .setContentText("正在观察电话状态（无录音、无来电号码）")
+                .setContentText("正在观察电话状态")
                 .setSmallIcon(android.R.drawable.ic_menu_call)
                 .setOngoing(true)
                 .build();
@@ -176,6 +176,11 @@ public final class CallMonitorService extends Service {
                     }
                 }
                 handleState(initialState);
+                if (initialState == TelephonyManager.CALL_STATE_RINGING && intent != null &&
+                        intent.getIntExtra("system_phone_state", -1) == initialState) {
+                    long age = android.os.SystemClock.elapsedRealtime() - intent.getLongExtra("system_phone_state_elapsed", -1);
+                    if (age >= 0 && age <= 5000) updateCallerNumber(intent.getStringExtra("system_caller_number"));
+                }
                 if (Build.VERSION.SDK_INT >= 31) {
                     StateCallback callback = new StateCallback();
                     telephonyCallback = callback;
@@ -183,9 +188,9 @@ public final class CallMonitorService extends Service {
                     telephonyManager.registerTelephonyCallback(callStateExecutor, callback);
                 } else {
                     legacyListener = new PhoneStateListener() {
-                        @Override public void onCallStateChanged(int state, String ignoredIncomingNumber) {
-                            // Deliberately never inspect/store/forward the phone number.
+                        @Override public void onCallStateChanged(int state, String incomingNumber) {
                             handleState(state);
+                            if (state == TelephonyManager.CALL_STATE_RINGING) updateCallerNumber(incomingNumber);
                         }
                     };
                     telephonyManager.listen(legacyListener, PhoneStateListener.LISTEN_CALL_STATE);
@@ -218,7 +223,10 @@ public final class CallMonitorService extends Service {
                 if (at >= 0 && age >= 0 && age <= 5000 &&
                         (state == TelephonyManager.CALL_STATE_RINGING ||
                          state == TelephonyManager.CALL_STATE_OFFHOOK ||
-                         state == TelephonyManager.CALL_STATE_IDLE)) handleState(state);
+                         state == TelephonyManager.CALL_STATE_IDLE)) {
+                    handleState(state);
+                    if (state == TelephonyManager.CALL_STATE_RINGING) updateCallerNumber(intent.getStringExtra("system_caller_number"));
+                }
             }
             applyKeepAwakeSetting();
         }
@@ -295,9 +303,17 @@ public final class CallMonitorService extends Service {
         }
     }
 
-    static void deliverSystemPhoneState(int state) {
+    private synchronized void updateCallerNumber(String number) {
+        if (bridge != null && checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
+            bridge.updateCallerNumber(number);
+    }
+
+    static void deliverSystemPhoneState(int state, String number) {
         CallMonitorService monitor = activeMonitor;
-        if (monitor != null && running) monitor.handleState(state);
+        if (monitor != null && running) {
+            monitor.handleState(state);
+            if (state == TelephonyManager.CALL_STATE_RINGING) monitor.updateCallerNumber(number);
+        }
     }
 
     private final class StateCallback extends TelephonyCallback implements TelephonyCallback.CallStateListener {
