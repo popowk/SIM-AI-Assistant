@@ -563,6 +563,8 @@ final class PhoneEventBridge {
                         == PackageManager.PERMISSION_GRANTED);
                 permissions.put("receiveSMS", context.checkSelfPermission(Manifest.permission.RECEIVE_SMS)
                         == PackageManager.PERMISSION_GRANTED);
+                permissions.put("sendSMS", context.checkSelfPermission(Manifest.permission.SEND_SMS)
+                        == PackageManager.PERMISSION_GRANTED);
                 permissions.put("callerId", context.checkSelfPermission(Manifest.permission.READ_CALL_LOG)
                         == PackageManager.PERMISSION_GRANTED);
                 android.app.NotificationManager notifications = (android.app.NotificationManager)

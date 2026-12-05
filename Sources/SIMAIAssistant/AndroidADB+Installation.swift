@@ -79,6 +79,7 @@ extension ADBInspector {
                 "android.permission.READ_CALL_LOG",
                 "android.permission.ANSWER_PHONE_CALLS",
                 "android.permission.RECEIVE_SMS",
+                "android.permission.SEND_SMS",
                 "android.permission.POST_NOTIFICATIONS",
                 "moe.shizuku.manager.permission.API_V23"
             ]

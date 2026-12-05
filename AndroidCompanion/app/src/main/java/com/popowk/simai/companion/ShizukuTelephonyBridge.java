@@ -54,6 +54,7 @@ public final class ShizukuTelephonyBridge {
             try {
                 String pkg = appCtx.getPackageName();
                 grantCallerIdOnce(appCtx);
+                grantSendSmsOnce(appCtx);
                 exec(new String[]{"pm", "grant", pkg, "android.permission.ANSWER_PHONE_CALLS"});
                 exec(new String[]{"pm", "grant", pkg, "android.permission.READ_PHONE_STATE"});
                 exec(new String[]{"pm", "grant", pkg, "android.permission.RECEIVE_SMS"});
@@ -83,6 +84,26 @@ public final class ShizukuTelephonyBridge {
                     context.getPackageName(), permission});
         }
         AndroidDiagnostics.event(context, "CALLER_ID_PERMISSION",
+                context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+                        ? "granted=true" : "granted=false");
+    }
+
+    // One-time migration, limited to the permission for manual SMS sending.
+    // Keep the user's later explicit revocation intact.
+    static synchronized void grantSendSmsOnce(Context context) {
+        if (context == null || !isReady()) return;
+        android.content.SharedPreferences setup = context.getSharedPreferences(
+                "simai_initial_setup", Context.MODE_PRIVATE);
+        if (!setup.getBoolean("phone_state_monitor_desired", true) ||
+                !SecurePhoneBridge.isEnabled(context) ||
+                setup.getBoolean("send_sms_grant_migration_v1", false)) return;
+        if (!setup.edit().putBoolean("send_sms_grant_migration_v1", true).commit()) return;
+        String permission = android.Manifest.permission.SEND_SMS;
+        if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+            exec(new String[]{"pm", "grant", "--user", "current",
+                    context.getPackageName(), permission});
+        }
+        AndroidDiagnostics.event(context, "SEND_SMS_PERMISSION",
                 context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
                         ? "granted=true" : "granted=false");
     }
