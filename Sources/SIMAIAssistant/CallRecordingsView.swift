@@ -46,7 +46,8 @@ struct CallRecordingsView: View {
         if query.isEmpty { return records }
         return records.filter { $0.label.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query) || ($0.callerNumber?.localizedCaseInsensitiveContains(query) ?? false) }
     }
-    private var current: Record? { records.first { $0.id == selected } }
+    // Detail and destructive actions must refer to a visible search result.
+    private var current: Record? { filtered.first { $0.id == selected } }
 
     var body: some View {
         recoveryDialogs
@@ -59,6 +60,14 @@ struct CallRecordingsView: View {
                 stop()
                 if current?.recovered == true && channel == "mixed" { channel = "caller" }
                 loadTranscript()
+            }
+            .onChange(of: search) { _ in
+                if !filtered.contains(where: { $0.id == selected }) {
+                    selected = filtered.first?.id
+                    stop()
+                    showCoverage = false
+                    loadTranscript()
+                }
             }
             .onChange(of: channel) { _ in stop() }
             .onChange(of: callActive) { active in if active { stop() } }
@@ -137,7 +146,7 @@ struct CallRecordingsView: View {
             if let record = current {
                 recordDetails(record)
             } else {
-                Text(records.isEmpty ? "暂无已完成录音" : "请选择通话记录")
+                Text(filtered.isEmpty ? (records.isEmpty ? "暂无通话记录" : "没有匹配记录") : "请选择通话记录")
                     .foregroundStyle(.secondary)
                 Spacer()
             }
@@ -329,7 +338,7 @@ struct CallRecordingsView: View {
             }
             return Record(id: folder.lastPathComponent, folder: folder, date: date, seconds: seconds, callerNumber: callerNumber, coverage: coverage, recovered: recovered)
         }.sorted { $0.date > $1.date }
-        if !records.contains(where: { $0.id == selected }) { selected = records.first?.id }
+        if !filtered.contains(where: { $0.id == selected }) { selected = filtered.first?.id }
         if current?.recovered == true && channel == "mixed" { channel = "caller" }
         loadTranscript()
     }
