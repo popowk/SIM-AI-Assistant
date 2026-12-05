@@ -65,7 +65,13 @@ extension ADBInspector {
         guard confirmedIdleForInstall(executable: executable, serial: serial) else {
             return .init(succeeded: false, status: "唤醒后手机不再确认空闲，已取消安装")
         }
-        switch run(executable, args: ["-s", serial, "install", "-r", "-g", apk.path], timeout: 150) {
+        let confirmation = CompanionInstallConfirmation()
+        confirmation.start(adb: executable, serial: serial) {
+            confirmedIdleForInstall(executable: executable, serial: serial)
+        }
+        let installation = run(executable, args: ["-s", serial, "install", "-r", "-g", apk.path], timeout: 150)
+        confirmation.stop()
+        switch installation {
         case .completed(0, let output) where output.contains("Success"):
             let packageName = "com.popowk.simai.companion"
             let permissions = [

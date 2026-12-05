@@ -106,8 +106,8 @@ final class ShizukuApkInstaller {
 
             // Recheck idle state and trust after staging, immediately before committing.
             if (!stillAllowed.getAsBoolean()) return fail("CALL_OR_TRUST_CHANGED");
-            // Wake only through the already-authorized shell. Do not unlock or
-            // interact with OEM security confirmation dialogs.
+            // Wake only through the already-authorized shell. Never unlock or
+            // accept OEM security/authentication dialogs.
             try { runShell(new String[]{"input", "keyevent", "KEYCODE_WAKEUP"}, null, 4000L); }
             catch (Throwable ignored) {}
             if (!stillAllowed.getAsBoolean()) return fail("CALL_OR_TRUST_CHANGED");
@@ -118,9 +118,47 @@ final class ShizukuApkInstaller {
                     "'; status=$?; rm -f '" + remotePath + "'; " +
                     "if [ \"$status\" -eq 0 ]; then am start-foreground-service -n " +
                     PACKAGE + "/.CallMonitorService >/dev/null 2>&1; fi; exit \"$status\"";
-            ShellResult installedResult = runShell(new String[]{
-                    "sh", "-c", installScript
-            }, null, SHELL_TIMEOUT_MS);
+            java.util.concurrent.atomic.AtomicBoolean confirming = new java.util.concurrent.atomic.AtomicBoolean(true);
+            Object confirmationGate = new Object();
+            Thread confirmation = new Thread(() -> {
+                long deadline = SystemClock.elapsedRealtime() + 100_000L;
+                while (confirming.get() && SystemClock.elapsedRealtime() < deadline) {
+                    try {
+                        Thread.sleep(1000);
+                        if (!confirming.get() || !stillAllowed.getAsBoolean()) return;
+                        ShellResult scan = runShell(new String[]{"sh", "-c", CompanionInstallConfirmation.SCANNER}, null, 7000L);
+                        String[] fields = scan.stdout.trim().split("\\s+");
+                        if (scan.exitCode != 0 || fields.length != 3 ||
+                                !CompanionInstallConfirmation.isInstaller(fields[0])) continue;
+                        int x = Integer.parseInt(fields[1]), y = Integer.parseInt(fields[2]);
+                        if (x < 0 || x > 10000 || y < 0 || y > 10000) continue;
+                        synchronized (confirmationGate) {
+                            if (!confirming.get() || !stillAllowed.getAsBoolean()) return;
+                            String click = "focus=$(dumpsys window windows | grep -m 1 'mCurrentFocus=' || true); " +
+                                    "printf '%s\\n' \"$focus\" | grep -Fq ' " + fields[0] + "/' && input tap " + x + " " + y;
+                            runShell(new String[]{"sh", "-c", click}, null, 4000L);
+                        }
+                        return; // One verified ordinary confirmation at most.
+                    } catch (InterruptedException stopped) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    } catch (Throwable unavailable) {
+                        if (!confirming.get()) return;
+                    }
+                }
+            }, "SIMAI-APK-Confirmation");
+            confirmation.setDaemon(true);
+            confirmation.start();
+            ShellResult installedResult;
+            try {
+                installedResult = runShell(new String[]{"sh", "-c", installScript}, null, SHELL_TIMEOUT_MS);
+            } finally {
+                synchronized (confirmationGate) { confirming.set(false); }
+                confirmation.interrupt();
+                try { confirmation.join(1000); } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             String output = installedResult.combined();
             if (installedResult.exitCode != 0 || !installedResult.stdout.contains("Success")) {
                 if (output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")) return fail("SIGNATURE_MISMATCH");
