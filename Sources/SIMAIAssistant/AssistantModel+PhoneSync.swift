@@ -560,7 +560,7 @@ extension AssistantModel {
         guard canPerformPhoneMaintenance else { return }
         guard useShizukuWiFi else { wifiPingStatus = "当前使用 ADB；请选择 Shizuku Wi-Fi 模式"; return }
         guard !wifiPingTesting, let transport = shizukuTransport else {
-            wifiPingStatus = "等待自动发现及首次 ADB 信任"; return
+            wifiPingStatus = wifiCredentials == nil ? "请先无线配对" : "等待手机连接"; return
         }
         wifiPingTesting = true
         wifiPingStatus = "正在核验 TLS 证书及身份……"
@@ -569,7 +569,7 @@ extension AssistantModel {
             defer { self.wifiPingTesting = false }
             do {
                 let (status, _) = try await transport.request("/ping")
-                self.wifiPingStatus = status == 200 ? "手机安全连接成功，正在检测 Shizuku 音频" : "手机信任已失效；请通过已授权 USB 或无线 ADB 重新建立信任"
+                self.wifiPingStatus = status == 200 ? "手机安全连接成功，正在检测 Shizuku 音频" : "手机信任已失效，请重新无线配对"
                 self.log(status == 200 ? .info : .warn, .call, "Shizuku Wi-Fi 安全连接测试", details: ["httpStatus": "\(status)"])
             } catch {
                 self.wifiPingStatus = (error as? WiFiControlError)?.errorDescription ?? "无线连接失败，请检查手机服务"

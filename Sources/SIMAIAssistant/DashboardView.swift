@@ -237,21 +237,7 @@ struct DashboardView: View {
                 DisclosureGroup((model.localReceptionEnabled || model.localFallbackEnabled) && !model.localSpeechApproved
                                 ? "接待设置 · 待审核话术" : "接待设置", isExpanded: $showReceptionSettings) {
                 if model.localReceptionEnabled || model.localFallbackEnabled || model.gptCaptureEnabled {
-                    HStack {
-                        if model.localModelDownloading || model.localReceptionPreparing {
-                            ProgressView().controlSize(.small)
-                            Text(model.localModelDownloading ? model.localModelStatus : "加载中").font(.caption)
-                        } else if !model.localReceptionReady {
-                            Text(model.localReceptionStatus).font(.caption)
-                        }
-                        Spacer(minLength: 0)
-                        Button(LocalModelStore.filesPresent ? "加载模型" : "下载模型") {
-                            // A single action validates the cached model, repairs
-                            // missing/invalid files, then prepares the engine.
-                            model.downloadLocalModel()
-                        }.disabled(model.localModelDownloading || model.localReceptionPreparing || callBusy)
-                            .help("校验并加载本地模型；下载源跟随更新设置")
-                    }
+                    localModelControls
                 }
                 if model.localReceptionEnabled || model.localFallbackEnabled {
                     DisclosureGroup("本地播放话术") {
@@ -363,6 +349,30 @@ struct DashboardView: View {
                 }
             }
         }
+    }
+
+    private var localModelControls: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Button(LocalModelStore.filesPresent ? "加载模型" : "下载模型") {
+                    model.downloadLocalModel()
+                }
+                .disabled(model.localModelDownloading || model.localReceptionPreparing || callBusy)
+                .help("校验并加载本地模型；下载源跟随更新设置")
+                if model.localModelDownloading || model.localReceptionPreparing {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            if model.localModelDownloading || model.localReceptionPreparing {
+                Text(model.localModelDownloading ? model.localModelStatus : "加载中")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if !model.localReceptionReady {
+                Text(model.localReceptionStatus)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
@@ -515,7 +525,10 @@ struct DashboardView: View {
                     .disabled(!model.canPerformPhoneMaintenance)
                 }
             }
-            if model.useShizukuWiFi && !model.wifiPingStatus.isEmpty && model.wifiPingStatus != model.liveBridgeStatus {
+            if model.useShizukuWiFi && !model.wifiPingStatus.isEmpty &&
+               model.wifiPingStatus != model.liveBridgeStatus &&
+               !(model.wifiDirectActive && model.shizukuAudioReady &&
+                 model.wifiPingStatus == "手机安全连接成功，正在检测 Shizuku 音频") {
                 Text(model.wifiPingStatus).font(.caption).foregroundStyle(.secondary)
             }
             HStack {
@@ -529,8 +542,7 @@ struct DashboardView: View {
                             .buttonStyle(.borderedProminent)
                             .disabled(!model.canUseCompanionAction)
                     case .current:
-                        Label(model.companionActionTitle, systemImage: "checkmark.circle")
-                            .foregroundStyle(.secondary)
+                        EmptyView()
                     case .newer:
                         Label(model.companionActionTitle, systemImage: "checkmark.circle")
                             .foregroundStyle(.secondary)
@@ -538,7 +550,10 @@ struct DashboardView: View {
                         EmptyView()
                     }
                 }
-                Spacer()
+                if model.adbInstalling || model.companionAction == .install ||
+                    model.companionAction == .update || model.companionAction == .newer {
+                    Spacer(minLength: 0)
+                }
                 if model.useShizukuWiFi {
                     Button("测试连接") { model.testWiFiConnection() }
                         .disabled(!model.canPerformPhoneMaintenance || model.wifiPingTesting)
@@ -548,8 +563,15 @@ struct DashboardView: View {
                 }
             }
             HStack(spacing: 12) {
-                Text("手机：\((model.useShizukuWiFi ? model.wifiDirectActive : model.adbWasAuthorized) ? model.installedCompanionVersion : "待连接")")
-                Text("内置：\(model.embeddedAPKVersionLabel)")
+                if model.companionAction == .current {
+                    Label("APK \(model.installedCompanionVersion)", systemImage: "checkmark.circle")
+                        .help("手机与内置 APK 版本一致")
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("手机：\((model.useShizukuWiFi ? model.wifiDirectActive : model.adbWasAuthorized) ? model.installedCompanionVersion : "待连接")")
+                        Text("内置：\(model.embeddedAPKVersionLabel)")
+                    }
+                }
                 Spacer()
                 if model.companionVersionRequestID != nil {
                     ProgressView().controlSize(.small)
@@ -837,7 +859,7 @@ private struct ExportPreviewView: View {
                 .buttonStyle(.borderedProminent)
             }
         }
-        .padding(22)
+        .padding(12)
         .frame(width: 390, height: 500)
     }
 }
