@@ -55,6 +55,11 @@ public enum ReceptionMaintenancePolicy {
         return !states.isEmpty && states.allSatisfy { $0 == "mCallState=0" }
     }
 
+    public static func hasPostPreparationObservation(_ observation: Date?, preparedAt: Date) -> Bool {
+        guard let observation else { return false }
+        return observation >= preparedAt
+    }
+
     public static func permitsReplacement(
         monitoring: Bool, state: String, connected: Bool, snapshotAge: TimeInterval?
     ) -> Bool {

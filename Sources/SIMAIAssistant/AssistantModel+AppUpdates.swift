@@ -29,10 +29,14 @@ extension AssistantModel {
         task.cancel()
     }
 
+    private var phoneConnectedForAppUpdate: Bool {
+        useShizukuWiFi ? wifiDirectActive : (adbWasAuthorized && connectionTransport != "DISCONNECTED")
+    }
+
     var canReplaceApplicationNow: Bool {
         canInstallAppUpdate && ReceptionMaintenancePolicy.permitsReplacement(
             monitoring: liveSyncEnabled, state: livePhoneState,
-            connected: useShizukuWiFi ? wifiDirectActive : (adbWasAuthorized && connectionTransport != "DISCONNECTED"),
+            connected: phoneConnectedForAppUpdate,
             snapshotAge: lastAdvancingPhoneObservation.map { Date().timeIntervalSince($0) })
     }
 
@@ -73,19 +77,54 @@ extension AssistantModel {
                 try Task.checkCancellation()
                 self.appUpdateStatus = "校验完成，正在确认手机空闲…"
                 if self.liveSyncEnabled {
-                    // Require an observation taken after the candidate has
-                    // been prepared. Do not restart on a cached IDLE snapshot.
+                    // Allow bounded reconnection after preparation, without
+                    // weakening the advancing-heartbeat or call-priority gate.
                     let after = Date()
-                    for _ in 0..<40 {
+                    let deadline = ProcessInfo.processInfo.systemUptime + 30
+                    var lastDisplayedStatus = ""
+                    if !self.phoneConnectedForAppUpdate {
+                        self.resetBridgeRetry()
+                        self.nextWiFiDiscoveryAttempt = .distantPast
+                    }
+                    while ProcessInfo.processInfo.systemUptime < deadline {
                         try Task.checkCancellation()
-                        guard self.canInstallAppUpdate else { break }
+                        if self.livePhoneState == "RINGING" || self.livePhoneState == "OFFHOOK" {
+                            self.appUpdateStatus = "来电或通话优先，未安装更新"
+                            return
+                        }
+                        if self.canReplaceApplicationNow,
+                           ReceptionMaintenancePolicy.hasPostPreparationObservation(
+                               self.lastAdvancingPhoneObservation, preparedAt: after) { break }
+                        if self.useShizukuWiFi { self.autoDiscoverWiFiCompanionIfNeeded() }
+                        else { self.autoInspectADBIfNeeded() }
                         self.pollLiveBridge()
-                        if let last = self.lastAdvancingPhoneObservation, last >= after,
-                           self.canReplaceApplicationNow { break }
+                        let status = self.phoneConnectedForAppUpdate
+                            ? "校验完成，等待新的空闲状态…"
+                            : "校验完成，正在重新连接手机…"
+                        if status != lastDisplayedStatus {
+                            self.appUpdateStatus = status
+                            lastDisplayedStatus = status
+                        }
                         try await Task.sleep(nanoseconds: 250_000_000)
                     }
-                    guard let last = self.lastAdvancingPhoneObservation, last >= after else {
-                        self.appUpdateStatus = "无法确认手机空闲，未安装更新"
+                    try Task.checkCancellation()
+                    guard self.canReplaceApplicationNow,
+                          ReceptionMaintenancePolicy.hasPostPreparationObservation(
+                              self.lastAdvancingPhoneObservation, preparedAt: after) else {
+                        let reason: String
+                        if !self.phoneConnectedForAppUpdate {
+                            reason = "PHONE_DISCONNECTED"
+                            self.appUpdateStatus = "手机连接未恢复，未安装 Mac 更新；请检查手机监听及连接后重试"
+                        } else if !self.canInstallAppUpdate {
+                            reason = "RECEPTION_BUSY"
+                            self.appUpdateStatus = "当前接待或维护任务尚未结束，未安装 Mac 更新"
+                        } else {
+                            reason = "FRESH_IDLE_UNCONFIRMED"
+                            self.appUpdateStatus = "手机未返回新的空闲状态，未安装 Mac 更新；请检查监听服务后重试"
+                        }
+                        self.log(.warn, .system, "Mac 更新空闲检查未通过",
+                                 details: ["diagnosis": reason,
+                                           "transport": self.useShizukuWiFi ? "WIFI" : "ADB"])
                         return
                     }
                 }

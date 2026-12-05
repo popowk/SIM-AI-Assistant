@@ -31,6 +31,14 @@ final class CompanionVersionStatusTests: XCTestCase {
         XCTAssertFalse(ReceptionMaintenancePolicy.permitsCallSensitiveOperation(state: "IDLE", audioActive: false, audioStarting: false, answering: false, installing: true, updating: false))
     }
 
+    func testReplacementRequiresPostPreparationObservation() {
+        let prepared = Date(timeIntervalSince1970: 100)
+        XCTAssertFalse(ReceptionMaintenancePolicy.hasPostPreparationObservation(nil, preparedAt: prepared))
+        XCTAssertFalse(ReceptionMaintenancePolicy.hasPostPreparationObservation(prepared.addingTimeInterval(-1), preparedAt: prepared))
+        XCTAssertTrue(ReceptionMaintenancePolicy.hasPostPreparationObservation(prepared, preparedAt: prepared))
+        XCTAssertTrue(ReceptionMaintenancePolicy.hasPostPreparationObservation(prepared.addingTimeInterval(20), preparedAt: prepared))
+    }
+
     func testReplacementRequiresFreshIdleDuringMonitoring() {
         XCTAssertTrue(ReceptionMaintenancePolicy.permitsReplacement(monitoring: true, state: "IDLE", connected: true, snapshotAge: 1))
         for state in ["RINGING", "OFFHOOK", "未连接"] {
