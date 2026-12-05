@@ -14,18 +14,18 @@ SIM AI Assistant 是一套运行于 Apple Silicon Mac 与 Android 手机的 AI �
 | 音频路由与恢复 | 双向 16 kHz PCM 语音传输、BlackHole 虚拟声卡路由、音频健康检测及异常恢复。 |
 | 静默自动挂机 | 本地接待可配置 1–5 秒；GPT 首次有效回复后至少连续静默 15 秒才允许挂机，音频异常及回复期间不计时。 |
 | 通话录音与转写 | 独立授权后保存双向音频和本地识别文字；不会自动插播录音告知。GPT 模式目前仅转写来电者文字。 |
-| Webhook | 同一地址输入自动识别飞书/Lark 或企业微信，支持已授权的通话文字推送及新短信通知；可通过 USB ADB、已信任的 Shizuku Wi-Fi 或手机端配置。内部设置、存储及同步模型使用通用 Webhook 命名，并保留旧配置兼容。 |
+| Webhook | 同一地址输入自动识别飞书/Lark 或企业微信，支持已授权的通话文字推送（含可获取的来电号码）及新短信通知；可通过 USB ADB、已信任的 Shizuku Wi-Fi 或手机端配置。内部设置、存储及同步模型使用通用 Webhook 命名，并保留旧配置兼容。 |
 | 独立模型下载 | 本地识别模型按需手动下载、校验与缓存，不将模型权重重复打包进安装包。 |
 | 连接与后台维护 | 支持连接检测、USB ADB 自动重连、Shizuku 服务状态检测、Android 监听与后台运行管理。 |
 | 应用更新 | Mac 支持检查更新、SHA-256 校验和增量安装，保留完整 ZIP 下载备用。 |
-| 安装及诊断 | 支持内置 Companion APK 的安装与升级、音频自检、Mac 日志及经 ADB 或已信任 Wi-Fi 获取手机诊断、日志清理和诊断包导出。 |
+| 安装及诊断 | 支持内置 Companion APK 的安装与升级、音频自检、Mac 日志及经 ADB 或已信任 Wi-Fi 获取手机诊断、默认自动清理 7 天前的 Mac 应用日志及诊断包导出。 |
 | 安全连接 | Shizuku Wi-Fi 使用证书指纹验证与 TLS 加密，配对信息保存于 Mac 钥匙串，支持撤销配对。 |
 
 ## 下载与维护
 
-- [当前发布版本](https://github.com/popowk/SIM-AI-Assistant/releases/tag/dev-latest)：完整 Mac ZIP、伴侣 APK、校验及增量更新资源。
-- [真机验收清单](Docs/DEVICE-ACCEPTANCE.md)：当前版本回归测试，不再重复维护历史版本说明。
-- [固定签名与升级](Docs/ANDROID_SIGNING_MIGRATION.md) · [Android 伴侣](AndroidCompanion/README.md) · [音频协议](AudioProbe/README.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
+- [下载安装](https://github.com/popowk/SIM-AI-Assistant/releases/tag/dev-latest)
+- [维护与验收](Docs/MAINTENANCE.md)
+- [第三方声明](THIRD_PARTY_NOTICES.md)
 
 ## 目录结构
 
@@ -39,7 +39,7 @@ SIM AI Assistant 是一套运行于 Apple Silicon Mac 与 Android 手机的 AI �
 | Resources | macOS 应用元数据 |
 | Scripts | 构建、签名、发行和维护 |
 | Tests | 核心自动化测试 |
-| Docs | 验收与签名维护文档 |
+| Docs | 维护与真机验收文档 |
 
 ## 运行环境
 
