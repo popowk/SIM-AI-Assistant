@@ -24,12 +24,13 @@ public struct AndroidDiagnosticEntry: Codable, Equatable, Sendable {
             "WIFI_AUTH_REJECTED", "WIFI_ANSWER_RESULT", "SHIZUKU_AUDIO_PROBE", "SHIZUKU_AUDIO_BIND", "SHIZUKU_AUDIO_BIND_FAILURE", "SHIZUKU_AUDIO_UNBIND_FAILURE",
             "WIRELESS_WORKER_FAILED", "USB_BRIDGE_LISTENING", "USB_BRIDGE_RETRY",
             "MONITOR_START_REQUEST_FAILED", "INITIAL_STATE_QUERY_FAILED", "CALL_CALLBACK_REGISTERED",
-            "WIFI_APK_UPDATE", "UPDATE_KEYGUARD"
+            "WIFI_APK_UPDATE", "UPDATE_KEYGUARD", "WIFI_APK_UPDATE_FAILURE", "WIFI_APK_UPDATE_RESULT",
+            "CALLER_ID_PERMISSION", "SEND_SMS_PERMISSION", "APK_REPLACED"
         ]
         let keys: Set<String> = ["sdk","version","reason","status","importance","exitWallMs","error",
             "interactive","locked","idle","powerSave","ignoreBatteryOpt","backgroundRestricted",
             "cpuLock","wifiLock","running","flags","startId","state","level","transport","result","active","actual",
-            "enabled","shizuku","listening","audio","trust","authorized","stage","tlsReason","serviceVersion","waitedMs","bytes","exit"]
+            "enabled","shizuku","listening","audio","trust","authorized","stage","tlsReason","serviceVersion","waitedMs","bytes","exit","granted","monitor","activity"]
         return text.split(whereSeparator: \.isNewline).prefix(2000).compactMap { line in
             guard line.utf8.count < 900,
                   let entry = try? JSONDecoder().decode(Self.self, from: Data(line.utf8)),
@@ -52,6 +53,18 @@ public struct AndroidDiagnosticEntry: Codable, Equatable, Sendable {
                     guard let code = Int(v), (-1...8).contains(code) else { return nil }
                 } else if ["result","transport"].contains(k),
                           v.range(of: "^[A-Z_]{1,60}$", options: .regularExpression) == nil { return nil }
+                if k == "granted" {
+                    guard ["CALLER_ID_PERMISSION","SEND_SMS_PERMISSION"].contains(entry.event),
+                          ["true","false"].contains(v) else { return nil }
+                }
+                if k == "monitor" {
+                    guard entry.event == "APK_REPLACED",
+                          ["USER_DISABLED","PERMISSION_MISSING","RESTART_REQUESTED","RESTART_DENIED"].contains(v) else { return nil }
+                }
+                if k == "activity" {
+                    guard entry.event == "APK_REPLACED",
+                          ["START_REQUESTED","NOT_AVAILABLE"].contains(v) else { return nil }
+                }
                 if k == "bytes" {
                     guard entry.event == "WIFI_APK_UPDATE", let size = Int(v), (1...83_886_080).contains(size) else { return nil }
                 }

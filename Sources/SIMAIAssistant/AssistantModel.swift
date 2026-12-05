@@ -425,9 +425,10 @@ final class AssistantModel: ObservableObject {
             window = existing
         } else {
             let created = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 1040, height: 760),
+                contentRect: NSRect(x: 0, y: 0, width: 540, height: 720),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered, defer: false)
+            created.contentMinSize = NSSize(width: 430, height: 580)
             created.title = "ChatGPT Voice · 内嵌浏览器"
             created.isReleasedWhenClosed = false
             created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]

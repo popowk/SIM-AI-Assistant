@@ -29,10 +29,10 @@ struct EmbeddedChatGPTVoiceWindow: View {
                 }
                 .accessibilityLabel("重新加载 ChatGPT")
                 .help("重新加载")
-                Button("在外部浏览器打开") {
+                Button("浏览器打开") {
                     NSWorkspace.shared.open(browser.configuredURL)
                 }
-                Button(showSettings ? "隐藏设置" : "页面与权限设置") {
+                Button(showSettings ? "收起设置" : "设置") {
                     showSettings.toggle()
                 }
             }
@@ -93,7 +93,7 @@ struct EmbeddedChatGPTVoiceWindow: View {
                 // The model owns browser teardown, not view disappearance.
                 .frame(minHeight: 500)
         }
-        .padding(12)
+        .padding(8)
         .onAppear { browser.loadIfNeeded() }
     }
 }

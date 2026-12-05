@@ -41,7 +41,7 @@ struct SMSComposerView: View {
             }
         }
         .padding(14)
-        .frame(width: 420)
+        .frame(width: 380)
         .interactiveDismissDisabled(model.smsSendBusy)
         .alert("确认发送短信？", isPresented: $confirm) {
             Button("取消", role: .cancel) { pending = nil }
