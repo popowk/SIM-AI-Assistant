@@ -50,6 +50,8 @@ public final class CallMonitorService extends Service {
     private final Runnable diagnosticTick = new Runnable() {
         @Override public void run() {
             recordPower("SERVICE_HEARTBEAT");
+            if (running && "IDLE".equals(lastState))
+                ShizukuTelephonyBridge.recoverUpgradePermissions(CallMonitorService.this);
             wakeHandler.postDelayed(this, 30_000);
         }
     };
@@ -197,6 +199,8 @@ public final class CallMonitorService extends Service {
                 }
                 activeMonitor = this;
                 running = true;
+                if ("IDLE".equals(lastState))
+                    ShizukuTelephonyBridge.recoverUpgradePermissions(this);
                 applyKeepAwakeSetting();
                 note("监听已启动，等待实际来电");
                 AndroidDiagnostics.event(this, "CALL_CALLBACK_REGISTERED", "sdk=" + Build.VERSION.SDK_INT);

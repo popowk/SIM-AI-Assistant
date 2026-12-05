@@ -20,6 +20,13 @@ final class AndroidDiagnosticReportTests: XCTestCase {
         let invalid = #"{"wallMs":1000000,"elapsedMs":1000,"uptimeMs":900,"event":"UPDATE_KEYGUARD","detail":"token=secret"}"#
         XCTAssertEqual(AndroidDiagnosticEntry.parse([wake, callback, invalid].joined(separator: "\n")).count, 2)
     }
+    func testUpgradePermissionAndRecoveryEvents() {
+        let grant = #"{"wallMs":1000000,"elapsedMs":1000,"uptimeMs":900,"event":"SEND_SMS_PERMISSION","detail":"granted=false"}"#
+        let recovery = #"{"wallMs":1000000,"elapsedMs":1000,"uptimeMs":900,"event":"APK_REPLACED","detail":"activity=START_REQUESTED"}"#
+        let result = #"{"wallMs":1000000,"elapsedMs":1000,"uptimeMs":900,"event":"WIFI_APK_UPDATE_RESULT","detail":"result=INSTALL_FAILED"}"#
+        let invalid = #"{"wallMs":1000000,"elapsedMs":1000,"uptimeMs":900,"event":"SEND_SMS_PERMISSION","detail":"granted=secret"}"#
+        XCTAssertEqual(AndroidDiagnosticEntry.parse([grant,recovery,result,invalid].joined(separator: "\n")).count, 3)
+    }
     func testWakeErrors() {
         XCTAssertEqual(AndroidWakeResult.classify(exit: 0, output: "Starting service: Intent {}\nError: Permission Denial"), "PHONE_MONITOR_WAKE_PERMISSION_DENIED")
         XCTAssertEqual(AndroidWakeResult.classify(exit: 0, output: "Starting service: Intent {}"), "PHONE_MONITOR_WAKE_REQUESTED")

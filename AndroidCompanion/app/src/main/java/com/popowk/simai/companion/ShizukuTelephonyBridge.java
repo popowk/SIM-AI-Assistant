@@ -77,15 +77,17 @@ public final class ShizukuTelephonyBridge {
         if (!setup.getBoolean("phone_state_monitor_desired", true) ||
                 !SecurePhoneBridge.isEnabled(context) ||
                 setup.getBoolean("caller_id_grant_migration_v1", false)) return;
-        if (!setup.edit().putBoolean("caller_id_grant_migration_v1", true).commit()) return;
         String permission = android.Manifest.permission.READ_CALL_LOG;
         if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
             exec(new String[]{"pm", "grant", "--user", "current",
                     context.getPackageName(), permission});
         }
-        AndroidDiagnostics.event(context, "CALLER_ID_PERMISSION",
-                context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
-                        ? "granted=true" : "granted=false");
+        boolean granted = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+        // Record the decision separately from success; do not retry after
+        // a confirmed grant is later explicitly revoked.
+        setup.edit().putBoolean("caller_id_grant_migration_v1", true)
+                .putBoolean("caller_id_grant_confirmed", granted).commit();
+        AndroidDiagnostics.event(context, "CALLER_ID_PERMISSION", "granted=" + granted);
     }
 
     // One-time migration, limited to the permission for manual SMS sending.
@@ -97,15 +99,36 @@ public final class ShizukuTelephonyBridge {
         if (!setup.getBoolean("phone_state_monitor_desired", true) ||
                 !SecurePhoneBridge.isEnabled(context) ||
                 setup.getBoolean("send_sms_grant_migration_v1", false)) return;
-        if (!setup.edit().putBoolean("send_sms_grant_migration_v1", true).commit()) return;
         String permission = android.Manifest.permission.SEND_SMS;
         if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
             exec(new String[]{"pm", "grant", "--user", "current",
                     context.getPackageName(), permission});
         }
-        AndroidDiagnostics.event(context, "SEND_SMS_PERMISSION",
-                context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
-                        ? "granted=true" : "granted=false");
+        boolean granted = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+        setup.edit().putBoolean("send_sms_grant_migration_v1", true)
+                .putBoolean("send_sms_grant_confirmed", granted).commit();
+        AndroidDiagnostics.event(context, "SEND_SMS_PERMISSION", "granted=" + granted);
+    }
+
+    // Service startup does not depend on Activity launch or the short
+    // broadcast receiver deadline. Only the previously enabled, authorized
+    // Wi-Fi monitor can run the one-time migrations.
+    private static volatile boolean recoveryScheduled;
+    static synchronized void recoverUpgradePermissions(Context context) {
+        if (context == null || recoveryScheduled || !isReady() ||
+                !SecurePhoneBridge.isEnabled(context) ||
+                !context.getSharedPreferences("simai_initial_setup", Context.MODE_PRIVATE)
+                    .getBoolean("phone_state_monitor_desired", true)) return;
+        recoveryScheduled = true;
+        Context app = context.getApplicationContext();
+        new Thread(() -> {
+            grantCallerIdOnce(app);
+            grantSendSmsOnce(app);
+            AndroidDiagnostics.event(app, "CALLER_ID_PERMISSION", "granted=" +
+                    (app.checkSelfPermission(android.Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED));
+            AndroidDiagnostics.event(app, "SEND_SMS_PERMISSION", "granted=" +
+                    (app.checkSelfPermission(android.Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED));
+        }, "SIMAI-UpgradePermissions").start();
     }
 
     // Used only following a protected package-replaced event, with the

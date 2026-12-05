@@ -77,7 +77,7 @@ struct CallRecordingsView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }.tag(record.id)
                     }
-                }.frame(width: 240)
+                }.frame(width: 160)
                 VStack(alignment: .leading, spacing: 8) {
                     if let current {
                         Text(current.label).font(.headline)
@@ -116,11 +116,11 @@ struct CallRecordingsView: View {
                     })) {
                     Text("永久保留").tag(0)
                     ForEach([7, 30, 90, 180], id: \.self) { days in Text("\(days) 天").tag(days) }
-                }.frame(width: 210).disabled(callActive)
+                }.frame(maxWidth: 210).disabled(callActive)
                 .help("到期完整录音移入废纸篓；应急录音不自动清理。")
             }
         }
-        .padding(18).frame(width: 760, height: 500)
+        .padding(10).frame(width: 480, height: 500)
         .confirmationDialog("启用录音自动清理？", isPresented: $confirmRetention, titleVisibility: .visible) {
             Button("确认保留 \(proposedRetention) 天") { model.setRecordingRetentionDays(proposedRetention) }
             Button("取消", role: .cancel) {}

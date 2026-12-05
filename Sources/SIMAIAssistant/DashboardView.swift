@@ -103,7 +103,7 @@ struct DashboardView: View {
                     Spacer()
                     Button("关闭") { showPhoneDiagnostics = false }
                 }
-            }.padding(20).frame(width: 680, height: 480)
+            }.padding(10).frame(width: 460, height: 480)
         }
         .sheet(isPresented: $showSMSComposer) {
             SMSComposerView().environmentObject(model)
@@ -804,7 +804,7 @@ private struct ExportPreviewView: View {
             }
         }
         .padding(22)
-        .frame(width: 600, height: 500)
+        .frame(width: 460, height: 500)
     }
 }
 #endif
