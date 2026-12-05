@@ -26,7 +26,7 @@ struct DashboardView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 12) {
                 header
                 callControlPanel
                 adbPanel
@@ -46,9 +46,10 @@ struct DashboardView: View {
                 }
                 .font(.subheadline)
             }
-            .padding(22)
+            .padding(14)
         }
-        .frame(minWidth: 720, minHeight: 560)
+        .disclosureGroupStyle(CompactDashboardDisclosureStyle())
+        .frame(minWidth: 600, idealWidth: 620, minHeight: 520)
         .confirmationDialog("下载官方 BlackHole 安装包？", isPresented: $confirmBlackHoleDownload,
                             titleVisibility: .visible) {
             Button("确认下载并打开安装包（\(requestedBlackHoleChannels)ch）") {
@@ -557,11 +558,9 @@ struct DashboardView: View {
                             Text(model.adbBridgeHealthDetail).font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            if model.useShizukuWiFi {
-                                Button("重新建立信任") { model.reestablishWiFiTrust() }
-                            } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !model.useShizukuWiFi {
+                            HStack(spacing: 6) {
                                 Button("选择 adb") { model.selectADB() }
                                 if !model.selectedADBPath.isEmpty {
                                     Button("恢复自动搜索") { model.resetADBSelection() }
@@ -571,8 +570,10 @@ struct DashboardView: View {
                                     .disabled(model.adbBridgeHealthChecking)
                             }
                         }
-                        HStack {
-                            if !model.useShizukuWiFi {
+                        HStack(spacing: 6) {
+                            if model.useShizukuWiFi {
+                                Button("重新建立信任") { model.reestablishWiFiTrust() }
+                            } else {
                                 Button("手机权限") { model.openPhonePermissionSettings() }
                                 Button("打开 Shizuku") { model.launchShizukuOnPhone() }
                                     .disabled(model.shizukuLaunching)
@@ -624,13 +625,43 @@ struct DashboardView: View {
 
     private func panel<Content: View>(_ title: String, symbol: String,
                                       @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             Label(title, systemImage: symbol).font(.headline)
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 14))
+        .padding(10)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+// Keep disclosure headings and expanded content on separate full-width rows.
+private struct CompactDashboardDisclosureStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                configuration.isExpanded.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                        .accessibilityHidden(true)
+                    configuration.label
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(configuration.isExpanded ? "已展开" : "已折叠")
+            if configuration.isExpanded {
+                configuration.content
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 14)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -644,6 +675,7 @@ private struct LocalSpeechEditor: View {
 
     private var validDraft: [String: String]? { LocalSpeechPhrases.validated(draft) }
     private var changed: Bool { draft != model.localSpeechPhrases }
+    private var canRevoke: Bool { model.localSpeechApproved && !changed }
 
     private func title(_ reply: LocalReceptionPolicy.Reply) -> String {
         switch reply {
@@ -662,7 +694,8 @@ private struct LocalSpeechEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(LocalSpeechPhrases.editable, id: \.rawValue) { reply in
-                LabeledContent(title(reply)) {
+                HStack(spacing: 6) {
+                    Text(title(reply)).frame(width: 82, alignment: .leading)
                     TextField(reply.text, text: Binding(
                         get: { draft[reply.rawValue] ?? reply.text },
                         set: { draft[reply.rawValue] = $0 }
@@ -672,7 +705,8 @@ private struct LocalSpeechEditor: View {
                     .disabled(!model.canSaveLocalSpeech)
                 }
             }
-            LabeledContent(title(.noSensitive)) {
+            HStack(alignment: .top, spacing: 6) {
+                Text(title(.noSensitive)).frame(width: 82, alignment: .leading)
                 Text(LocalReceptionPolicy.Reply.noSensitive.text)
                     .font(.caption).foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -681,23 +715,22 @@ private struct LocalSpeechEditor: View {
                 Text("每条话术最多 \(LocalSpeechPhrases.maxLength) 字，不含换行。")
                     .font(.caption).foregroundStyle(.orange)
             }
-            HStack {
-                Button("保存并授权播报") {
-                    if model.saveLocalSpeech(draft) { draft = model.localSpeechPhrases }
+            HStack(spacing: 6) {
+                Button(canRevoke ? "撤回授权" : "保存并授权播报") {
+                    if canRevoke {
+                        model.revokeLocalSpeechApproval()
+                    } else if model.saveLocalSpeech(draft) {
+                        draft = model.localSpeechPhrases
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!model.canSaveLocalSpeech || validDraft == nil || (!changed && model.localSpeechApproved))
+                .buttonStyle(.bordered)
+                .disabled(!model.canSaveLocalSpeech || (!canRevoke && validDraft == nil))
                 if changed {
                     Button("取消修改") { draft = model.localSpeechPhrases }
                 }
-                Spacer()
-                if model.localSpeechApproved {
-                    Button("撤回授权") { model.revokeLocalSpeechApproval() }
-                        .disabled(!model.canSaveLocalSpeech)
-                }
             }
         }
-        .padding(.top, 6)
+        .padding(.top, 2)
     }
 }
 
