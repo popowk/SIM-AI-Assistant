@@ -23,12 +23,13 @@ public struct AndroidDiagnosticEntry: Codable, Equatable, Sendable {
             "WIFI_TLS_STATUS", "WIFI_TLS_SELF_TEST", "WIFI_TLS_SELF_TEST_SERVER_FAILURE", "WIFI_TLS_START_FAILURE", "WIFI_TLS_CLIENT_FAILURE",
             "WIFI_AUTH_REJECTED", "WIFI_ANSWER_RESULT", "SHIZUKU_AUDIO_PROBE", "SHIZUKU_AUDIO_BIND", "SHIZUKU_AUDIO_BIND_FAILURE", "SHIZUKU_AUDIO_UNBIND_FAILURE",
             "WIRELESS_WORKER_FAILED", "USB_BRIDGE_LISTENING", "USB_BRIDGE_RETRY",
-            "MONITOR_START_REQUEST_FAILED", "INITIAL_STATE_QUERY_FAILED", "CALL_CALLBACK_REGISTERED"
+            "MONITOR_START_REQUEST_FAILED", "INITIAL_STATE_QUERY_FAILED", "CALL_CALLBACK_REGISTERED",
+            "WIFI_APK_UPDATE", "UPDATE_KEYGUARD"
         ]
         let keys: Set<String> = ["sdk","version","reason","status","importance","exitWallMs","error",
             "interactive","locked","idle","powerSave","ignoreBatteryOpt","backgroundRestricted",
             "cpuLock","wifiLock","running","flags","startId","state","level","transport","result","active","actual",
-            "enabled","shizuku","listening","audio","trust","authorized","stage","tlsReason","serviceVersion","waitedMs"]
+            "enabled","shizuku","listening","audio","trust","authorized","stage","tlsReason","serviceVersion","waitedMs","bytes","exit"]
         return text.split(whereSeparator: \.isNewline).prefix(2000).compactMap { line in
             guard line.utf8.count < 900,
                   let entry = try? JSONDecoder().decode(Self.self, from: Data(line.utf8)),
@@ -51,6 +52,12 @@ public struct AndroidDiagnosticEntry: Codable, Equatable, Sendable {
                     guard let code = Int(v), (-1...8).contains(code) else { return nil }
                 } else if ["result","transport"].contains(k),
                           v.range(of: "^[A-Z_]{1,60}$", options: .regularExpression) == nil { return nil }
+                if k == "bytes" {
+                    guard entry.event == "WIFI_APK_UPDATE", let size = Int(v), (1...83_886_080).contains(size) else { return nil }
+                }
+                if k == "exit" {
+                    guard entry.event == "WIFI_APK_UPDATE", let status = Int(v), (-1...255).contains(status) else { return nil }
+                }
                 if k == "stage", v.range(of: "^[A-Za-z_]{1,80}$", options: .regularExpression) == nil { return nil }
                 if k == "tlsReason", !["SIGNATURE","KEY","CERTIFICATE","CIPHER","PROTOCOL","TIMEOUT","CLOSED","OTHER"].contains(v) { return nil }
             }
