@@ -69,15 +69,18 @@ public struct CompanionPermissions: Codable, Equatable, Sendable {
     public let phoneState: Bool?
     public let answerCalls: Bool?
     public let receiveSMS: Bool?
+    public let callerId: Bool?
     public let notifications: Bool?
     public let batteryExempt: Bool?
     public let shizukuAuthorized: Bool?
 
     public init(phoneState: Bool? = nil, answerCalls: Bool? = nil, receiveSMS: Bool? = nil,
-                notifications: Bool? = nil, batteryExempt: Bool? = nil, shizukuAuthorized: Bool? = nil) {
+                notifications: Bool? = nil, batteryExempt: Bool? = nil, shizukuAuthorized: Bool? = nil,
+                callerId: Bool? = nil) {
         self.phoneState = phoneState
         self.answerCalls = answerCalls
         self.receiveSMS = receiveSMS
+        self.callerId = callerId
         self.notifications = notifications
         self.batteryExempt = batteryExempt
         self.shizukuAuthorized = shizukuAuthorized
@@ -86,7 +89,7 @@ public struct CompanionPermissions: Codable, Equatable, Sendable {
     private func entries(wifi: Bool) -> [(String, Bool?)] {
         [
             ("电话状态", phoneState), ("接听", answerCalls), ("短信", receiveSMS),
-            ("通知", notifications), ("电池白名单", batteryExempt)
+            ("通知", notifications), ("来电号码", callerId), ("电池白名单", batteryExempt)
         ] + (wifi ? [("Shizuku 就绪", shizukuAuthorized)] : [])
     }
 
@@ -112,7 +115,7 @@ public struct CompanionPermissions: Codable, Equatable, Sendable {
     public static func fromADBDump(_ dump: String, user: Int, batteryExempt: Bool?) -> Self {
         var currentUser: Int?
         var values: [String: Set<Bool>] = [:]
-        let names = ["READ_PHONE_STATE", "ANSWER_PHONE_CALLS", "RECEIVE_SMS", "POST_NOTIFICATIONS"]
+        let names = ["READ_PHONE_STATE", "ANSWER_PHONE_CALLS", "RECEIVE_SMS", "POST_NOTIFICATIONS", "READ_CALL_LOG"]
         for raw in dump.split(whereSeparator: \.isNewline) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if let range = line.range(of: #"^User [0-9]+:"#, options: .regularExpression) {
@@ -135,7 +138,7 @@ public struct CompanionPermissions: Codable, Equatable, Sendable {
         }
         return Self(phoneState: value("READ_PHONE_STATE"), answerCalls: value("ANSWER_PHONE_CALLS"),
                     receiveSMS: value("RECEIVE_SMS"), notifications: value("POST_NOTIFICATIONS"),
-                    batteryExempt: batteryExempt)
+                    batteryExempt: batteryExempt, callerId: value("READ_CALL_LOG"))
     }
 }
 

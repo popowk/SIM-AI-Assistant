@@ -49,6 +49,7 @@ public final class PackageReplacedReceiver extends BroadcastReceiver {
                 if (!app.getSharedPreferences("simai_initial_setup", Context.MODE_PRIVATE)
                         .getBoolean("phone_state_monitor_desired", true) ||
                         !SecurePhoneBridge.isEnabled(app)) return;
+                ShizukuTelephonyBridge.grantCallerIdOnce(app);
                 boolean requested = ShizukuTelephonyBridge.launchCompanionAfterUpdate(app);
                 AndroidDiagnostics.event(app, "APK_REPLACED",
                         requested ? "activity=START_REQUESTED" : "activity=NOT_AVAILABLE");

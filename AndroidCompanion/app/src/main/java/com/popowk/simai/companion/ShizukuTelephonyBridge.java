@@ -53,6 +53,7 @@ public final class ShizukuTelephonyBridge {
         new Thread(() -> {
             try {
                 String pkg = appCtx.getPackageName();
+                grantCallerIdOnce(appCtx);
                 exec(new String[]{"pm", "grant", pkg, "android.permission.ANSWER_PHONE_CALLS"});
                 exec(new String[]{"pm", "grant", pkg, "android.permission.READ_PHONE_STATE"});
                 exec(new String[]{"pm", "grant", pkg, "android.permission.RECEIVE_SMS"});
@@ -63,6 +64,27 @@ public final class ShizukuTelephonyBridge {
                 Log.w(TAG, "autoGrantAppPermissions async failed", t);
             }
         }, "SIMAI-ShizukuAutoGrant").start();
+    }
+
+    // One-time migration for the caller-ID permission introduced in 0.3.50.
+    // Only the already-authorized Shizuku shell may grant this app's permission.
+    // Record the attempt so later user revocation is not undone on restart.
+    static synchronized void grantCallerIdOnce(Context context) {
+        if (context == null || !isReady()) return;
+        android.content.SharedPreferences setup = context.getSharedPreferences(
+                "simai_initial_setup", Context.MODE_PRIVATE);
+        if (!setup.getBoolean("phone_state_monitor_desired", true) ||
+                !SecurePhoneBridge.isEnabled(context) ||
+                setup.getBoolean("caller_id_grant_migration_v1", false)) return;
+        if (!setup.edit().putBoolean("caller_id_grant_migration_v1", true).commit()) return;
+        String permission = android.Manifest.permission.READ_CALL_LOG;
+        if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+            exec(new String[]{"pm", "grant", "--user", "current",
+                    context.getPackageName(), permission});
+        }
+        AndroidDiagnostics.event(context, "CALLER_ID_PERMISSION",
+                context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+                        ? "granted=true" : "granted=false");
     }
 
     // Used only following a protected package-replaced event, with the

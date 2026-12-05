@@ -76,6 +76,7 @@ extension ADBInspector {
             let packageName = "com.popowk.simai.companion"
             let permissions = [
                 "android.permission.READ_PHONE_STATE",
+                "android.permission.READ_CALL_LOG",
                 "android.permission.ANSWER_PHONE_CALLS",
                 "android.permission.RECEIVE_SMS",
                 "android.permission.POST_NOTIFICATIONS",
