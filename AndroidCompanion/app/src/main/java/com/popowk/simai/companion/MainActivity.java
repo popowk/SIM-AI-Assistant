@@ -413,7 +413,16 @@ public final class MainActivity extends Activity {
         android.content.SharedPreferences setup = getSharedPreferences(ONBOARDING_PREFS, MODE_PRIVATE);
         if (!monitorDesired()) return;
         if (setup.getInt(KEY_SETUP_VERSION, 0) >= CURRENT_SETUP_VERSION) return;
+        int previousSetup = setup.getInt(KEY_SETUP_VERSION, 0);
         setup.edit().putInt(KEY_SETUP_VERSION, CURRENT_SETUP_VERSION).apply();
+        // Upgrading an already configured Wi-Fi phone uses the authorized
+        // Shizuku migration rather than racing a new runtime permission dialog.
+        if (previousSetup > 0 && hasCorePermissions() &&
+                SecurePhoneBridge.isEnabled(this) && ShizukuTelephonyBridge.isReady()) {
+            ShizukuTelephonyBridge.autoGrantAppPermissions(this);
+            startPhoneMonitorIfAllowed();
+            return;
+        }
         requestAllPermissionsAndAutoStart();
     }
 
