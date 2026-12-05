@@ -15,6 +15,9 @@ struct CallRecordingsView: View {
     @State private var search = ""
     @State private var transcript = ""
     @State private var showCoverage = false
+    @State private var deleteSelection: Record?
+    @State private var confirmDelete = false
+    @State private var deletionFailed = false
     @State private var player: AVAudioPlayer?
     @State private var playing = false
     @State private var channel = "mixed"
@@ -82,6 +85,12 @@ struct CallRecordingsView: View {
                             Text(record.label + " · " + (record.seconds.map { String(format: "%.0f 秒", $0) } ?? "未知时长"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }.tag(record.id)
+                            .contextMenu {
+                                Button("删除记录", role: .destructive) {
+                                    deleteSelection = record
+                                    confirmDelete = true
+                                }.disabled(!model.canDeleteCallRecording)
+                            }
                     }
                 }.frame(height: 140)
                 VStack(alignment: .leading, spacing: 8) {
@@ -103,6 +112,15 @@ struct CallRecordingsView: View {
                             if !message.isEmpty && !playing {
                                 Text(message).font(.caption).foregroundStyle(.secondary)
                             }
+                            Spacer()
+                            Button(role: .destructive) {
+                                deleteSelection = current
+                                confirmDelete = true
+                            } label: {
+                                Image(systemName: "trash")
+                            }.disabled(!model.canDeleteCallRecording)
+                                .help("删除记录及对应文件")
+                                .accessibilityLabel("删除通话记录")
                         }
                         ScrollView {
                             Text(transcript.isEmpty ? "暂无识别文字" : transcript)
@@ -130,6 +148,27 @@ struct CallRecordingsView: View {
             }
         }
         .padding(8).frame(width: 390, height: 560)
+        .confirmationDialog("删除通话记录？", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("删除记录及文件", role: .destructive) {
+                guard let record = deleteSelection else { return }
+                deleteSelection = nil
+                stop()
+                Task {
+                    let deleted = await model.deleteCallRecording(id: record.id)
+                    reload()
+                    deletionFailed = !deleted
+                }
+            }
+            Button("取消", role: .cancel) { deleteSelection = nil }
+        } message: {
+            Text((deleteSelection?.callerNumber ?? "未知号码") + " · " +
+                 (deleteSelection?.label ?? "") + "\n录音、文字及对应应急备份将移入废纸篓。")
+        }
+        .alert("未能完整删除记录", isPresented: $deletionFailed) {
+            Button("确定", role: .cancel) {}
+        } message: {
+            Text("记录正在使用、文件不符合安全检查或移动失败。请刷新列表后重试。")
+        }
         .confirmationDialog("启用录音自动清理？", isPresented: $confirmRetention, titleVisibility: .visible) {
             Button("确认保留 \(proposedRetention) 天") { model.setRecordingRetentionDays(proposedRetention) }
             Button("取消", role: .cancel) {}
@@ -146,6 +185,7 @@ struct CallRecordingsView: View {
             Text("仅恢复本机已有音频片段。录音可能缺失或不同步，不生成混合录音、不自动转写或转发，保留原始应急文件。无法确认授权时请不要恢复。")
         }
         .onChange(of: model.recordingRecoveryBusy) { busy in if !busy { reload() } }
+        .onChange(of: model.recordingMaintenanceBusy) { busy in if !busy { reload() } }
         .onAppear { reload() }
         .onDisappear { stop() }
         .onChange(of: selected) { _ in

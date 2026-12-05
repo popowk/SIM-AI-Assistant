@@ -141,14 +141,12 @@ struct DashboardView: View {
                 Menu {
                     Button("检查更新") { model.updateApplication() }
                         .disabled(callBusy || model.appUpdating || !model.canInstallAppUpdate)
-                    Picker("下载源", selection: $model.downloadSource) {
-                        ForEach(DownloadSource.allCases, id: \.self) { source in
-                            Text(source.label).tag(source)
-                        }
-                    }.disabled(model.appUpdating || model.localModelDownloading)
+                    Button("下载") { NSWorkspace.shared.open(model.downloadSource.releasePage) }
                     Divider()
-                    Button("国内下载") { NSWorkspace.shared.open(DownloadSource.domesticReleasePage) }
-                    Button("官方下载") { NSWorkspace.shared.open(DownloadSource.officialReleasePage) }
+                    Toggle("国内代理", isOn: Binding(
+                        get: { model.downloadSource == .domestic },
+                        set: { model.downloadSource = $0 ? .domestic : .official }
+                    )).disabled(model.appUpdating || model.localModelDownloading)
                 } label: {
                     Label(model.appUpdating ? "更新中" : "更新", systemImage: "arrow.down.circle")
                 }.fixedSize().help("更新与下载 · " + model.downloadSource.label)
@@ -164,10 +162,10 @@ struct DashboardView: View {
                     .help("通话记录")
                     .accessibilityLabel("通话记录")
             }
-            if !model.appUpdateStatus.isEmpty {
+            if !model.appUpdateStatus.isEmpty && (model.appUpdating || model.appUpdateStatus != "已是当前发布版本") {
                 HStack {
                     Text(model.appUpdateVersion.isEmpty ? model.appUpdateStatus :
-                         "目标版本：\(model.appUpdateVersion) · \(model.appUpdateStatus)")
+                         "\(model.appUpdateVersion) · \(model.appUpdateStatus)")
                     Spacer()
                     if model.appUpdating {
                         Button("取消") { model.cancelAppUpdate() }
@@ -240,23 +238,19 @@ struct DashboardView: View {
                                 ? "接待设置 · 待审核话术" : "接待设置", isExpanded: $showReceptionSettings) {
                 if model.localReceptionEnabled || model.localFallbackEnabled || model.gptCaptureEnabled {
                     HStack {
-                        Text(model.localModelDownloading ? model.localModelStatus : model.localReceptionStatus)
-                            .font(.caption)
-                        Spacer()
                         if model.localModelDownloading || model.localReceptionPreparing {
                             ProgressView().controlSize(.small)
+                            Text(model.localModelDownloading ? model.localModelStatus : "加载中").font(.caption)
+                        } else if !model.localReceptionReady {
+                            Text(model.localReceptionStatus).font(.caption)
                         }
+                        Spacer(minLength: 0)
                         Button(LocalModelStore.filesPresent ? "加载模型" : "下载模型") {
-                            if LocalModelStore.filesPresent { model.prepareLocalReception() }
-                            else { model.downloadLocalModel() }
+                            // A single action validates the cached model, repairs
+                            // missing/invalid files, then prepares the engine.
+                            model.downloadLocalModel()
                         }.disabled(model.localModelDownloading || model.localReceptionPreparing || callBusy)
-                        Menu {
-                            Button("下载 / 校验") { model.downloadLocalModel() }
-                            Picker("下载源", selection: $model.downloadSource) {
-                                ForEach(DownloadSource.allCases, id: \.self) { source in Text(source.label).tag(source) }
-                            }
-                        } label: { Image(systemName: "ellipsis.circle") }
-                            .fixedSize().disabled(model.localModelDownloading || model.localReceptionPreparing || callBusy)
+                            .help("校验并加载本地模型；下载源跟随更新设置")
                     }
                 }
                 if model.localReceptionEnabled || model.localFallbackEnabled {
@@ -593,16 +587,21 @@ struct DashboardView: View {
             }
             DisclosureGroup("权限与维护", isExpanded: $showPhoneMaintenance) {
                 VStack(alignment: .leading, spacing: 8) {
+                    let permissionSummary = model.companionPermissions.summary(wifi: model.useShizukuWiFi)
                     if (model.useShizukuWiFi ? model.wifiDirectActive : model.adbWasAuthorized),
-                       model.installedCompanionVersion != "未安装" {
-                        Text(model.companionPermissions.summary(wifi: model.useShizukuWiFi))
-                            .font(.caption).foregroundStyle(.secondary)
+                       model.installedCompanionVersion != "未安装",
+                       permissionSummary != "权限检查：全部已确认" {
+                        Text(permissionSummary).font(.caption).foregroundStyle(.secondary)
                     }
                     if answerDenied {
                         Text("系统接听权限未授权；Shizuku 接听能力需单独确认。")
                             .font(.caption).foregroundStyle(.orange)
                     }
-                    if model.useShizukuWiFi && model.wifiPairStatus != model.liveBridgeStatus {
+                    // The connection row already reports a healthy Wi-Fi
+                    // link and audio. Only show pairing progress or failure.
+                    if model.useShizukuWiFi && !model.wifiDirectActive &&
+                       model.wifiCredentials != nil && !model.wifiPairStatus.isEmpty &&
+                       model.wifiPairStatus != model.liveBridgeStatus {
                         Text(model.wifiPairStatus).font(.caption).foregroundStyle(.secondary)
                     }
                     if !model.useShizukuWiFi {
@@ -687,9 +686,11 @@ struct DashboardView: View {
                     if model.prepareLogCleanup(days: 0) { confirmLogCleanup = true }
                 }.disabled(model.phoneDiagnosticsCollecting)
             }
-            Text(model.phoneDiagnosticsStatus).font(.caption).foregroundStyle(.secondary)
+            if model.phoneDiagnosticsCollecting {
+                Text(model.phoneDiagnosticsStatus).font(.caption).foregroundStyle(.secondary)
+            }
         }
-        .padding(12)
+        .padding(8)
     }
 
     private func panel<Content: View>(_ title: String, symbol: String,

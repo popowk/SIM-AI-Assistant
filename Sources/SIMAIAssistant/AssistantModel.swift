@@ -348,7 +348,7 @@ final class AssistantModel: ObservableObject {
     @Published var recordingRetentionDays = RecordingMaintenancePolicy.normalized(
         UserDefaults.standard.integer(forKey: "SIMAI_RECORDING_RETENTION_DAYS"))
     var nextRecordingMaintenance = Date.distantPast
-    var recordingMaintenanceBusy = false
+    @Published var recordingMaintenanceBusy = false
 
 
     var localReceptionEngine: LocalReceptionEngine?

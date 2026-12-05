@@ -24,6 +24,22 @@ extension AssistantModel {
         }
     }
 
+    var canDeleteCallRecording: Bool {
+        !callInProgress && !recordingMaintenanceBusy && !recordingRecoveryBusy &&
+        !appUpdating && !adbInstalling && pendingCaptureFinalizations == 0
+    }
+
+    func deleteCallRecording(id: String) async -> Bool {
+        guard canDeleteCallRecording else { return false }
+        recordingMaintenanceBusy = true
+        let cutoff = recordingRecoveryCutoff
+        defer { recordingMaintenanceBusy = false }
+        return await Task.detached(priority: .utility) {
+            CallRecordingMaintenance.moveRecordToTrash(root: LocalCallCapture.directory,
+                                                       id: id, checkpointBefore: cutoff)
+        }.value
+    }
+
     func setRecordingRetentionDays(_ days: Int) {
         recordingRetentionDays = RecordingMaintenancePolicy.normalized(days)
         UserDefaults.standard.set(recordingRetentionDays, forKey: "SIMAI_RECORDING_RETENTION_DAYS")
