@@ -4,12 +4,12 @@ import XCTest
 
 final class DownloadAndRecordMetadataTests: XCTestCase {
     func testFixedMirrorRoutesAndOfficialFallback() {
-        XCTAssertEqual(DownloadSource.domestic.assetBases.map(\.host), ["git.wksite.cn", "github.com"])
-        XCTAssertEqual(DownloadSource.official.assetBases.map(\.host), ["github.com"])
+        XCTAssertEqual(DownloadSource.domestic.assetBases().map(\.host), ["git.wksite.cn", "github.com"])
+        XCTAssertEqual(DownloadSource.official.assetBases().map(\.host), ["github.com"])
         XCTAssertEqual(DownloadSource.domestic.modelHosts, ["hf-mirror.com", "huggingface.co"])
         XCTAssertEqual(DownloadSource.official.modelHosts, ["huggingface.co"])
-        XCTAssertEqual(DownloadSource.domestic.releasePage.absoluteString,
-                       "https://git.wksite.cn/popowk/SIM-AI-Assistant/releases/tag/dev-latest")
+        XCTAssertEqual(DownloadSource.domestic.releasePage().absoluteString,
+                       "https://git.wksite.cn/popowk/SIM-AI-Assistant/releases/tag/stable-latest")
         XCTAssertTrue(DownloadSource.domestic.modelBases(revision: "abcdef").allSatisfy {
             $0.scheme == "https" && $0.path.hasSuffix("/resolve/abcdef")
         })

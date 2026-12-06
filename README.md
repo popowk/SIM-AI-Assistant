@@ -10,7 +10,7 @@ SIM AI Assistant 是一套运行于 Apple Silicon Mac 与 Android 手机的 AI �
 
 | 功能 | 描述 |
 | --- | --- |
-| 双连接模式 | 支持 USB ADB 有线连接及 Shizuku + Wi-Fi 局域网连接，两种模式独立选择；Shizuku 模式自动发现、自动检测手机授权；首次通过已授权 USB 建立设备信任，无需输入 IP 或配对码。 |
+| 双连接模式 | 支持 USB ADB 有线连接及 Shizuku + Wi-Fi 局域网连接，两种模式独立选择；Shizuku 模式自动发现、自动检测手机授权；支持手机直接无线配对，旧版可手动通过 ADB 导入信任。 |
 | 电话自动接待 | 实时监听来电、接通及挂机状态；语音和音频通道就绪后自动接听，支持手动接听与挂断。 |
 | GPT 语音接待 | 通过内置 ChatGPT 官方 Voice 网页建立双向电话语音，支持接待提示词保存与复制。 |
 | 本地离线接待 | 使用本地中文语音识别和 macOS 系统语音完成常见来意识别及接待，可独立运行，也可作为 GPT 的备用接待。 |
@@ -28,7 +28,8 @@ SIM AI Assistant 是一套运行于 Apple Silicon Mac 与 Android 手机的 AI �
 
 ## 下载与维护
 
-- [官方下载](https://github.com/popowk/SIM-AI-Assistant/releases/tag/dev-latest) · [国内代理下载](https://git.wksite.cn/popowk/SIM-AI-Assistant/releases/tag/dev-latest)
+- 正式版：[官方下载](https://github.com/popowk/SIM-AI-Assistant/releases/tag/stable-latest) · [国内代理](https://git.wksite.cn/popowk/SIM-AI-Assistant/releases/tag/stable-latest)
+- 测试版：[官方下载](https://github.com/popowk/SIM-AI-Assistant/releases/tag/dev-latest) · [国内代理](https://git.wksite.cn/popowk/SIM-AI-Assistant/releases/tag/dev-latest)
 - [维护与验收](Docs/MAINTENANCE.md)
 - [第三方声明](THIRD_PARTY_NOTICES.md)
 
@@ -51,4 +52,4 @@ SIM AI Assistant 是一套运行于 Apple Silicon Mac 与 Android 手机的 AI �
 - Mac：Apple Silicon，macOS 13 或以上；GPT 模式需要 BlackHole 2ch / 16ch 和可用的 ChatGPT Voice 会话。
 - Android：电话音频功能面向 Android 13 或以上，需安装 SIM AI Companion 并授予相应权限。
 - Shizuku Wi-Fi：手机端启动并授权 Shizuku，Mac 与手机位于同一局域网；手机重启后可能需要重新启动 Shizuku。
-- 当前为测试版，Shizuku 双向通话音频、系统后台行为及官方 Voice 兼容性需按实际设备验证；Mac 单次 PCM 会话上限为 600 秒，Android 音频助手及 TLS 中继分别保留 10、15 秒保护余量。Wi-Fi 长通话需同时更新手机 APK。
+- Mac 发行包尚未经过 Apple Developer ID 签名与公证；Shizuku 双向通话音频、系统后台行为及官方 Voice 兼容性需按实际设备验证；Mac 单次 PCM 会话上限为 600 秒，Android 音频助手及 TLS 中继分别保留 10、15 秒保护余量。Wi-Fi 长通话需同时更新手机 APK。

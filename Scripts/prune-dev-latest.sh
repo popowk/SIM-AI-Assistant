@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
-# Publish one rolling release. Verify current files before removing old packages.
+# Publish one explicitly selected rolling channel. Never remove assets in the other channel.
 set -euo pipefail
 repo="${GITHUB_REPOSITORY:?}"
 sha="${GITHUB_SHA:?}"
+channel="${SIMAI_RELEASE_TAG:-dev-latest}"
+case "$channel" in
+  dev-latest) release_flags=(--prerelease --latest=false); label="测试版" ;;
+  stable-latest) release_flags=(--prerelease=false --latest); label="正式版" ;;
+  *) echo "Invalid release channel"; exit 1 ;;
+esac
 : "${GH_TOKEN:?}" "${MAC_VERSION:?}" "${ANDROID_VERSION:?}" "${MAC_PACKAGE:?}" "${ANDROID_PACKAGE:?}"
 [[ "$MAC_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$ANDROID_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 [[ "$MAC_PACKAGE" == "SIM-AI-Assistant-v$MAC_VERSION-macos-arm64.zip" ]]
@@ -21,11 +27,12 @@ while IFS= read -r name; do
   [[ "$name" =~ ^SIMAI-file-[0-9a-f]{64}\.bin$ ]]
   files+=("$name")
 done <<< "$inventory"
-notes="Mac v$MAC_VERSION · Android v${ANDROID_VERSION}。支持 USB ADB 与 Shizuku Wi-Fi 两种连接方式。Apple Silicon 测试包，未经 Apple Developer ID 签名与公证。"
-if ! gh release view dev-latest >/dev/null 2>&1; then
-  gh release create dev-latest --target "$sha" --title "SIM AI Assistant v$MAC_VERSION" --prerelease --notes "$notes"
+notes="$label · Mac v$MAC_VERSION · Android v${ANDROID_VERSION}。支持 USB ADB 与 Shizuku Wi-Fi。Apple Silicon，未经 Apple Developer ID 签名与公证。"
+if ! gh release view "$channel" >/dev/null 2>&1; then
+  gh release create "$channel" --target "$sha" --title "SIM AI Assistant v$MAC_VERSION · $label" --draft --notes "$notes"
 fi
-release_id="$(gh api "repos/$repo/releases/tags/dev-latest" --jq '.id')"
+release_id="$(gh release view "$channel" --json databaseId --jq '.databaseId')"
+[[ "$release_id" =~ ^[0-9]+$ ]]
 read_assets() {
   gh api --paginate "repos/$repo/releases/$release_id/assets?per_page=100" --jq '.[] | [.id,.name,.size,.state,(.digest // "-")] | @tsv'
 }
@@ -59,7 +66,7 @@ publish_files() {
   done
   if (( pending_count > 0 )); then
     current_main || { echo "Skip stale upload"; exit 0; }
-    gh release upload dev-latest "${pending[@]}" --clobber
+    gh release upload "$channel" "${pending[@]}" --clobber
   fi
   local attempt valid
   for attempt in 1 2 3; do
@@ -90,12 +97,11 @@ publish_files "${files[@]}"
   files+=("$manifest" "$versioned")
 }
 current_main || { echo "Skip stale cleanup"; exit 0; }
-old_tag="$(git ls-remote --refs origin refs/tags/dev-latest | awk '{print $1}')"
+old_tag="$(git ls-remote --refs origin "refs/tags/$channel" | awk '{print $1}')"
 if [[ "$old_tag" != "$sha" ]]; then
-  test -n "$old_tag"
-  git push --force-with-lease="refs/tags/dev-latest:$old_tag" origin "$sha:refs/tags/dev-latest"
+  git push --force-with-lease="refs/tags/$channel:$old_tag" origin "$sha:refs/tags/$channel"
 fi
-gh release edit dev-latest --title "SIM AI Assistant v$MAC_VERSION" --notes "$notes" --prerelease
+gh release edit "$channel" --title "SIM AI Assistant v$MAC_VERSION · $label" --notes "$notes" "${release_flags[@]}" --draft=false
 assets="$(read_assets)"
 while IFS=$'\t' read -r id name size state digest; do
   [[ -n "$id" && -n "$name" ]] || continue
@@ -112,4 +118,4 @@ done <<< "$assets"
 actual="$(gh api --paginate "repos/$repo/releases/$release_id/assets?per_page=100" --jq '.[].name' | sort)"
 expected="$(printf '%s\n' "${files[@]}" | sort)"
 [[ "$actual" == "$expected" ]] || { echo "::error::Unexpected remaining release assets"; exit 1; }
-echo "Latest release verified: Mac $MAC_VERSION / Android $ANDROID_VERSION"
+echo "$channel release verified: Mac $MAC_VERSION / Android $ANDROID_VERSION"

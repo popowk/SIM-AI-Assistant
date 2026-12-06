@@ -1,6 +1,12 @@
 # SIM AI Assistant 维护与验收
 
-本文件统一维护当前版本的真机测试、Android 伴侣、签名升级与音频协议。普通用户下载安装请见 [发布页](https://github.com/popowk/SIM-AI-Assistant/releases/tag/dev-latest)。
+本文件统一维护当前版本的真机测试、Android 伴侣、签名升级与音频协议。普通用户下载安装请见 [发布页](https://github.com/popowk/SIM-AI-Assistant/releases/tag/stable-latest)。
+
+## 发布渠道
+
+- 正式版 `stable-latest` 默认启用；测试版 `dev-latest` 由用户勾选，设置持久化。国内代理仅切换下载主机，版本清单仍取对应渠道官方地址。关闭测试版不自动降级。
+- main 构建发布测试版；只有 `Resources/StableBuild.txt` 中明确审核的 build 与本次 build 匹配，才同时发布正式版。两渠道独立校验、上传与清理，不能删除另一渠道的资产。后续正式版发布须更新该文件和版本号。
+- 正式版表示稳定发布渠道，不表示已完成全部真机测试或 Apple Developer ID 签名、公证。
 
 ## 真机验收
 

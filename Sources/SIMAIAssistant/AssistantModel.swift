@@ -25,6 +25,15 @@ final class AssistantModel: ObservableObject {
     @Published var downloadSource = DownloadSource(rawValue: UserDefaults.standard.string(forKey: DownloadSource.preferenceKey) ?? "") ?? .official {
         didSet { UserDefaults.standard.set(downloadSource.rawValue, forKey: DownloadSource.preferenceKey) }
     }
+    @Published var updateChannel = UpdateChannel.selected(UserDefaults.standard.string(forKey: UpdateChannel.preferenceKey)) {
+        didSet {
+            UserDefaults.standard.set(updateChannel.rawValue, forKey: UpdateChannel.preferenceKey)
+            if !appUpdating {
+                appUpdateStatus = ""
+                appUpdateVersion = ""
+            }
+        }
+    }
     @Published var appUpdateStatus = ""
     @Published var appUpdateDownloadedBytes = 0
     @Published var appUpdateTotalBytes: Int?
