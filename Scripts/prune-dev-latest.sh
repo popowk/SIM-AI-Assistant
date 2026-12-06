@@ -5,8 +5,8 @@ repo="${GITHUB_REPOSITORY:?}"
 sha="${GITHUB_SHA:?}"
 channel="${SIMAI_RELEASE_TAG:-dev-latest}"
 case "$channel" in
-  dev-latest) release_flags=(--prerelease --latest=false); label="测试版" ;;
-  stable-latest) release_flags=(--prerelease=false --latest); label="正式版" ;;
+  dev-latest) prerelease=true; latest=false; label="测试版" ;;
+  stable-latest) prerelease=false; latest=true; label="正式版" ;;
   *) echo "Invalid release channel"; exit 1 ;;
 esac
 : "${GH_TOKEN:?}" "${MAC_VERSION:?}" "${ANDROID_VERSION:?}" "${MAC_PACKAGE:?}" "${ANDROID_PACKAGE:?}"
@@ -50,11 +50,17 @@ if [[ "$channel" == stable-latest ]]; then
   fi
 fi
 notes="$label · Mac v$MAC_VERSION · Android v${ANDROID_VERSION}。支持 USB ADB 与 Shizuku Wi-Fi。Apple Silicon，未经 Apple Developer ID 签名与公证。"
-if ! gh release view "$channel" >/dev/null 2>&1; then
-  gh release create "$channel" --target "$sha" --title "SIM AI Assistant v$MAC_VERSION · $label" --draft --notes "$notes"
-fi
+# Draft releases must be resolved by numeric ID, not public tag URLs.
 release_id="$(gh api --paginate "repos/$repo/releases?per_page=100" --jq ".[] | select(.tag_name == \"$channel\") | .id")"
+if [[ -z "$release_id" ]]; then
+  current_main || exit 0
+  release_id="$(gh api --method POST "repos/$repo/releases" \
+    -f tag_name="$channel" -f target_commitish="$sha" \
+    -f name="SIM AI Assistant v$MAC_VERSION · $label" -f body="$notes" \
+    -F draft=true -F prerelease="$prerelease" -f make_latest=false --jq '.id')"
+fi
 [[ "$release_id" =~ ^[0-9]+$ ]]
+[[ "$(gh api "repos/$repo/releases/$release_id" --jq '.tag_name')" == "$channel" ]]
 read_assets() {
   gh api --paginate "repos/$repo/releases/$release_id/assets?per_page=100" --jq '.[] | [.id,.name,.size,.state,(.digest // "-")] | @tsv'
 }
@@ -88,7 +94,24 @@ publish_files() {
   done
   if (( pending_count > 0 )); then
     current_main || { echo "Skip stale upload"; exit 0; }
-    gh release upload "$channel" "${pending[@]}" --clobber
+    local file obsolete
+    for file in "${pending[@]}"; do
+      current_main || { echo "Skip stale upload"; exit 0; }
+      name="$(basename "$file")"
+      [[ "$name" =~ ^[A-Za-z0-9_.-]+$ ]]
+      assets="$(read_assets)"
+      obsolete="$(printf '%s\n' "$assets" | awk -F '\t' -v n="$name" '$2==n {print $1}')"
+      if [[ -n "$obsolete" ]]; then
+        [[ "$obsolete" =~ ^[0-9]+$ ]]
+        gh api --method DELETE "repos/$repo/releases/assets/$obsolete"
+      fi
+      echo "Uploading to release ID $release_id: $name"
+      printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+        curl --config - --fail --silent --show-error --output /dev/null \
+          --request POST --header 'Content-Type: application/octet-stream' \
+          --data-binary "@$file" \
+          "https://uploads.github.com/repos/$repo/releases/$release_id/assets?name=$name"
+    done
   fi
   local attempt valid
   for attempt in 1 2 3; do
@@ -138,5 +161,10 @@ actual="$(gh api --paginate "repos/$repo/releases/$release_id/assets?per_page=10
 expected="$(printf '%s\n' "${files[@]}" | sort)"
 [[ "$actual" == "$expected" ]] || { echo "::error::Unexpected remaining release assets"; exit 1; }
 current_main || { echo "Skip stale publication"; exit 0; }
-gh release edit "$channel" --title "SIM AI Assistant v$MAC_VERSION · $label" --notes "$notes" "${release_flags[@]}" --draft=false
+gh api --method PATCH "repos/$repo/releases/$release_id" \
+  -f tag_name="$channel" -f target_commitish="$sha" \
+  -f name="SIM AI Assistant v$MAC_VERSION · $label" -f body="$notes" \
+  -F draft=false -F prerelease="$prerelease" -f make_latest="$latest" \
+  --jq '.html_url'
+[[ "$(gh api "repos/$repo/releases/tags/$channel" --jq '.id')" == "$release_id" ]]
 echo "$channel release verified: Mac $MAC_VERSION / Android $ANDROID_VERSION"

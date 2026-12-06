@@ -37,6 +37,7 @@ jobs:
           done
           bash Scripts/test-build-download.sh
           python3 Scripts/test-release-inventory.py
+          python3 Scripts/test-release-publish.py
 
       - name: Read package versions
         shell: bash
