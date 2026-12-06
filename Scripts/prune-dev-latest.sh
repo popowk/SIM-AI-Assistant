@@ -27,11 +27,33 @@ while IFS= read -r name; do
   [[ "$name" =~ ^SIMAI-file-[0-9a-f]{64}\.bin$ ]]
   files+=("$name")
 done <<< "$inventory"
+build="$(python3 -c 'import json; print(json.load(open("dist/SIMAI-update-manifest.json"))["build"])')"
+[[ "$build" =~ ^[1-9][0-9]{0,6}$ ]]
+# Do not replace an already published stable build with a different build
+# artifact under the same version. An explicit greater build is required.
+if [[ "$channel" == stable-latest ]]; then
+  releases="$(gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | select(.tag_name == "stable-latest" and .draft == false) | .assets[].name')"
+  previous=0
+  while IFS= read -r name; do
+    if [[ "$name" =~ ^SIMAI-update-build-([1-9][0-9]{0,6})\.json$ ]]; then
+      n="${BASH_REMATCH[1]}"
+      if (( n > previous )); then previous="$n"; fi
+    fi
+  done <<< "$releases"
+  if (( previous > build )); then
+    echo "::error::Stable promotion would downgrade the published channel"
+    exit 1
+  fi
+  if (( previous == build )); then
+    echo "Stable build $build already published; leaving it unchanged"
+    exit 0
+  fi
+fi
 notes="$label · Mac v$MAC_VERSION · Android v${ANDROID_VERSION}。支持 USB ADB 与 Shizuku Wi-Fi。Apple Silicon，未经 Apple Developer ID 签名与公证。"
 if ! gh release view "$channel" >/dev/null 2>&1; then
   gh release create "$channel" --target "$sha" --title "SIM AI Assistant v$MAC_VERSION · $label" --draft --notes "$notes"
 fi
-release_id="$(gh release view "$channel" --json databaseId --jq '.databaseId')"
+release_id="$(gh api --paginate "repos/$repo/releases?per_page=100" --jq ".[] | select(.tag_name == \"$channel\") | .id")"
 [[ "$release_id" =~ ^[0-9]+$ ]]
 read_assets() {
   gh api --paginate "repos/$repo/releases/$release_id/assets?per_page=100" --jq '.[] | [.id,.name,.size,.state,(.digest // "-")] | @tsv'
@@ -88,8 +110,6 @@ publish_files "${files[@]}"
   current_main || { echo "Skip stale manifest"; exit 0; }
   # The immutable per-build URL avoids stale cached redirects for the
   # rolling manifest. Keep the original name for older installed clients.
-  build="$(python3 -c 'import json; print(json.load(open("dist/SIMAI-update-manifest.json"))["build"])')"
-  [[ "$build" =~ ^[1-9][0-9]{0,6}$ ]]
   versioned="SIMAI-update-build-$build.json"
   cp "dist/$manifest" "dist/$versioned"
   publish_files "$versioned"
@@ -101,7 +121,6 @@ old_tag="$(git ls-remote --refs origin "refs/tags/$channel" | awk '{print $1}')"
 if [[ "$old_tag" != "$sha" ]]; then
   git push --force-with-lease="refs/tags/$channel:$old_tag" origin "$sha:refs/tags/$channel"
 fi
-gh release edit "$channel" --title "SIM AI Assistant v$MAC_VERSION · $label" --notes "$notes" "${release_flags[@]}" --draft=false
 assets="$(read_assets)"
 while IFS=$'\t' read -r id name size state digest; do
   [[ -n "$id" && -n "$name" ]] || continue
@@ -118,4 +137,6 @@ done <<< "$assets"
 actual="$(gh api --paginate "repos/$repo/releases/$release_id/assets?per_page=100" --jq '.[].name' | sort)"
 expected="$(printf '%s\n' "${files[@]}" | sort)"
 [[ "$actual" == "$expected" ]] || { echo "::error::Unexpected remaining release assets"; exit 1; }
+current_main || { echo "Skip stale publication"; exit 0; }
+gh release edit "$channel" --title "SIM AI Assistant v$MAC_VERSION · $label" --notes "$notes" "${release_flags[@]}" --draft=false
 echo "$channel release verified: Mac $MAC_VERSION / Android $ANDROID_VERSION"
