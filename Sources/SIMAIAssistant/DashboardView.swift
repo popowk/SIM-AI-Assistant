@@ -141,17 +141,21 @@ struct DashboardView: View {
                 Menu {
                     Button("检查更新") { model.updateApplication() }
                         .disabled(callBusy || model.appUpdating || !model.canInstallAppUpdate)
-                    Button("下载") { NSWorkspace.shared.open(model.downloadSource.releasePage) }
+                    Button("下载") { NSWorkspace.shared.open(model.downloadSource.releasePage(channel: model.updateChannel)) }
                     Divider()
                     Toggle("国内代理", isOn: Binding(
                         get: { model.downloadSource == .domestic },
                         set: { model.downloadSource = $0 ? .domestic : .official }
                     )).disabled(model.appUpdating || model.localModelDownloading)
+                    Toggle("测试版", isOn: Binding(
+                        get: { model.updateChannel == .testing },
+                        set: { model.updateChannel = $0 ? .testing : .stable }
+                    )).disabled(model.appUpdating)
                 } label: {
                     Label(model.appUpdating ? "更新中" : (model.appUpdateStatus == "已是当前发布版本" ? "最新版" : "更新"),
                           systemImage: model.appUpdateStatus == "已是当前发布版本" && !model.appUpdating
                               ? "checkmark.circle" : "arrow.down.circle")
-                }.fixedSize().help("更新与下载 · " + model.downloadSource.label)
+                }.fixedSize().help("更新与下载 · " + model.updateChannel.label + " · " + model.downloadSource.label)
                 Button {
                     model.smsSendStatus = ""
                     showSMSComposer = true

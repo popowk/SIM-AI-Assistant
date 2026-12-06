@@ -14,18 +14,32 @@ public struct DownloadAttemptOrder: Sendable {
     }
 }
 
+public enum UpdateChannel: String, CaseIterable, Sendable {
+    case stable, testing
+    public static let preferenceKey = "SIMAI_UPDATE_CHANNEL"
+    public static func selected(_ value: String?) -> Self { value.flatMap(Self.init(rawValue:)) ?? .stable }
+    public var tag: String { self == .stable ? "stable-latest" : "dev-latest" }
+    public var label: String { self == .stable ? "正式版" : "测试版" }
+    public var catalogURL: URL {
+        URL(string: "https://api.github.com/repos/popowk/SIM-AI-Assistant/releases/tags/" + tag)!
+    }
+}
+
 public enum DownloadSource: String, CaseIterable, Sendable {
     case official, domestic
 
     public var label: String { self == .domestic ? "国内代理" : "官方源" }
     public static let preferenceKey = "SIMAI_DOWNLOAD_SOURCE"
-    public static let officialReleasePage = URL(string: "https://github.com/popowk/SIM-AI-Assistant/releases/tag/dev-latest")!
-    public static let domesticReleasePage = URL(string: "https://git.wksite.cn/popowk/SIM-AI-Assistant/releases/tag/dev-latest")!
-    public var releasePage: URL { self == .domestic ? Self.domesticReleasePage : Self.officialReleasePage }
-    public static let officialAssetBase = URL(string: "https://github.com/popowk/SIM-AI-Assistant/releases/download/dev-latest/")!
-    public static let domesticAssetBase = URL(string: "https://git.wksite.cn/popowk/SIM-AI-Assistant/releases/download/dev-latest/")!
-    public var assetBases: [URL] {
-        self == .domestic ? [Self.domesticAssetBase, Self.officialAssetBase] : [Self.officialAssetBase]
+    private var host: String { self == .domestic ? "git.wksite.cn" : "github.com" }
+    public func releasePage(channel: UpdateChannel = .stable) -> URL {
+        URL(string: "https://" + host + "/popowk/SIM-AI-Assistant/releases/tag/" + channel.tag)!
+    }
+    public func assetBase(channel: UpdateChannel = .stable) -> URL {
+        URL(string: "https://" + host + "/popowk/SIM-AI-Assistant/releases/download/" + channel.tag + "/")!
+    }
+    public func assetBases(channel: UpdateChannel = .stable) -> [URL] {
+        self == .domestic ? [assetBase(channel: channel), DownloadSource.official.assetBase(channel: channel)] :
+            [assetBase(channel: channel)]
     }
     public var modelHosts: [String] {
         self == .domestic ? ["hf-mirror.com", "huggingface.co"] : ["huggingface.co"]

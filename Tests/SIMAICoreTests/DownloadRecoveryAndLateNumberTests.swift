@@ -4,7 +4,7 @@ import XCTest
 
 final class DownloadRecoveryAndLateNumberTests: XCTestCase {
     func testVerifiedFallbackIsPreferredOnlyWithinOperation() {
-        let bases = DownloadSource.domestic.assetBases
+        let bases = DownloadSource.domestic.assetBases()
         var order = DownloadAttemptOrder(bases)
         XCTAssertEqual(order.endpoints, bases)
         order.verified(bases[1])

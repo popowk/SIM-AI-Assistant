@@ -48,13 +48,14 @@ extension AssistantModel {
         appUpdateDownloadedBytes = 0
         appUpdateTotalBytes = nil
         let source = downloadSource
+        let channel = updateChannel
         appUpdateTask = Task { [weak self] in
             defer {
                 self?.appUpdating = false
                 self?.appUpdateTask = nil
             }
             do {
-                let prepared = try await IncrementalAppUpdater.prepare(source: source) { [weak self] progress in
+                let prepared = try await IncrementalAppUpdater.prepare(source: source, channel: channel) { [weak self] progress in
                     await MainActor.run { [weak self] in
                         guard let self, self.appUpdateTask?.isCancelled == false else { return }
                         self.appUpdateVersion = progress.version
@@ -148,6 +149,8 @@ extension AssistantModel {
                 guard let self else { return }
                 if Task.isCancelled {
                     if !self.appUpdateStatus.contains("取消") { self.appUpdateStatus = "已取消更新准备" }
+                } else if case AppUpdateFailure.installedNewer = error as? AppUpdateFailure ?? .network {
+                    self.appUpdateStatus = AppUpdateFailure.installedNewer.message
                 } else {
                     self.appUpdateStatus = "更新未安装：" + ((error as? AppUpdateFailure)?.message ?? "下载或校验失败，请稍后重试")
                 }

@@ -163,10 +163,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: bash Scripts/prune-dev-latest.sh
+        run: |
+          set -euo pipefail
+          SIMAI_RELEASE_TAG=dev-latest bash Scripts/prune-dev-latest.sh
+          # Explicit promotion: only a reviewed matching build may change stable.
+          build="$(python3 -c 'import json; print(json.load(open("dist/SIMAI-update-manifest.json"))["build"])')"
+          stable="$(cat Resources/StableBuild.txt)"
+          [[ "$stable" =~ ^[1-9][0-9]{0,6}$ ]]
+          if [[ "$build" == "$stable" ]]; then
+            SIMAI_RELEASE_TAG=stable-latest bash Scripts/prune-dev-latest.sh
+          fi
 
   prune-branches:
     name: Clean merged branches
+    needs: build
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
