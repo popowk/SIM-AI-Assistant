@@ -167,6 +167,7 @@ jobs:
 
   prune-branches:
     name: Clean merged branches
+    needs: build
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
