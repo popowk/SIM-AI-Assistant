@@ -13,7 +13,7 @@ extension AssistantModel {
         !localModelDownloading && !phoneDiagnosticsCollecting && !webhookSyncBusy &&
         !wifiTrustImporting && !shizukuLaunching && !incomingVoicePending && !incomingPreflightRunning &&
         pendingCaptureFinalizations == 0 && !recordingRecoveryBusy &&
-        !webhookDrainBusy && !updateBackupMaintenanceBusy && !recordingMaintenanceBusy &&
+        !webhookDrainBusy && !healthAlertBusy && !updateBackupMaintenanceBusy && !recordingMaintenanceBusy &&
         livePhoneState != "RINGING" && livePhoneState != "OFFHOOK"
     }
 
@@ -40,10 +40,34 @@ extension AssistantModel {
             snapshotAge: lastAdvancingPhoneObservation.map { Date().timeIntervalSince($0) })
     }
 
-    func updateApplication() {
+    func setAutomaticUpdateMode(_ mode: AutomaticUpdatePolicy) {
+        guard !appUpdating, automaticUpdateMode != mode else { return }
+        automaticUpdateMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: AutomaticUpdatePolicy.preferenceKey)
+        nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.startupDelay)
+    }
+
+    func checkAutomaticUpdateIfNeeded() {
+        let freshIdle = liveSyncEnabled && livePhoneState == "IDLE" &&
+            phoneConnectedForAppUpdate && canReplaceApplicationNow
+        guard automaticUpdateMode.shouldRun(
+            due: Date() >= nextAutomaticUpdateCheck,
+            busy: appUpdating || !canInstallAppUpdate,
+            freshIdle: freshIdle) else { return }
+        updateApplication(checkOnly: automaticUpdateMode == .check, automatic: true)
+    }
+
+    func updateApplication(checkOnly: Bool = false, automatic: Bool = false) {
         guard !appUpdating, canInstallAppUpdate else { return }
+        if automatic {
+            guard automaticUpdateMode != .off,
+                  checkOnly || (automaticUpdateMode == .install && liveSyncEnabled &&
+                                livePhoneState == "IDLE" && canReplaceApplicationNow) else { return }
+        }
+        nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.retryInterval)
         appUpdating = true
         appUpdateVersion = ""
+        availableAppUpdate = false
         appUpdateStatus = "正在检查发行版本…"
         appUpdateDownloadedBytes = 0
         appUpdateTotalBytes = nil
@@ -55,6 +79,17 @@ extension AssistantModel {
                 self?.appUpdateTask = nil
             }
             do {
+                if checkOnly {
+                    let available = try await IncrementalAppUpdater.checkAvailable(channel: channel)
+                    try Task.checkCancellation()
+                    guard let self, self.updateChannel == channel else { return }
+                    self.nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.successInterval)
+                    self.availableAppUpdate = available != nil
+                    self.appUpdateVersion = available ?? ""
+                    self.appUpdateStatus = available != nil ? "发现新版本" :
+                        (automatic ? "" : "已是当前发布版本")
+                    return
+                }
                 let prepared = try await IncrementalAppUpdater.prepare(source: source, channel: channel) { [weak self] progress in
                     await MainActor.run { [weak self] in
                         guard let self, self.appUpdateTask?.isCancelled == false else { return }
@@ -71,7 +106,8 @@ extension AssistantModel {
                 guard let prepared else {
                     try Task.checkCancellation()
                     self.appUpdateVersion = "v\(self.version) (Build \(self.buildNumber))"
-                    self.appUpdateStatus = "已是当前发布版本"
+                    self.appUpdateStatus = automatic ? "" : "已是当前发布版本"
+                    self.nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.successInterval)
                     return
                 }
                 var scheduled = false
@@ -131,7 +167,9 @@ extension AssistantModel {
                     }
                 }
                 try Task.checkCancellation()
-                guard self.canReplaceApplicationNow else {
+                guard self.canReplaceApplicationNow,
+                      !automatic || (self.automaticUpdateMode == .install && self.liveSyncEnabled &&
+                                     self.livePhoneState == "IDLE" && self.phoneConnectedForAppUpdate) else {
                     self.appUpdateStatus = "当前接待或连接状态不允许重启，未安装更新"
                     return
                 }
@@ -148,9 +186,14 @@ extension AssistantModel {
             } catch {
                 guard let self else { return }
                 if Task.isCancelled {
-                    if !self.appUpdateStatus.contains("取消") { self.appUpdateStatus = "已取消更新准备" }
+                    self.nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.cancellationInterval)
+                    if automatic { self.appUpdateStatus = "" }
+                    else if !self.appUpdateStatus.contains("取消") { self.appUpdateStatus = "已取消更新准备" }
                 } else if case AppUpdateFailure.installedNewer = error as? AppUpdateFailure ?? .network {
-                    self.appUpdateStatus = AppUpdateFailure.installedNewer.message
+                    self.nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.successInterval)
+                    self.appUpdateStatus = automatic ? "" : AppUpdateFailure.installedNewer.message
+                } else if automatic && checkOnly {
+                    self.appUpdateStatus = ""
                 } else {
                     self.appUpdateStatus = "更新未安装：" + ((error as? AppUpdateFailure)?.message ?? "下载或校验失败，请稍后重试")
                 }

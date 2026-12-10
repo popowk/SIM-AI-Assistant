@@ -31,10 +31,12 @@ extension AssistantModel {
                 self.expirePendingWebhookRestore()
                 if Date() >= self.nextIdleMaintenanceAt {
                     self.nextIdleMaintenanceAt = Date().addingTimeInterval(5)
+                    self.checkHealthAlerts()
                     self.drainCallWebhookIfNeeded()
                     self.maintainRecordingsIfNeeded()
                     self.maintainLogsIfNeeded()
                     self.maintainUpdateBackupsIfNeeded()
+                    self.checkAutomaticUpdateIfNeeded()
                 }
                 self.checkIdleOwnedVoiceCleanup()
             }
@@ -293,6 +295,7 @@ extension AssistantModel {
             }
             if wifiPairStatus != pairStatus { wifiPairStatus = pairStatus }
         }
+        observeCallHistory(snapshot, events: received)
         reactToAutomaticCallState(snapshot.state)
         if source == "WIFI_DIRECT" { tryPendingWebhookRestore() }
         let transportHealth = source == "WIFI_DIRECT" ? "Shizuku Wi-Fi 模式不使用 ADB" : "ADB 已授权"

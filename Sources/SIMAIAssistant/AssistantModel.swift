@@ -22,6 +22,9 @@ final class AssistantModel: ObservableObject {
     @Published var smsSendStatus = ""
     @Published var appUpdating = false
     @Published var appUpdateVersion = ""
+    @Published var availableAppUpdate = false
+    @Published var automaticUpdateMode = AutomaticUpdatePolicy.selected(UserDefaults.standard.string(forKey: AutomaticUpdatePolicy.preferenceKey))
+    var nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.startupDelay)
     @Published var downloadSource = DownloadSource(rawValue: UserDefaults.standard.string(forKey: DownloadSource.preferenceKey) ?? "") ?? .official {
         didSet { UserDefaults.standard.set(downloadSource.rawValue, forKey: DownloadSource.preferenceKey) }
     }
@@ -31,6 +34,8 @@ final class AssistantModel: ObservableObject {
             if !appUpdating {
                 appUpdateStatus = ""
                 appUpdateVersion = ""
+                availableAppUpdate = false
+                nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.startupDelay)
             }
         }
     }
@@ -568,6 +573,23 @@ final class AssistantModel: ObservableObject {
     // Hand-answered calls may still route PCM, but may NEVER gain the
     // automatic-hangup authority reserved for acknowledged AI answers.
     var currentCallerNumber: String?
+    @Published var receptionRules: ReceptionRules = {
+        guard let data = UserDefaults.standard.data(forKey: "SIMAI_RECEPTION_RULES") else { return ReceptionRules() }
+        if let rules = try? JSONDecoder().decode(ReceptionRules.self, from: data), rules.isValid { return rules }
+        // Damaged persisted restrictions must not silently become unrestricted.
+        var blocked = ReceptionRules()
+        blocked.whitelistOnly = true
+        return blocked
+    }()
+    @Published var callHistoryEnabled = UserDefaults.standard.bool(forKey: "SIMAI_CALL_HISTORY")
+    @Published var observedCalls: [ObservedCall] = []
+    @Published var callHistoryError = ""
+    @Published var healthAlertsEnabled = UserDefaults.standard.bool(forKey: "SIMAI_HEALTH_ALERTS")
+    @Published var healthAlertStatus = ""
+    var healthAlertPolicy = HealthAlertPolicy()
+    var healthAlertBusy = false
+    var callHistoryLoaded = false
+    var callHistoryTracker = ObservedCallTracker()
     weak var currentCallArchive: LocalCallCapture?
     var observedRingingSession = ""
     var observedRingingSequence = 0
@@ -1281,6 +1303,17 @@ final class AssistantModel: ObservableObject {
         // engine or answer again due to a delayed callback from this call.
         if state == "IDLE" { userStoppedReceptionForCall = false }
         else if userStoppedReceptionForCall { return }
+        if state == "RINGING", autoCallEnabled, !automaticAnswerRequested, !answerCallBusy,
+           !automaticReceptionAllowed() {
+            // Do not start an AI engine for an excluded ring. A pending
+            // preflight can be stopped; never issue a reject/hangup command.
+            if incomingVoicePending || autoStartedWebVoiceForRing {
+                stopReceptionForCurrentCall()
+                _ = automaticReceptionAllowed()
+            }
+            previousObservedPhoneState = state
+            return
+        }
         if localFallbackForCurrentRing {
             reactToLocalReception(state)
             if state == "IDLE" {
