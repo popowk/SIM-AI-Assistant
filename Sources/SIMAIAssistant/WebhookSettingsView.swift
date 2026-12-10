@@ -44,6 +44,13 @@ struct WebhookSettingsView: View {
             }
 
             Toggle("自动转发手机新短信（含验证码）", isOn: $model.webhookForwardEnabled)
+            Toggle("运行异常通知", isOn: Binding(get: { model.healthAlertsEnabled }, set: {
+                model.setHealthAlertsEnabled($0)
+            })).disabled(!model.webhookSavedOnMac || callBusy || model.appUpdating)
+                .help("自动接待启用时，连接、Shizuku、音频或本地引擎持续异常后通知；恢复时通知。不含号码或录音。")
+            if model.healthAlertsEnabled && !model.healthAlertStatus.isEmpty {
+                Text(model.healthAlertStatus).font(.caption).foregroundStyle(.secondary)
+            }
 
             HStack {
                 Button("保存并同步") { model.saveWebhookSettings() }

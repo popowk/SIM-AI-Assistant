@@ -17,7 +17,7 @@ struct SIMAIApp: App {
     @StateObject private var model = AssistantModel()
 
     var body: some Scene {
-        MenuBarExtra("SIM AI", systemImage: "phone.connection") {
+        MenuBarExtra("SIM AI", systemImage: model.menuPhoneSymbol) {
             MenuBarCommands().environmentObject(model)
         }
         Window("SIM AI Assistant", id: "dashboard") {
@@ -32,6 +32,7 @@ private struct MenuBarCommands: View {
     @EnvironmentObject private var model: AssistantModel
 
     var body: some View {
+        Text(model.menuPhoneStatus)
         Button("打开主界面") {
             NSApp.activate(ignoringOtherApps: true)
             openWindow(id: "dashboard")

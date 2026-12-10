@@ -13,7 +13,7 @@ extension AssistantModel {
         !localModelDownloading && !phoneDiagnosticsCollecting && !webhookSyncBusy &&
         !wifiTrustImporting && !shizukuLaunching && !incomingVoicePending && !incomingPreflightRunning &&
         pendingCaptureFinalizations == 0 && !recordingRecoveryBusy &&
-        !webhookDrainBusy && !updateBackupMaintenanceBusy && !recordingMaintenanceBusy &&
+        !webhookDrainBusy && !healthAlertBusy && !updateBackupMaintenanceBusy && !recordingMaintenanceBusy &&
         livePhoneState != "RINGING" && livePhoneState != "OFFHOOK"
     }
 

@@ -31,6 +31,7 @@ extension AssistantModel {
                 self.expirePendingWebhookRestore()
                 if Date() >= self.nextIdleMaintenanceAt {
                     self.nextIdleMaintenanceAt = Date().addingTimeInterval(5)
+                    self.checkHealthAlerts()
                     self.drainCallWebhookIfNeeded()
                     self.maintainRecordingsIfNeeded()
                     self.maintainLogsIfNeeded()

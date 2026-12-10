@@ -569,15 +569,20 @@ final class AssistantModel: ObservableObject {
     // automatic-hangup authority reserved for acknowledged AI answers.
     var currentCallerNumber: String?
     @Published var receptionRules: ReceptionRules = {
-        guard let data = UserDefaults.standard.data(forKey: "SIMAI_RECEPTION_RULES"),
-              let rules = try? JSONDecoder().decode(ReceptionRules.self, from: data), rules.isValid else {
-            return ReceptionRules()
-        }
-        return rules
+        guard let data = UserDefaults.standard.data(forKey: "SIMAI_RECEPTION_RULES") else { return ReceptionRules() }
+        if let rules = try? JSONDecoder().decode(ReceptionRules.self, from: data), rules.isValid { return rules }
+        // Damaged persisted restrictions must not silently become unrestricted.
+        var blocked = ReceptionRules()
+        blocked.whitelistOnly = true
+        return blocked
     }()
     @Published var callHistoryEnabled = UserDefaults.standard.bool(forKey: "SIMAI_CALL_HISTORY")
     @Published var observedCalls: [ObservedCall] = []
     @Published var callHistoryError = ""
+    @Published var healthAlertsEnabled = UserDefaults.standard.bool(forKey: "SIMAI_HEALTH_ALERTS")
+    @Published var healthAlertStatus = ""
+    var healthAlertPolicy = HealthAlertPolicy()
+    var healthAlertBusy = false
     var callHistoryLoaded = false
     var callHistoryTracker = ObservedCallTracker()
     weak var currentCallArchive: LocalCallCapture?
