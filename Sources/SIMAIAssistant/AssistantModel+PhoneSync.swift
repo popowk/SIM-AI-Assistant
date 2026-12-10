@@ -36,6 +36,7 @@ extension AssistantModel {
                     self.maintainRecordingsIfNeeded()
                     self.maintainLogsIfNeeded()
                     self.maintainUpdateBackupsIfNeeded()
+                    self.checkAutomaticUpdateIfNeeded()
                 }
                 self.checkIdleOwnedVoiceCleanup()
             }

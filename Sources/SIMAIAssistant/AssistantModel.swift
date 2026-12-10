@@ -22,6 +22,9 @@ final class AssistantModel: ObservableObject {
     @Published var smsSendStatus = ""
     @Published var appUpdating = false
     @Published var appUpdateVersion = ""
+    @Published var availableAppUpdate = false
+    @Published var automaticUpdateMode = AutomaticUpdatePolicy.selected(UserDefaults.standard.string(forKey: AutomaticUpdatePolicy.preferenceKey))
+    var nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.startupDelay)
     @Published var downloadSource = DownloadSource(rawValue: UserDefaults.standard.string(forKey: DownloadSource.preferenceKey) ?? "") ?? .official {
         didSet { UserDefaults.standard.set(downloadSource.rawValue, forKey: DownloadSource.preferenceKey) }
     }
@@ -31,6 +34,8 @@ final class AssistantModel: ObservableObject {
             if !appUpdating {
                 appUpdateStatus = ""
                 appUpdateVersion = ""
+                availableAppUpdate = false
+                nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.startupDelay)
             }
         }
     }

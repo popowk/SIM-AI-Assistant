@@ -143,8 +143,12 @@ struct DashboardView: View {
                     .accessibilityLabel("客户端版本 \(model.version)，Build \(model.buildNumber)")
                 Spacer()
                 Menu {
-                    Button("检查更新") { model.updateApplication() }
+                    Button("检查更新") { model.updateApplication(checkOnly: true) }
                         .disabled(callBusy || model.appUpdating || !model.canInstallAppUpdate)
+                    if model.availableAppUpdate {
+                        Button("安装更新") { model.updateApplication() }
+                            .disabled(callBusy || model.appUpdating || !model.canInstallAppUpdate)
+                    }
                     Button("下载") { NSWorkspace.shared.open(model.downloadSource.releasePage(channel: model.updateChannel)) }
                     Divider()
                     Toggle("国内代理", isOn: Binding(
@@ -155,8 +159,18 @@ struct DashboardView: View {
                         get: { model.updateChannel == .testing },
                         set: { model.updateChannel = $0 ? .testing : .stable }
                     )).disabled(model.appUpdating)
+                    Divider()
+                    Toggle("自动检查", isOn: Binding(
+                        get: { model.automaticUpdateMode != .off },
+                        set: { model.setAutomaticUpdateMode($0 ? .check : .off) }
+                    )).disabled(model.appUpdating)
+                    Toggle("自动安装", isOn: Binding(
+                        get: { model.automaticUpdateMode == .install },
+                        set: { model.setAutomaticUpdateMode($0 ? .install : .check) }
+                    )).disabled(model.appUpdating)
+                        .help("仅手机连接正常且空闲时自动安装，来电优先；安装后重启 Mac 应用。")
                 } label: {
-                    Label(model.appUpdating ? "更新中" : (model.appUpdateStatus == "已是当前发布版本" ? "最新版" : "更新"),
+                    Label(model.appUpdating ? "更新中" : (model.availableAppUpdate ? "有更新" : (model.appUpdateStatus == "已是当前发布版本" ? "最新版" : "更新")),
                           systemImage: model.appUpdateStatus == "已是当前发布版本" && !model.appUpdating
                               ? "checkmark.circle" : "arrow.down.circle")
                 }.fixedSize().help("更新与下载 · " + model.updateChannel.label + " · " + model.downloadSource.label)

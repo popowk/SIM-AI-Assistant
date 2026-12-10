@@ -196,6 +196,16 @@ enum IncrementalAppUpdater {
         throw lastError
     }
 
+    /// A metadata-only check; no bundle workspace, payload or restart.
+    static func checkAvailable(channel: UpdateChannel) async throws -> String? {
+        guard Bundle.main.bundleIdentifier == "com.simai.assistant",
+              let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+              let current = Int(build), current > 0 else { throw AppUpdateFailure.invalidInstall }
+        guard let manifest = try await latestManifest(current: current, channel: channel) else { return nil }
+        try Task.checkCancellation()
+        return "v\(manifest.version) (Build \(manifest.build))"
+    }
+
     struct Progress: Sendable {
         var version: String = ""
         var totalBytes: Int?
