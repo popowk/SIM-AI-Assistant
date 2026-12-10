@@ -21,6 +21,7 @@ struct DashboardView: View {
     @State private var showAudioSettings = false
     @State private var showPhoneMaintenance = false
     @State private var showReceptionSettings = false
+    @State private var showReceptionRules = false
     @State private var confirmPreauthorizedCapture = false
 
     private var callBusy: Bool {
@@ -111,6 +112,9 @@ struct DashboardView: View {
         }
         .sheet(isPresented: $showSMSComposer) {
             SMSComposerView().environmentObject(model)
+        }
+        .sheet(isPresented: $showReceptionRules) {
+            ReceptionRulesView(rules: model.receptionRules).environmentObject(model)
         }
         .sheet(isPresented: $showCallRecords) {
             CallRecordingsView()
@@ -220,6 +224,9 @@ struct DashboardView: View {
                     set: { model.setAutoCallEnabled($0) }
                 ))
             }
+            Button("接待规则") { showReceptionRules = true }
+                .disabled(callBusy || model.appUpdating)
+                .help("黑名单、白名单及定时接待")
             if model.localReceptionEnabled || model.localFallbackEnabled {
                 Picker(model.localReceptionEnabled ? "静默挂机" : "本地备用静默挂机", selection: $model.silenceHangupSeconds) {
                     Text("关闭").tag(0)

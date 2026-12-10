@@ -11,6 +11,7 @@ struct CallRecordingsView: View {
     @EnvironmentObject private var model: AssistantModel
     @Environment(\.dismiss) private var dismiss
     @State private var records: [Record] = []
+    @State private var historyTab = false
     @State private var selected: String?
     @State private var search = ""
     @State private var transcript = ""
@@ -69,6 +70,7 @@ struct CallRecordingsView: View {
                     loadTranscript()
                 }
             }
+            .onChange(of: historyTab) { _ in stop() }
             .onChange(of: channel) { _ in stop() }
             .onChange(of: callActive) { active in if active { stop() } }
             .onReceive(tick) { _ in if playing && player?.isPlaying != true { stop() } }
@@ -77,11 +79,19 @@ struct CallRecordingsView: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
-            if !recoverable.isEmpty { recoveryPanel }
-            TextField("搜索号码、时间或编号", text: $search)
-            recordList
-            detailPanel
-            retentionPicker
+            Picker("记录", selection: $historyTab) {
+                Text("录音").tag(false)
+                Text("来电与统计").tag(true)
+            }.pickerStyle(.segmented).labelsHidden()
+            if historyTab {
+                ObservedCallsView()
+            } else {
+                if !recoverable.isEmpty { recoveryPanel }
+                TextField("搜索号码、时间或编号", text: $search)
+                recordList
+                detailPanel
+                retentionPicker
+            }
         }
         .padding(8)
         .frame(width: 390, height: 560)

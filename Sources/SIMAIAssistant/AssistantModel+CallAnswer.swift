@@ -38,6 +38,7 @@ extension AssistantModel {
         guard !answerCallBusy && !adbInstalling, livePhoneState == "RINGING",
               !bridgeCursor.session.isEmpty, bridgeCursor.lastSequence > 0 else { return }
         if automatic {
+            guard autoCallEnabled, automaticReceptionAllowed() else { return }
             let engineReady = (localReceptionEnabled || localFallbackForCurrentRing)
                 ? (localSpeechApproved && localReceptionReady && localReceptionEngine?.isReady == true &&
                    localRingSession == bridgeCursor.session && localRingSequence == bridgeCursor.lastSequence)
@@ -83,6 +84,10 @@ extension AssistantModel {
             guard self.isCurrentAnswerRequest(requestID, session: expectedRingSession,
                 sequence: expectedRingSequence) else { return }
 
+            if automatic && (!self.autoCallEnabled || !self.automaticReceptionAllowed()) {
+                self.automaticAnswerRequested = false
+                return
+            }
             if self.useShizukuWiFi {
                 guard let transport = self.shizukuTransport,
                       self.bridgeCursor.session == expectedRingSession,

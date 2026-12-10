@@ -175,6 +175,11 @@ extension AssistantModel {
 
     func localReceptionBlock(requireAutoAnswer: Bool) -> String? {
         if requireAutoAnswer && !autoCallEnabled { return "AUTO_DISABLED" }
+        // Rule evaluation is only for a new automatic ring, never for
+        // an already-connected call or a manual answer.
+        if requireAutoAnswer && livePhoneState == "RINGING" && !automaticReceptionAllowed() {
+            return "AUTO_DISABLED"
+        }
         if !localSpeechApproved { return "SPEECH_REVIEW_REQUIRED" }
         if !localReceptionReady || localReceptionEngine?.isReady != true { return "MODEL_NOT_READY" }
         if adbInstalling { return "PHONE_BUSY" }

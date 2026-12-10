@@ -568,6 +568,18 @@ final class AssistantModel: ObservableObject {
     // Hand-answered calls may still route PCM, but may NEVER gain the
     // automatic-hangup authority reserved for acknowledged AI answers.
     var currentCallerNumber: String?
+    @Published var receptionRules: ReceptionRules = {
+        guard let data = UserDefaults.standard.data(forKey: "SIMAI_RECEPTION_RULES"),
+              let rules = try? JSONDecoder().decode(ReceptionRules.self, from: data), rules.isValid else {
+            return ReceptionRules()
+        }
+        return rules
+    }()
+    @Published var callHistoryEnabled = UserDefaults.standard.bool(forKey: "SIMAI_CALL_HISTORY")
+    @Published var observedCalls: [ObservedCall] = []
+    @Published var callHistoryError = ""
+    var callHistoryLoaded = false
+    var callHistoryTracker = ObservedCallTracker()
     weak var currentCallArchive: LocalCallCapture?
     var observedRingingSession = ""
     var observedRingingSequence = 0
@@ -1281,6 +1293,17 @@ final class AssistantModel: ObservableObject {
         // engine or answer again due to a delayed callback from this call.
         if state == "IDLE" { userStoppedReceptionForCall = false }
         else if userStoppedReceptionForCall { return }
+        if state == "RINGING", autoCallEnabled, !automaticAnswerRequested, !answerCallBusy,
+           !automaticReceptionAllowed() {
+            // Do not start an AI engine for an excluded ring. A pending
+            // preflight can be stopped; never issue a reject/hangup command.
+            if incomingVoicePending || autoStartedWebVoiceForRing {
+                stopReceptionForCurrentCall()
+                _ = automaticReceptionAllowed()
+            }
+            previousObservedPhoneState = state
+            return
+        }
         if localFallbackForCurrentRing {
             reactToLocalReception(state)
             if state == "IDLE" {
