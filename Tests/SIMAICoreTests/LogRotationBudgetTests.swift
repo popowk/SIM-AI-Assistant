@@ -19,6 +19,15 @@ final class LogRotationBudgetTests: XCTestCase {
         XCTAssertEqual(try store.readRecent().map(\.message), ["first deferred write"])
     }
 
+    func testDeferredDirectoryFailureIsReportedOnAppendInsteadOfInitializationCrash() throws {
+        let blocker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: blocker) }
+        try Data("not a directory".utf8).write(to: blocker)
+
+        let store = LogStore(deferredDirectory: blocker.appendingPathComponent("logs"))
+        XCTAssertThrowsError(try store.append(event("write should fail safely")))
+    }
+
     func testAppendRespectsConfiguredByteCap() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
