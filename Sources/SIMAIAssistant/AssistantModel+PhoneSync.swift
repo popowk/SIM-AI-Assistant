@@ -86,7 +86,7 @@ extension AssistantModel {
                 shizukuAudioReady = false
                 isShizukuReady = false
                 connectionTransport = "DISCONNECTED"
-                nextWiFiDiscoveryAttempt = .distantPast
+                nextWiFiDiscoveryAttempt = 0
             }
             livePhoneState = "未连接"
             liveBridgeStatus = "Mac 唤醒，正在自动检测并恢复来电状态……"
@@ -583,14 +583,19 @@ extension AssistantModel {
         guard useShizukuWiFi, liveSyncEnabled, !liveVoiceActive, !liveVoiceStarting,
               !answerCallBusy, !bridgeBusy, !adbInstalling,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
-        guard let credentials = wifiCredentials else { return }
-        guard !wifiDirectActive, Date() >= nextWiFiDiscoveryAttempt else { return }
-        if let ip = WiFiDiscoveryCandidate.nextHost(trustedPin: credentials.pin, current: wifiHost,
-                failed: consecutivePollFailures >= 2, candidates: wifiDiscovery.candidates) {
-            nextWiFiDiscoveryAttempt = Date().addingTimeInterval(5)
+        guard !wifiDirectActive else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let credentials = wifiCredentials, now >= nextWiFiDiscoveryAttempt,
+           let ip = WiFiDiscoveryCandidate.nextHost(trustedPin: credentials.pin, current: wifiHost,
+                failed: consecutivePollFailures >= 1, candidates: wifiDiscovery.candidates) {
+            nextWiFiDiscoveryAttempt = now + 5
             wifiHost = ip
-            wifiPairStatus = "已发现信任手机，正在验证加密连接"
+            wifiPairStatus = "已发现信任手机的新地址，正在验证加密连接"
+            // The existing wifiHost observer invalidates only the old transport.
+            // Keep the certificate, bearer credential and call-event cursor.
+            return
         }
+        wifiDiscovery.refreshWhileDisconnected()
     }
 
     func launchShizukuOnPhone() {

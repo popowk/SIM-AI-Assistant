@@ -74,7 +74,7 @@ final class AssistantModel: ObservableObject {
     @Published private(set) var wifiPairingCode = ""
     private var wifiPairingTask: Task<Void, Never>?
     private var nextUSBTrustAttempt = Date.distantPast
-    var nextWiFiDiscoveryAttempt = Date.distantPast
+    var nextWiFiDiscoveryAttempt: TimeInterval = 0
     var wifiTrustGeneration = 0
     var wifiCredentials = ShizukuWiFiCredentials.load()
     var shizukuTransport: ShizukuWiFiTransport? {
@@ -98,7 +98,7 @@ final class AssistantModel: ObservableObject {
         apkInstallStatus = ""
         wifiTrustGeneration += 1
         nextUSBTrustAttempt = .distantPast
-        nextWiFiDiscoveryAttempt = .distantPast
+        nextWiFiDiscoveryAttempt = 0
         consecutivePollFailures = 0
         UserDefaults.standard.set(wifi, forKey: "SIMAI_SHIZUKU_WIFI_MODE")
         if !wifi { autoInspectADBIfNeeded(force: true) }
@@ -119,7 +119,7 @@ final class AssistantModel: ObservableObject {
         wifiHost = ""
         livePhoneState = "未连接"; connectionTransport = "DISCONNECTED"
         nextUSBTrustAttempt = .distantPast
-        nextWiFiDiscoveryAttempt = .distantPast
+        nextWiFiDiscoveryAttempt = 0
         consecutivePollFailures = 0
         wifiPairStatus = "请在手机 Companion 点击配对 Mac"
         resetBridgeRetry()
