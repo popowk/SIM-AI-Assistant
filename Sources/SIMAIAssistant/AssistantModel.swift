@@ -10,6 +10,7 @@ import SIMAICore
 @MainActor
 final class AssistantModel: ObservableObject {
     @Published var audio = AudioSnapshot()
+    @Published var monitorOutputDevices: [AudioDeviceSnapshot] = []
     @Published var events: [DiagnosticEvent] = []
     @Published var probeStatus = "尚未测试"
     @Published var adbStatus = "未检测 ADB"

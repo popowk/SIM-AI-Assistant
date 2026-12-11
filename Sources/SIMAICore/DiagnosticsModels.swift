@@ -67,7 +67,7 @@ public struct SystemSnapshot: Codable, Sendable {
     }
 }
 
-public struct AudioDeviceSnapshot: Codable, Identifiable, Sendable {
+public struct AudioDeviceSnapshot: Codable, Identifiable, Equatable, Sendable {
     public var id: String
     public var displayName: String
     public var sampleRate: Double?
@@ -81,7 +81,7 @@ public struct AudioDeviceSnapshot: Codable, Identifiable, Sendable {
     }
 }
 
-public struct AudioSnapshot: Codable, Sendable {
+public struct AudioSnapshot: Codable, Equatable, Sendable {
     public var devices: [AudioDeviceSnapshot]
     public var microphonePermission: String
     public var lastProbePeak: Double?
@@ -91,6 +91,19 @@ public struct AudioSnapshot: Codable, Sendable {
         self.devices = devices; self.microphonePermission = microphonePermission
         self.lastProbePeak = lastProbePeak; self.blackHoleDetected = blackHoleDetected
     }
+    /// Keep the last probe only for the same authorized default input.
+    public func preservingProbe(from previous: AudioSnapshot) -> AudioSnapshot {
+        var result = self
+        if microphonePermission == "已授权", previous.microphonePermission == microphonePermission,
+           let input = devices.first(where: { $0.isDefaultInput }),
+           let oldInput = previous.devices.first(where: { $0.isDefaultInput }),
+           input.id == oldInput.id, input.displayName == oldInput.displayName,
+           input.sampleRate == oldInput.sampleRate {
+            result.lastProbePeak = previous.lastProbePeak
+        }
+        return result
+    }
+
     public func exportSafe() -> AudioSnapshot {
         AudioSnapshot(devices: devices.enumerated().map { index, item in
             AudioDeviceSnapshot(id: "AUDIO-DEVICE-\(index + 1)", displayName: "音频设备 \(index + 1)",

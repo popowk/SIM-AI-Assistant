@@ -504,11 +504,7 @@ struct DashboardView: View {
 
             Picker("监听设备", selection: $model.selectedVoiceMonitorOutputID) {
                 Text("选择耳机或扬声器").tag("")
-                ForEach(model.audio.devices.filter {
-                    !$0.displayName.localizedCaseInsensitiveContains("BlackHole") &&
-                    !$0.displayName.localizedCaseInsensitiveContains("aggregate") &&
-                    !$0.displayName.localizedCaseInsensitiveContains("multi-output")
-                }, id: \.id) { device in
+                ForEach(model.monitorOutputDevices, id: \.id) { device in
                     Text(device.displayName).tag(device.id)
                 }
             }
