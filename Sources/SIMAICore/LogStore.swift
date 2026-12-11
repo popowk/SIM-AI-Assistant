@@ -92,13 +92,35 @@ public final class LogStore: @unchecked Sendable {
         let urls = try logFiles().sorted { $0.lastPathComponent > $1.lastPathComponent }
         var collected: [DiagnosticEvent] = []
         for file in urls {
-            let text = try String(contentsOf: file, encoding: .utf8)
-            for line in text.split(separator: "\n").reversed() {
-                if let event = try? decoder.decode(DiagnosticEvent.self, from: Data(line.utf8)) {
-                    collected.append(event.sanitized())
+            let stream = try FileHandle(forReadingFrom: file)
+            defer { try? stream.close() }
+            var offset = try stream.seekToEnd()
+            var suffix = Data()
+            // Read only the tail needed for this query, including records
+            // whose UTF-8 bytes or newline fall across a chunk boundary.
+            while offset > 0 {
+                let length = Int(min(offset, 64 * 1024))
+                offset -= UInt64(length)
+                try stream.seek(toOffset: offset)
+                guard let chunk = try stream.read(upToCount: length), chunk.count == length else {
+                    throw CocoaError(.fileReadUnknown)
                 }
-                if collected.count >= limit { return collected }
+                var combined = chunk
+                combined.append(suffix)
+                let lines = combined.split(separator: 0x0A, omittingEmptySubsequences: false)
+                for line in lines.dropFirst().reversed() where !line.isEmpty {
+                    if let event = try? decoder.decode(DiagnosticEvent.self, from: Data(line)) {
+                        collected.append(event.sanitized())
+                    }
+                    if collected.count >= limit { return collected }
+                }
+                suffix = lines.first.map { Data($0) } ?? Data()
             }
+            if !suffix.isEmpty,
+               let event = try? decoder.decode(DiagnosticEvent.self, from: suffix) {
+                collected.append(event.sanitized())
+            }
+            if collected.count >= limit { return collected }
         }
         return collected
     }

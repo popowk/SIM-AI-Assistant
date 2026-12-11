@@ -33,8 +33,8 @@ extension AssistantModel {
             guard scanGeneration == self.adbScanGeneration,
                   path == self.selectedADBPath else { return }
             self.adbChecking = false
-            self.adbStatus = found.status
-            self.adbDiscoveryDescription = description
+            if self.adbStatus != found.status { self.adbStatus = found.status }
+            if self.adbDiscoveryDescription != description { self.adbDiscoveryDescription = description }
             self.lastADBScanAt = Date()
             let connected = found.authorized == 1
             let hasOfflineDevice = found.offline > 0
@@ -216,11 +216,12 @@ extension AssistantModel {
         bridgeRetryAfter = ProcessInfo.processInfo.systemUptime + TimeInterval(delay)
         let isStartup = ProcessInfo.processInfo.systemUptime < startupBridgeGraceUntil &&
             bridgeConsecutiveFailures <= 5
-        liveBridgeStatus = isStartup
+        let status = isStartup
             ? "手机启动同步中 · 正在自动恢复电话监听（无需手动重连）"
             : (consecutivePollFailures < maxPollFailuresBeforeDisconnect
                 ? "正在同步手机状态（重试中）"
                 : "连接中断，将在约 \(delay) 秒后自动重试")
+        if liveBridgeStatus != status { liveBridgeStatus = status }
         // One warning per outage, then sparse checkpoints. Avoid dozens of
         // redundant JSONL entries when the phone's ADB tunnel remains unreachable.
         if bridgeConsecutiveFailures == 1 || bridgeConsecutiveFailures % 8 == 0 {

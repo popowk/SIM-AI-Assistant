@@ -381,9 +381,9 @@ extension AssistantModel {
                 }
                 self.consecutivePollFailures += 1
                 if self.consecutivePollFailures >= self.maxPollFailuresBeforeDisconnect {
-                    self.livePhoneState = "未连接"
-                    self.connectionTransport = "DISCONNECTED"
-                    self.wifiDirectActive = false
+                    if self.livePhoneState != "未连接" { self.livePhoneState = "未连接" }
+                    if self.connectionTransport != "DISCONNECTED" { self.connectionTransport = "DISCONNECTED" }
+                    if self.wifiDirectActive != false { self.wifiDirectActive = false }
                     self.schedulePhoneMonitorWakeIfNeeded(reason: reason)
                     self.noteBridgeFailure(code: reason, domain: "SIMAI.ADBFile")
                 } else {
@@ -453,7 +453,7 @@ extension AssistantModel {
                     if rejected {
                         // Do not keep presenting a previously authenticated call state
                         // or delete the user's stored trust on a transient response.
-                        self.wifiPairStatus = status
+                        if self.wifiPairStatus != status { self.wifiPairStatus = status }
                         self.bridgeRetryAfter = ProcessInfo.processInfo.systemUptime + 15
                     }
                     if self.liveBridgeStatus != status { self.liveBridgeStatus = status }
@@ -522,8 +522,8 @@ extension AssistantModel {
                         let reason = fallback.snapshot == nil ? fallback.reason : "SNAPSHOT_INVALID_OR_STALE"
                         self.consecutivePollFailures += 1
                         if self.consecutivePollFailures >= self.maxPollFailuresBeforeDisconnect {
-                            self.livePhoneState = "未连接"
-                            self.connectionTransport = "DISCONNECTED"
+                            if self.livePhoneState != "未连接" { self.livePhoneState = "未连接" }
+                            if self.connectionTransport != "DISCONNECTED" { self.connectionTransport = "DISCONNECTED" }
                             self.schedulePhoneMonitorWakeIfNeeded(reason: reason)
                             self.noteBridgeFailure(code: reason, domain: "SIMAI.ADBFile")
                             if self.bridgeConsecutiveFailures == 4 {
@@ -577,8 +577,8 @@ extension AssistantModel {
                     if self.bridgeConsecutiveFailures == 0 { self.inspectBridgeHealth() }
                     self.consecutivePollFailures += 1
                     if self.consecutivePollFailures >= self.maxPollFailuresBeforeDisconnect {
-                        self.livePhoneState = "未连接"
-                        self.connectionTransport = "DISCONNECTED"
+                        if self.livePhoneState != "未连接" { self.livePhoneState = "未连接" }
+                        if self.connectionTransport != "DISCONNECTED" { self.connectionTransport = "DISCONNECTED" }
                         self.noteBridgeFailure(code: "ADB_UNAVAILABLE", domain: "SIMAI.ADB")
                         self.liveBridgeStatus = "\(result.message)；自动重连已退避"
                     }

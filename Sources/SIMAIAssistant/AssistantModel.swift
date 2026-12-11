@@ -17,7 +17,7 @@ final class AssistantModel: ObservableObject {
     @Published var autoADBDetectionEnabled =
         UserDefaults.standard.object(forKey: "SIMAI_AUTO_ADB") as? Bool ?? true
     @Published var adbDiscoveryDescription = "自动识别中"
-    @Published var lastADBScanAt: Date?
+    var lastADBScanAt: Date?
     @Published var adbInstalling = false
     @Published var smsSendBusy = false
     @Published var smsSendStatus = ""
@@ -383,7 +383,8 @@ final class AssistantModel: ObservableObject {
     @Published var embeddedVoiceCaptureActive = false
     @Published var embeddedVoiceStatus = "内嵌 ChatGPT Voice 未启用；登录后将通过 WebKit 验证麦克风采集"
     @Published var autoCallStatus = "自动接听已设为默认，但需要先准备可用的语音会话，避免来电被接起后无人回答"
-    @Published var liveBridgeLastSync: Date?
+    // Internal heartbeat bookkeeping must not invalidate every SwiftUI view.
+    var liveBridgeLastSync: Date?
     var lastAdvancingPhoneObservation: Date?
     @Published var adbTransportHealth = "尚未检查"
     @Published var adbShellHealth = "尚未检查"
@@ -810,6 +811,10 @@ final class AssistantModel: ObservableObject {
         } else {
             incomingVoicePending = false
             incomingVoiceDeadline = nil
+            idleOwnedVoiceCleanupAfter = nil
+            // Hide before unloading; switching to local mode must not leave
+            // a blank ChatGPT window or retain a stale manual-open flag.
+            hideEmbeddedVoiceWindow(force: true)
             embeddedVoiceBrowser.releaseForIdle()
             embeddedVoiceCaptureActive = false
             voiceSessionPrepared = false
@@ -1458,7 +1463,8 @@ final class AssistantModel: ObservableObject {
                 now: ProcessInfo.processInfo.systemUptime)
             guard settled else {
                 if armed && matchesObservedRing {
-                    autoCallStatus = "GPT 已就绪，等待音频稳定后接听（约 3 秒）"
+                    let status = "GPT 已就绪，等待音频稳定后接听（约 3 秒）"
+                    if autoCallStatus != status { autoCallStatus = status }
                 }
                 return
             }

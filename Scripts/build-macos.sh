@@ -136,6 +136,15 @@ ARCHIVE="$DIST/SIM-AI-Assistant-v${VERSION}-macos-$ARCH.zip"
 rm -f "$ARCHIVE"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ARCHIVE"
 shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
+python3 - "$APP" "$ARCHIVE" <<'PY'
+import pathlib, sys
+app, archive = map(pathlib.Path, sys.argv[1:])
+files = [p for p in app.rglob('*') if p.is_file() and not p.is_symlink()]
+print(f"MAC_APP_BYTES={sum(p.stat().st_size for p in files)}")
+print(f"MAC_ZIP_BYTES={archive.stat().st_size}")
+for p in sorted(files, key=lambda p: p.stat().st_size, reverse=True)[:10]:
+    print(f"MAC_COMPONENT_BYTES {p.stat().st_size} {p.relative_to(app)}")
+PY
 if [[ "${CI:-}" == true && "$ARCH" == arm64 ]]; then
   python3 "$ROOT/Scripts/prepare-incremental-update.py" "$APP" "$DIST"
 fi
