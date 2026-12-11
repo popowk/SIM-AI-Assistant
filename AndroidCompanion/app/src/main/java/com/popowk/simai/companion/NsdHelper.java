@@ -1,7 +1,12 @@
 package com.popowk.simai.companion;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.nsd.NsdManager;
+import android.os.SystemClock;
 import android.net.nsd.NsdServiceInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
@@ -18,16 +23,29 @@ public final class NsdHelper {
     private WifiManager.MulticastLock multicastLock;
     private String advertisedIP = "";
     private String advertisedPin = "";
+    private String advertisedNetwork = "";
+    private long registrationStartedAt;
+    private long retryAfter;
+    private boolean registered;
 
     public synchronized void register(Context context, int port, String pin) {
-        String wifiIp = getWifiIpAddress(context);
-        if (wifiIp == null || wifiIp.isEmpty() || pin == null || !pin.matches("[a-f0-9]{64}")) {
-            unregister(); return;
+        LanAddress lan = currentLan(context);
+        if (lan == null || pin == null || !pin.matches("[a-f0-9]{64}")) {
+            unregister(); retryAfter = 0; return;
         }
-        if (registrationListener != null && wifiIp.equals(advertisedIP) && pin.equals(advertisedPin)) return;
+        long now = SystemClock.elapsedRealtime();
+        boolean same = lan.ip.equals(advertisedIP) && lan.network.equals(advertisedNetwork)
+                && pin.equals(advertisedPin);
+        if (registrationListener != null && same
+                && NsdRegistrationPolicy.keep(registered, registrationStartedAt, now)) return;
+        if (registrationListener == null && now < retryAfter) return;
         unregister();
+        String wifiIp = lan.ip;
         advertisedIP = wifiIp;
+        advertisedNetwork = lan.network;
         advertisedPin = pin;
+        registrationStartedAt = now;
+        registered = false;
         try {
             WifiManager wm = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm != null) {
@@ -58,13 +76,18 @@ public final class NsdHelper {
             registrationListener = new NsdManager.RegistrationListener() {
                 @Override
                 public void onServiceRegistered(NsdServiceInfo nsdServiceInfo) {
-                    // Registration remains owned by this listener until replaced or stopped.
+                    synchronized (NsdHelper.this) {
+                        if (registrationListener == this) registered = true;
+                    }
                 }
 
                 @Override
                 public void onRegistrationFailed(NsdServiceInfo serviceInfo, int errorCode) {
                     synchronized (NsdHelper.this) {
-                        if (registrationListener == this) { registrationListener = null; }
+                        if (registrationListener == this) {
+                            unregister();
+                            retryAfter = SystemClock.elapsedRealtime() + 3000;
+                        }
                     }
                     Log.w(TAG, "mDNS Registration failed: " + errorCode);
                 }
@@ -72,7 +95,10 @@ public final class NsdHelper {
                 @Override
                 public void onServiceUnregistered(NsdServiceInfo arg0) {
                     synchronized (NsdHelper.this) {
-                        if (registrationListener == this) { registrationListener = null; }
+                        if (registrationListener == this) {
+                            unregister();
+                            retryAfter = SystemClock.elapsedRealtime() + 3000;
+                        }
                     }
                 }
 
@@ -85,6 +111,7 @@ public final class NsdHelper {
             nsdManager.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, registrationListener);
         } catch (Throwable t) {
             unregister();
+            retryAfter = SystemClock.elapsedRealtime() + 3000;
             Log.w(TAG, "Failed to start NSD");
         }
     }
@@ -92,7 +119,8 @@ public final class NsdHelper {
     public synchronized void unregister() {
         NsdManager.RegistrationListener old = registrationListener;
         registrationListener = null;
-        advertisedIP = ""; advertisedPin = "";
+        advertisedIP = ""; advertisedPin = ""; advertisedNetwork = "";
+        registered = false; registrationStartedAt = 0;
         if (nsdManager != null && old != null) {
             try {
                 nsdManager.unregisterService(old);
@@ -100,41 +128,55 @@ public final class NsdHelper {
                 Log.w(TAG, "Failed to unregister NSD: " + t.getMessage());
             }
         }
-        if (multicastLock != null && multicastLock.isHeld()) {
-            try {
-                multicastLock.release();
-            } catch (Throwable ignored) {}
+        if (multicastLock != null) {
+            try { if (multicastLock.isHeld()) multicastLock.release(); }
+            catch (Throwable ignored) {}
             multicastLock = null;
         }
     }
 
-    public static String getWifiIpAddress(Context context) {
-        try {
-            WifiManager wm = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-            if (wm != null) {
-                int ipInt = wm.getConnectionInfo().getIpAddress();
-                if (ipInt != 0) {
-                    return android.text.format.Formatter.formatIpAddress(ipInt);
-                }
-            }
-        } catch (Throwable ignored) {}
+    private static final class LanAddress {
+        final String ip, network;
+        LanAddress(String ip, String network) { this.ip = ip; this.network = network; }
+    }
 
+    /** Use current link properties, not WifiInfo's potentially stale DHCP IP.
+     * Local-only Wi-Fi remains discoverable even when cellular is the default.
+     * Never publish a cellular or VPN address. Network identity also detects
+     * a rejoin where DHCP happens to return the same IPv4 address. */
+    private static LanAddress currentLan(Context context) {
         try {
-            java.util.List<java.net.NetworkInterface> interfaces =
-                    java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces());
-            for (java.net.NetworkInterface intf : interfaces) {
-                if (!intf.isUp() || intf.isLoopback()) continue;
-                String name = intf.getName().toLowerCase();
-                if (name.contains("wlan") || name.contains("wifi") || name.contains("eth")) {
-                    for (java.net.InetAddress addr : java.util.Collections.list(intf.getInetAddresses())) {
-                        if (!addr.isLoopbackAddress() && addr instanceof java.net.Inet4Address) {
-                            String host = addr.getHostAddress();
-                            if (host != null && !host.startsWith("127.")) return host;
-                        }
-                    }
+            ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
+            if (cm == null) return null;
+            Network active = cm.getActiveNetwork();
+            LanAddress wifi = null, ethernet = null;
+            for (Network network : cm.getAllNetworks()) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+                LinkProperties links = cm.getLinkProperties(network);
+                if (caps == null || links == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+                boolean isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+                if (!isWifi && !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) continue;
+                for (android.net.LinkAddress link : links.getLinkAddresses()) {
+                    java.net.InetAddress address = link.getAddress();
+                    if (!(address instanceof java.net.Inet4Address) || address.isAnyLocalAddress()
+                            || address.isLoopbackAddress() || address.isLinkLocalAddress()
+                            || address.isMulticastAddress()) continue;
+                    String ip = address.getHostAddress();
+                    if (ip == null) continue;
+                    LanAddress found = new LanAddress(ip, Long.toString(network.getNetworkHandle()));
+                    if (network.equals(active)) return found;
+                    if (isWifi && (wifi == null || ip.compareTo(wifi.ip) < 0)) wifi = found;
+                    if (!isWifi && (ethernet == null || ip.compareTo(ethernet.ip) < 0)) ethernet = found;
                 }
             }
-        } catch (Throwable ignored) {}
-        return null;
+            return wifi != null ? wifi : ethernet;
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    public static String getWifiIpAddress(Context context) {
+        LanAddress lan = currentLan(context);
+        return lan == null ? null : lan.ip;
     }
 }

@@ -125,7 +125,7 @@ extension AssistantModel {
                     var lastDisplayedStatus = ""
                     if !self.phoneConnectedForAppUpdate {
                         self.resetBridgeRetry()
-                        self.nextWiFiDiscoveryAttempt = .distantPast
+                        self.nextWiFiDiscoveryAttempt = 0
                     }
                     while ProcessInfo.processInfo.systemUptime < deadline {
                         try Task.checkCancellation()

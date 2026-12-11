@@ -32,6 +32,19 @@ final class WiFiDiscoveryCandidateTests: XCTestCase {
         XCTAssertEqual(BridgeRetryPolicy.wirelessDelay(after: Int.max), 5)
     }
 
+    func testAddressChangeAfterDisconnectRetainsOriginalPin() throws {
+        let pin = String(repeating: "a", count: 64)
+        let old = try XCTUnwrap(WiFiDiscoveryCandidate(host: "192.168.1.20", pin: pin))
+        let moved = try XCTUnwrap(WiFiDiscoveryCandidate(host: "192.168.2.40", pin: pin))
+        let stranger = try XCTUnwrap(WiFiDiscoveryCandidate(host: "192.168.2.10", pin: String(repeating: "b", count: 64)))
+        XCTAssertEqual(WiFiDiscoveryCandidate.nextHost(trustedPin: pin, current: old.host,
+            failed: true, candidates: [old, moved, stranger]), moved.host)
+        XCTAssertEqual(WiFiDiscoveryCandidate.nextHost(trustedPin: pin, current: old.host,
+            failed: true, candidates: [moved, stranger]), moved.host)
+        XCTAssertNil(WiFiDiscoveryCandidate.nextHost(trustedPin: pin, current: old.host,
+            failed: true, candidates: [stranger]))
+    }
+
     func testRejectInvalidDiscovery() {
         XCTAssertNil(WiFiDiscoveryCandidate(host: "127.0.0.1", pin: String(repeating: "a", count: 64)))
         XCTAssertNil(WiFiDiscoveryCandidate(host: "192.168.1.10", pin: "invalid"))
