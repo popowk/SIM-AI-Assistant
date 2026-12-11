@@ -632,7 +632,7 @@ final class AssistantModel: ObservableObject {
     var wakeObserver: NSObjectProtocol?
     var networkPathMonitor: NWPathMonitor?
     var networkRecoverySignal = NetworkRecoverySignal()
-    var nextADBScanAt = Date.distantPast
+    var nextADBScanAt: TimeInterval = 0
     var adbScanGeneration = 0
     var adbScanSignature = ""
     var adbWasAuthorized = false
@@ -651,8 +651,8 @@ final class AssistantModel: ObservableObject {
     var adbTransientMissingScans = 0
     var nextBridgeForwardAttempt: TimeInterval = 0
     var lastDefaultOutputID = ""
-    var nextPhoneMonitorWakeAt = Date.distantPast
-    var startupBridgeGraceUntil = Date().addingTimeInterval(30)
+    var nextPhoneMonitorWakeAt: TimeInterval = 0
+    var startupBridgeGraceUntil = ProcessInfo.processInfo.systemUptime + 30
     private(set) var sessionID = UUID().uuidString
     var lastError: DiagnosticEvent?
 

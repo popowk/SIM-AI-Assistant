@@ -101,7 +101,7 @@ extension AssistantModel {
     }
 
     private func recoverAfterMacWake() {
-        nextADBScanAt = .distantPast
+        nextADBScanAt = 0
         let stale = liveBridgeLastSync.map { Date().timeIntervalSince($0) > 20 } ?? true
         if stale && liveSyncEnabled && (liveVoiceStarting || liveVoiceActive) {
             // PCM recovery owns the existing session and bridge credentials.
@@ -332,7 +332,7 @@ extension AssistantModel {
                           "transport": source])
         }
         resetBridgeRetry()
-        startupBridgeGraceUntil = .distantPast
+        startupBridgeGraceUntil = 0
         let bridgeStatus: String
         if source == "WIFI_DIRECT" {
             if !isShizukuReady {
@@ -658,7 +658,7 @@ extension AssistantModel {
         resetBridgeRetry()
         adbWasAuthorized = false
         adbTransientMissingScans = 0
-        nextADBScanAt = .distantPast
+        nextADBScanAt = 0
         liveBridgeStatus = "正在重启 ADB 并重新扫描已授权设备……"
         Task { [weak self] in
             await Task.detached(priority: .userInitiated) {
@@ -668,7 +668,7 @@ extension AssistantModel {
             }.value
             guard let self else { return }
             self.resetBridgeRetry()
-            self.nextADBScanAt = .distantPast
+            self.nextADBScanAt = 0
             self.inspectADB()
         }
     }
