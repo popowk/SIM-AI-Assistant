@@ -167,14 +167,20 @@ extension AssistantModel {
         }
     }
 
+    var manualTerminationBusy: Bool {
+        manualTerminationRequest?.matches(state: livePhoneState, session: bridgeCursor.session,
+            sequence: bridgeCursor.lastSequence) == true
+    }
+
     /// Manual hangup or rejection, bound to the current authenticated event.
     /// Never issue a second, unguarded system command after an uncertain reply.
     func hangupCurrentCall() {
+        guard !manualTerminationBusy, !autoHangupBusy else { return }
         let expectedState = livePhoneState
         let expectedSession = bridgeCursor.session
         let expectedSequence = bridgeCursor.lastSequence
-        guard ["OFFHOOK", "RINGING"].contains(expectedState),
-              !expectedSession.isEmpty, expectedSequence > 0 else {
+        guard let request = ManualCallTermination(state: expectedState,
+            session: expectedSession, sequence: expectedSequence) else {
             autoCallStatus = "电话状态未确认，请在手机上操作"
             return
         }
@@ -184,19 +190,23 @@ extension AssistantModel {
         let existingLink = bridgeLink
         let transport = shizukuTransport
         let stillCurrent: (AssistantModel) -> Bool = { model in
-            model.useShizukuWiFi == wifi && model.livePhoneState == expectedState &&
-                model.bridgeCursor.session == expectedSession && model.bridgeCursor.lastSequence == expectedSequence
+            model.useShizukuWiFi == wifi && model.manualTerminationRequest == request &&
+                request.matches(state: model.livePhoneState, session: model.bridgeCursor.session,
+                    sequence: model.bridgeCursor.lastSequence)
         }
         stopReceptionForCurrentCall()
+        manualTerminationRequest = request
         autoCallStatus = "正在结束当前电话……"
         Task { [weak self] in
-            guard let self, stillCurrent(self) else { return }
+            guard let self else { return }
             var temporaryLink: ADBBridgeLink?
             defer {
+                if self.manualTerminationRequest == request { self.manualTerminationRequest = nil }
                 if let link = temporaryLink {
                     Task.detached(priority: .utility) { ADBInspector.closeBridge(at: path, link: link) }
                 }
             }
+            guard stillCurrent(self) else { return }
             do {
                 let status: Int
                 let data: Data
@@ -231,8 +241,17 @@ extension AssistantModel {
                 }
                 guard stillCurrent(self) else { return }
                 let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                self.autoCallStatus = status == 200 && result?["result"] as? String == "hangup_requested"
-                    ? "已请求挂断，等待手机确认" : "挂断未确认，请在手机上操作"
+                let accepted = status == 200 && result?["result"] as? String == "hangup_requested"
+                self.autoCallStatus = accepted ? "已请求结束电话，等待手机确认" : "挂断未确认，请在手机上操作"
+                if accepted {
+                    self.pollLiveBridge()
+                    // Keep the same-call request gate until a new phone state
+                    // arrives or the bounded confirmation window expires.
+                    do { try await Task.sleep(nanoseconds: 5_000_000_000) }
+                    catch { return }
+                    guard stillCurrent(self) else { return }
+                    self.autoCallStatus = "手机尚未确认电话结束，请检查手机或重试"
+                }
             } catch {
                 guard stillCurrent(self) else { return }
                 self.autoCallStatus = "挂断请求失败，请在手机上操作"

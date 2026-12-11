@@ -35,7 +35,7 @@ extension AssistantModel {
     /// Companion re-checks its own call state, refuses all non-ringing calls,
     /// and requires separate ANSWER_PHONE_CALLS permission.
     func answerIncomingPhoneCall(automatic: Bool = false) {
-        guard !answerCallBusy && !adbInstalling, livePhoneState == "RINGING",
+        guard !answerCallBusy && !adbInstalling, !manualTerminationBusy, livePhoneState == "RINGING",
               !bridgeCursor.session.isEmpty, bridgeCursor.lastSequence > 0 else { return }
         if automatic {
             guard autoCallEnabled, automaticReceptionAllowed() else { return }

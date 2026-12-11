@@ -424,10 +424,11 @@ struct DashboardView: View {
                     Button(role: .destructive) {
                         model.hangupCurrentCall()
                     } label: {
-                        Label("挂断", systemImage: "phone.down.fill")
+                        Label(model.manualTerminationBusy || model.autoHangupBusy ? "结束中" : "挂断", systemImage: "phone.down.fill")
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
+                    .disabled(model.manualTerminationBusy || model.autoHangupBusy)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -449,15 +450,16 @@ struct DashboardView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.green)
-                    .disabled(model.answerCallBusy)
+                    .disabled(model.answerCallBusy || model.manualTerminationBusy)
 
                     Button(role: .destructive) {
                         model.hangupCurrentCall()
                     } label: {
-                        Label("拒接", systemImage: "phone.down.fill")
+                        Label(model.manualTerminationBusy ? "结束中" : "拒接", systemImage: "phone.down.fill")
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
+                    .disabled(model.manualTerminationBusy || model.autoHangupBusy)
 
                     if model.autoCallEnabled || model.liveVoiceActive || model.liveVoiceStarting {
                         Button("停止接待") { model.stopReceptionForCurrentCall() }
