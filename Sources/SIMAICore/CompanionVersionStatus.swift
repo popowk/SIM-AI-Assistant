@@ -117,12 +117,22 @@ public struct CompanionPermissions: Codable, Equatable, Sendable {
         return fields.joined(separator: "；")
     }
 
+    private static let adbPermissionNames = ["READ_PHONE_STATE", "ANSWER_PHONE_CALLS",
+        "RECEIVE_SMS", "POST_NOTIFICATIONS", "READ_CALL_LOG", "SEND_SMS"]
+
+    /// Fixed POSIX ERE sent to the authenticated ADB shell. Keep the
+    /// extraction allowlist identical to the parser's six permissions.
+    public static var adbPermissionFilter: String {
+        #"^[[:space:]]*(User [0-9]+:|android\.permission\.("# +
+            adbPermissionNames.joined(separator: "|") + "): granted=)"
+    }
+
     /// Parse fixed, allowlisted dumpsys package permission lines for the
     /// current Android user. Conflicting duplicate values remain unknown.
     public static func fromADBDump(_ dump: String, user: Int, batteryExempt: Bool?) -> Self {
         var currentUser: Int?
         var values: [String: Set<Bool>] = [:]
-        let names = ["READ_PHONE_STATE", "ANSWER_PHONE_CALLS", "RECEIVE_SMS", "POST_NOTIFICATIONS", "READ_CALL_LOG", "SEND_SMS"]
+        let names = adbPermissionNames
         for raw in dump.split(whereSeparator: \.isNewline) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if let range = line.range(of: #"^User [0-9]+:"#, options: .regularExpression) {
