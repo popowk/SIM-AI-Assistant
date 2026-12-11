@@ -50,6 +50,34 @@ final class LogRotationBudgetTests: XCTestCase {
         XCTAssertEqual(try store.readRecent(limit: 0), [])
     }
 
+    func testRecentReadsAcrossChunksAndSkipsInvalidLines() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try LogStore(directory: directory)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        // Write more than two read chunks, including multibyte characters
+        // and a malformed final line without a trailing newline.
+        var data = Data()
+        for index in 0..<1000 {
+            data.append(try encoder.encode(event("记录-\(index)")))
+            data.append(0x0A)
+        }
+        XCTAssertGreaterThan(data.count, 2 * 64 * 1024)
+        data.append(contentsOf: [0xFF, 0xFE])
+        let file = directory.appendingPathComponent("events-20261211.jsonl")
+        try data.write(to: file)
+        XCTAssertEqual(try store.readRecent(limit: 3).map(\.message),
+                       ["记录-999", "记录-998", "记录-997"])
+        let messages = try store.readRecent(limit: 1001).map(\.message)
+        XCTAssertEqual(messages, (0..<1000).reversed().map { "记录-\($0)" })
+
+        // A valid last line may also be missing its newline.
+        data = try encoder.encode(event("完整末行"))
+        try data.write(to: file)
+        XCTAssertEqual(try store.readRecent(limit: 1).map(\.message), ["完整末行"])
+    }
+
     func testPrunePreservesUnrelatedFilesAndSymbolicLinks() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
