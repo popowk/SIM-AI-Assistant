@@ -622,6 +622,8 @@ final class AssistantModel: ObservableObject {
     private var resumeAIForwardAfterVoicePause = false
     private var resumeAIForwardAfterIsolationRestored = false
     private var voiceSessionID = ""
+    private var voiceStreamStopping = false
+    private var pendingMicrophonePermission: CallMicrophonePermissionRequest?
     var pendingBlackHoleInstallChannels: Int?
     var nextBlackHoleInstallCheck = Date.distantPast
     var bridgeTimer: Timer?
@@ -921,7 +923,7 @@ final class AssistantModel: ObservableObject {
     /// Readiness callbacks can arrive in either order. Keep the pending intent
     /// until the actual stream accepts the route, not just until one callback fires.
     private func resumePendingGPTReturnIfReady() {
-        guard useEmbeddedVoiceBrowser, !localFallbackForCurrentRing else { return }
+        guard !voiceStreamStopping, useEmbeddedVoiceBrowser, !localFallbackForCurrentRing else { return }
         let pending = resumeAIForwardAfterVoicePause || resumeAIForwardAfterIsolationRestored
         guard pending else { return }
         let ready = embeddedVoiceBrowser.microphoneActive && embeddedVoiceBrowser.isolatedMicrophoneReady &&
@@ -955,6 +957,7 @@ final class AssistantModel: ObservableObject {
               automaticOffhookSequence > 0, liveVoiceActive,
               localReceptionReady, let engine = localReceptionEngine, engine.isReady,
               let stream = voiceStream, stream.takeOverWithLocalReception(engine) else { return false }
+        pendingMicrophonePermission = nil
         localFallbackForCurrentRing = true
         localCallAudioRequested = true
         localAudioAttemptedForRing = true
@@ -974,7 +977,7 @@ final class AssistantModel: ObservableObject {
         return true
     }
     private func checkGPTRecovery() {
-        guard useEmbeddedVoiceBrowser, isolatedChatGPTOutputEnabled, !localFallbackForCurrentRing,
+        guard !voiceStreamStopping, useEmbeddedVoiceBrowser, isolatedChatGPTOutputEnabled, !localFallbackForCurrentRing,
               !userStoppedReceptionForCall, !gptTransportRecovering, autoCallAudioRequested, automaticAnswerAcknowledged,
               livePhoneState == "OFFHOOK", liveVoiceActive,
               embeddedVoiceBrowser.automaticVoiceButtonEnabled,
@@ -1005,7 +1008,7 @@ final class AssistantModel: ObservableObject {
                     guard let self, self.voiceSessionID == recoverySession,
                           self.voiceRecoveryStartedAt == recoveryStart,
                           self.voiceRecoveryDeadline != nil,
-                          !self.userStoppedReceptionForCall, !self.gptTransportRecovering,
+                          !self.voiceStreamStopping, !self.userStoppedReceptionForCall, !self.gptTransportRecovering,
                           self.automaticAnswerAcknowledged, self.livePhoneState == "OFFHOOK",
                           self.automaticAnswerSession == self.bridgeCursor.session,
                           self.automaticOffhookSequence == self.bridgeCursor.lastSequence else { return false }
@@ -1522,6 +1525,8 @@ final class AssistantModel: ObservableObject {
         let audioCallSequence = bridgeCursor.lastSequence
         pendingAudioClose = nil
         voiceSessionID = id
+        voiceStreamStopping = false
+        pendingMicrophonePermission = nil
         liveVoiceStatus = "准备建立 16 kHz 双向 PCM 通道……"
         liveVoiceStarting = true
         liveVoiceActive = false
@@ -1616,7 +1621,8 @@ final class AssistantModel: ObservableObject {
                 case .status(let message):
                     self.liveVoiceStatus = message
                 case .gptTransportInterrupted:
-                    guard !self.userStoppedReceptionForCall else { break }
+                    guard !self.userStoppedReceptionForCall, !self.voiceStreamStopping else { break }
+                    self.pendingMicrophonePermission = nil
                     self.gptTransportRecovering = true
                     self.voiceStopCheckGeneration += 1
                     self.voiceRecoveryDeadline = nil
@@ -1629,7 +1635,8 @@ final class AssistantModel: ObservableObject {
                     self.autoCallStatus = "GPT 电话音频中断，正在恢复原通话"
                     self.embeddedVoiceBrowser.stopVoiceSessionIfActive()
                 case .gptTransportRecovered:
-                    guard self.gptTransportRecovering, !self.userStoppedReceptionForCall else { break }
+                    guard self.gptTransportRecovering, !self.userStoppedReceptionForCall,
+                          !self.voiceStreamStopping else { break }
                     self.gptTransportRecovering = false
                     guard self.autoCallAudioRequested, self.automaticAnswerAcknowledged,
                           self.livePhoneState == "OFFHOOK", self.automaticAnswerSession == self.bridgeCursor.session,
@@ -1647,7 +1654,8 @@ final class AssistantModel: ObservableObject {
                 case .handshakeAttempts(let count):
                     self.liveVoiceHandshakeAttempts = count
                 case .active:
-                    guard !self.userStoppedReceptionForCall else {
+                    guard self.liveVoiceStarting, !self.voiceStreamStopping,
+                          !self.userStoppedReceptionForCall else {
                         self.voiceStream?.stop()
                         break
                     }
@@ -1771,6 +1779,8 @@ final class AssistantModel: ObservableObject {
                         }
                     }
                 case .finished(let reason, let received, let sent, let endedAt):
+                    self.pendingMicrophonePermission = nil
+                    self.voiceStreamStopping = true
                     // The final event carries exact counters; periodic UI
                     // metrics can still be queued on the main actor.
                     self.liveVoiceRxFrames = received
@@ -1907,7 +1917,8 @@ final class AssistantModel: ObservableObject {
     /// enter the PSTN. Disabling restores silence rather than re-enabling mic.
     func setAIReplyToPhone(_ enabled: Bool) {
         guard liveVoiceActive, let voiceStream,
-              !enabled || (!gptTransportRecovering && !userStoppedReceptionForCall) else { return }
+              !enabled || (!voiceStreamStopping && !gptTransportRecovering && !userStoppedReceptionForCall) else { return }
+        if enabled { pendingMicrophonePermission = nil }
         if !enabled {
             resumeAIForwardAfterIsolationRestored = false
             resumeAIForwardAfterVoicePause = false
@@ -1949,7 +1960,7 @@ final class AssistantModel: ObservableObject {
     /// or automatically answer calls. User first verifies the official Voice
     /// session is open with BlackHole 2ch input / 16ch output.
     func enableGPTTwoWayPhoneBridge() {
-        guard !localFallbackForCurrentRing, !gptTransportRecovering, !userStoppedReceptionForCall else { return }
+        guard !voiceStreamStopping, !localFallbackForCurrentRing, !gptTransportRecovering, !userStoppedReceptionForCall else { return }
         guard liveVoiceActive, voiceStream != nil else {
             aiReplyReturnStatus = "请先接听真实电话，并建立实时通话音频"
             return
@@ -2024,6 +2035,7 @@ final class AssistantModel: ObservableObject {
     }
 
     func stopGPTTwoWayPhoneBridge() {
+        pendingMicrophonePermission = nil
         let interrupted = gptTransportRecovering
         gptTransportRecovering = false
         voiceRecoveryDeadline = nil
@@ -2045,6 +2057,8 @@ final class AssistantModel: ObservableObject {
     }
 
     func stopLiveVoice() {
+        pendingMicrophonePermission = nil
+        voiceStreamStopping = true
         gptTransportRecovering = false
         voiceRecoveryDeadline = nil
         resumeAIForwardAfterIsolationRestored = false
@@ -2065,43 +2079,62 @@ final class AssistantModel: ObservableObject {
         restoreAutomaticGPTOutput()
     }
 
+    /// Permission callbacks authorize one particular stream and phone event.
+    /// A later stop, route switch, or new call must not inherit that request.
     func setLiveVoiceMicrophone(_ enabled: Bool) {
-        guard liveVoiceActive, let voiceStream else { return }
-        guard enabled else {
-            do { try voiceStream.setMicrophone(false) } catch { }
+        pendingMicrophonePermission = nil
+        if !enabled {
+            try? voiceStream?.setMicrophone(false)
             liveVoiceMicrophoneEnabled = false
-            liveVoiceStatus = "电话下行实时播放中 · Mac 麦克风已静音"
-            log(.info, .audio, "用户关闭 Mac 电话上行麦克风")
+            if liveVoiceActive && !voiceStreamStopping {
+                liveVoiceStatus = "电话下行实时播放中 · Mac 麦克风已静音"
+                log(.info, .audio, "用户关闭 Mac 电话上行麦克风")
+            }
             return
         }
-
-        func enable() {
-            guard self.liveVoiceActive, let voiceStream = self.voiceStream else { return }
-            do {
-                try voiceStream.setMicrophone(true)
-                self.liveVoiceMicrophoneEnabled = true
-                self.liveVoiceStatus = "双向实时语音已开启（建议佩戴耳机防止回声）"
-                self.log(.info, .audio, "用户主动开启 Mac 实时通话麦克风")
-            } catch {
-                self.liveVoiceMicrophoneEnabled = false
-                self.liveVoiceStatus = "Mac 麦克风启动失败，请检查输入设备及权限"
-                let err = error as NSError
-                self.log(.warn, .audio, "实时通话麦克风无法启动",
-                    details: ["errorDomain": err.domain, "errorCode": "\(err.code)"])
-            }
-        }
+        guard canEnableLiveVoiceMicrophone,
+              let request = CallMicrophonePermissionRequest(audioSession: voiceSessionID,
+                  phoneSession: bridgeCursor.session, sequence: bridgeCursor.lastSequence) else { return }
 
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: enable()
+        case .authorized: enableLiveVoiceMicrophone()
         case .notDetermined:
+            pendingMicrophonePermission = request
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
                 Task { @MainActor in
-                    guard let self else { return }
-                    if granted { self.setLiveVoiceMicrophone(true) }
+                    guard let self, self.pendingMicrophonePermission == request else { return }
+                    self.pendingMicrophonePermission = nil
+                    guard self.canEnableLiveVoiceMicrophone,
+                          request.matches(audioSession: self.voiceSessionID,
+                              phoneSession: self.bridgeCursor.session,
+                              sequence: self.bridgeCursor.lastSequence) else { return }
+                    if granted { self.enableLiveVoiceMicrophone() }
                     else { self.handleMicDenied() }
                 }
             }
         default: handleMicDenied()
+        }
+    }
+
+    private var canEnableLiveVoiceMicrophone: Bool {
+        liveVoiceActive && !voiceStreamStopping && !userStoppedReceptionForCall &&
+            !gptTransportRecovering && !localFallbackForCurrentRing &&
+            !aiReplyToPhoneEnabled && livePhoneState == "OFFHOOK" && voiceStream?.isActive == true
+    }
+
+    private func enableLiveVoiceMicrophone() {
+        guard canEnableLiveVoiceMicrophone, let voiceStream else { return }
+        do {
+            try voiceStream.setMicrophone(true)
+            liveVoiceMicrophoneEnabled = true
+            liveVoiceStatus = "双向实时语音已开启（建议佩戴耳机防止回声）"
+            log(.info, .audio, "用户主动开启 Mac 实时通话麦克风")
+        } catch {
+            liveVoiceMicrophoneEnabled = false
+            liveVoiceStatus = "Mac 麦克风启动失败，请检查输入设备及权限"
+            let err = error as NSError
+            log(.warn, .audio, "实时通话麦克风无法启动",
+                details: ["errorDomain": err.domain, "errorCode": "\(err.code)"])
         }
     }
 
