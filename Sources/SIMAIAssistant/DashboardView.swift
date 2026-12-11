@@ -161,15 +161,16 @@ struct DashboardView: View {
                         set: { model.updateChannel = $0 ? .testing : .stable }
                     )).disabled(model.appUpdating)
                     Divider()
-                    Toggle("自动检查", isOn: Binding(
-                        get: { model.automaticUpdateMode != .off },
-                        set: { model.setAutomaticUpdateMode($0 ? .check : .off) }
-                    )).disabled(model.appUpdating)
-                    Toggle("自动安装", isOn: Binding(
-                        get: { model.automaticUpdateMode == .install },
-                        set: { model.setAutomaticUpdateMode($0 ? .install : .check) }
-                    )).disabled(model.appUpdating)
-                        .help("断线仍检查版本，可手动安装；后台自动安装仅在手机在线空闲时执行。")
+                    Picker("自动更新", selection: Binding(
+                        get: { model.automaticUpdateMode },
+                        set: { model.setAutomaticUpdateMode($0) }
+                    )) {
+                        Text("关闭").tag(AutomaticUpdatePolicy.off)
+                        Text("仅检查").tag(AutomaticUpdatePolicy.check)
+                        Text("自动安装").tag(AutomaticUpdatePolicy.install)
+                    }
+                    .disabled(model.appUpdating)
+                    .help("断线仍检查版本，可手动安装；后台自动安装仅在手机在线空闲时执行。")
                 } label: {
                     Label(model.appUpdating ? "更新中" : (model.availableAppUpdate ? "有更新" : (model.appUpdateStatus == "已是当前发布版本" ? "最新版" : "更新")),
                           systemImage: model.appUpdateStatus == "已是当前发布版本" && !model.appUpdating
@@ -208,15 +209,15 @@ struct DashboardView: View {
                             .accessibilityLabel("关闭更新提示")
                     }
                 }.font(.caption)
-                if model.appUpdating, let total = model.appUpdateTotalBytes {
+                if model.appUpdating {
                     let current = model.appUpdateDownloadedBytes
-                    if total > 0 {
+                    if let total = model.appUpdateTotalBytes, total > 0 {
                         ProgressView(value: Double(min(current, total)), total: Double(total))
                         Text("已下载并校验 \(ByteCountFormatter.string(fromByteCount: Int64(current), countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .file))")
                             .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        ProgressView().controlSize(.small)
                     }
-                } else if model.appUpdating {
-                    ProgressView().controlSize(.small)
                 }
             }
         }

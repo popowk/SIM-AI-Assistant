@@ -225,6 +225,7 @@ extension AssistantModel {
                     else if !self.appUpdateStatus.contains("取消") { self.appUpdateStatus = "已取消更新准备" }
                 } else if case AppUpdateFailure.installedNewer = error as? AppUpdateFailure ?? .network {
                     self.availableAppUpdate = false
+                    self.appUpdateVersion = ""
                     self.nextAutomaticUpdateCheck = ProcessInfo.processInfo.systemUptime + AutomaticUpdatePolicy.successInterval
                     self.appUpdateStatus = automatic ? "" : AppUpdateFailure.installedNewer.message
                 } else if automatic && checkOnly {

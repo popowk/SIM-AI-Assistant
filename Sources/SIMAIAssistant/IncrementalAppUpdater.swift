@@ -80,7 +80,9 @@ enum IncrementalAppUpdater {
         let input = try FileHandle(forReadingFrom: file)
         defer { try? input.close() }
         var hasher = SHA256()
-        while let chunk = try input.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+        while true {
+            try Task.checkCancellation()
+            guard let chunk = try input.read(upToCount: 1024 * 1024), !chunk.isEmpty else { break }
             hasher.update(data: chunk)
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
@@ -274,14 +276,21 @@ enum IncrementalAppUpdater {
                 let downloaded = result.file
                 defer { try? fm.removeItem(at: downloaded) }
                 downloadOrder.verified(result.endpoint)
-                guard sameFile(downloaded, size: length, hash: hash) else { throw AppUpdateFailure.invalidFile }
+                // fetchBlob already verified the temporary file. The final
+                // destination is independently hashed below after copying.
+                // Do not read the entire temporary blob a second time.
+                try Task.checkCancellation()
                 try fm.copyItem(at: downloaded, to: destination)
                 count += 1; bytes += length
                 await progress(.init(version: version, totalBytes: totalBytes, downloadedBytes: bytes,
                                      stage: "已下载并校验增量文件"))
             }
+            try Task.checkCancellation()
             try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: destination.path)
-            guard sameFile(destination, size: length, hash: hash) else { throw AppUpdateFailure.invalidFile }
+            guard sameFile(destination, size: length, hash: hash) else {
+                try Task.checkCancellation()
+                throw AppUpdateFailure.invalidFile
+            }
             verifiedFiles[hash] = destination
         }
         for entry in manifest.entries where entry.kind == "symlink" {
