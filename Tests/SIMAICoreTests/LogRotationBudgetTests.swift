@@ -13,10 +13,10 @@ final class LogRotationBudgetTests: XCTestCase {
         let store = LogStore(deferredDirectory: directory)
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
-        XCTAssertEqual(try store.readRecent(), [])
+        XCTAssertTrue(try store.readRecent().isEmpty)
         try store.append(event("first deferred write"))
         XCTAssertTrue(FileManager.default.fileExists(atPath: directory.path))
-        XCTAssertEqual(try store.readRecent().map(\\.message), ["first deferred write"])
+        XCTAssertEqual(try store.readRecent().map(\.message), ["first deferred write"])
     }
 
     func testAppendRespectsConfiguredByteCap() throws {
