@@ -645,6 +645,7 @@ final class AssistantModel: ObservableObject {
     var networkPathMonitor: NWPathMonitor?
     var networkRecoverySignal = NetworkRecoverySignal()
     var nextADBScanAt: TimeInterval = 0
+    var adbOfflineReconnect = ADBOfflineReconnectGate()
     var adbScanGeneration = 0
     var adbScanSignature = ""
     var adbWasAuthorized = false

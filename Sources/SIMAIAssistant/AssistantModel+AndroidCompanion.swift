@@ -122,9 +122,7 @@ extension AssistantModel {
                 self.resetBridgeRetry()
                 self.pollLiveBridge()
             } else if result.offline > 0 && result.authorized == 0 {
-                Task.detached(priority: .utility) {
-                    _ = ADBInspector.reconnectOffline(at: selectedPath)
-                }
+                self.reconnectOfflineADBIfNeeded(at: selectedPath)
             }
             self.log(.info, .system, "Android ADB 自检完成（不读取设备序列号和电话音频）",
                 details: ["adbInstalled": "\(result.installed)",
