@@ -17,7 +17,7 @@ final class AssistantModel: ObservableObject {
     @Published var autoADBDetectionEnabled =
         UserDefaults.standard.object(forKey: "SIMAI_AUTO_ADB") as? Bool ?? true
     @Published var adbDiscoveryDescription = "自动识别中"
-    @Published var lastADBScanAt: Date?
+    var lastADBScanAt: Date?
     @Published var adbInstalling = false
     @Published var smsSendBusy = false
     @Published var smsSendStatus = ""
@@ -383,7 +383,8 @@ final class AssistantModel: ObservableObject {
     @Published var embeddedVoiceCaptureActive = false
     @Published var embeddedVoiceStatus = "内嵌 ChatGPT Voice 未启用；登录后将通过 WebKit 验证麦克风采集"
     @Published var autoCallStatus = "自动接听已设为默认，但需要先准备可用的语音会话，避免来电被接起后无人回答"
-    @Published var liveBridgeLastSync: Date?
+    // Internal heartbeat bookkeeping must not invalidate every SwiftUI view.
+    var liveBridgeLastSync: Date?
     var lastAdvancingPhoneObservation: Date?
     @Published var adbTransportHealth = "尚未检查"
     @Published var adbShellHealth = "尚未检查"
