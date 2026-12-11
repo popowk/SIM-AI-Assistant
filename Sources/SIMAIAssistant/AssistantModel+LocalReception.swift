@@ -7,6 +7,16 @@ import SIMAICore
 @MainActor
 extension AssistantModel {
     // MARK: - Lightweight offline telephone reception
+    private func stopLocalReceptionEngine(status: String) {
+        // Invalidate late callbacks before releasing the old recognizer.
+        localEngineGeneration = UUID()
+        localReceptionEngine?.stop()
+        localReceptionEngine = nil
+        localReceptionReady = false
+        localReceptionPreparing = false
+        localReceptionStatus = status
+    }
+
     func setGPTCaptureEnabled(_ enabled: Bool) {
         guard !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
@@ -14,9 +24,7 @@ extension AssistantModel {
         UserDefaults.standard.set(enabled, forKey: "SIMAI_GPT_CAPTURE")
         if enabled && !localReceptionEnabled { prepareLocalReception() }
         else if !enabled && !localReceptionEnabled && !localFallbackEnabled {
-            localEngineGeneration = UUID()
-            localReceptionEngine?.stop(); localReceptionEngine = nil
-            localReceptionReady = false; localReceptionPreparing = false
+            stopLocalReceptionEngine(status: "本地引擎已停止")
         }
     }
     func setLocalFallbackEnabled(_ enabled: Bool) {
@@ -26,10 +34,7 @@ extension AssistantModel {
         UserDefaults.standard.set(enabled, forKey: "SIMAI_LOCAL_FALLBACK")
         if enabled && !localReceptionEnabled { prepareLocalReception() }
         else if !enabled && !localReceptionEnabled && !gptCaptureEnabled {
-            localEngineGeneration = UUID()
-            localReceptionEngine?.stop(); localReceptionEngine = nil
-            localReceptionReady = false; localReceptionPreparing = false
-            localReceptionStatus = "本地备用引擎已停止"
+            stopLocalReceptionEngine(status: "本地备用引擎已停止")
         }
     }
 
@@ -72,10 +77,7 @@ extension AssistantModel {
             restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
             prepareLocalReception()
         } else {
-            localEngineGeneration = UUID()
-            localReceptionEngine?.stop(); localReceptionEngine = nil
-            localReceptionReady = false; localReceptionPreparing = false
-            localReceptionStatus = "本地引擎已停止"
+            stopLocalReceptionEngine(status: "本地引擎已停止")
             localCallAudioRequested = false
             localRingSession = ""; localRingSequence = 0
             manualLocalRingSession = ""; manualLocalRingSequence = 0
@@ -114,9 +116,10 @@ extension AssistantModel {
         guard localReceptionEnabled || localFallbackEnabled || gptCaptureEnabled else { return }
         guard !liveVoiceActive, !liveVoiceStarting,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
-        guard !localModelDownloading, LocalModelStore.filesPresent else {
-            localReceptionReady = false; localReceptionPreparing = false
-            localReceptionStatus = "请手动下载本地识别模型"
+        // Model preparation will resume after the download task finishes.
+        guard !localModelDownloading else { return }
+        guard LocalModelStore.filesPresent else {
+            stopLocalReceptionEngine(status: "请手动下载本地识别模型")
             if localReceptionEnabled { autoCallStatus = "本地模型未下载，暂停自动接待" }
             return
         }

@@ -682,6 +682,9 @@ struct DashboardView: View {
                        permissionSummary != "权限检查：全部已确认" {
                         Text(permissionSummary).font(.caption).foregroundStyle(.secondary)
                     }
+                    Text(model.embeddedAPKSigningStatus)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     if answerDenied {
                         Text("系统接听权限未授权；Shizuku 接听能力需单独确认。")
                             .font(.caption).foregroundStyle(.orange)

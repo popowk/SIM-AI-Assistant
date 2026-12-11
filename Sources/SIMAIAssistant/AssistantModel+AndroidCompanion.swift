@@ -23,7 +23,7 @@ extension AssistantModel {
     var embeddedAPKVersionLabel: String { Self.embeddedAPKMetadata.label }
     var embeddedAPKVersionCode: Int? { Self.embeddedAPKMetadata.code }
 
-    var embeddedAPKSigningStatus: String {
+    private static let bundledAPKSigningStatus: String = {
         guard let resource = Bundle.main.resourceURL?
                 .appendingPathComponent("SIMAI-Android-Signing.txt"),
               let data = try? String(contentsOf: resource, encoding: .utf8) else {
@@ -37,7 +37,9 @@ extension AssistantModel {
         default:
             return "签名状态无法验证；请勿仅为升级而直接清空手机数据"
         }
-    }
+    }()
+
+    var embeddedAPKSigningStatus: String { Self.bundledAPKSigningStatus }
 
     var embeddedAPKAvailable: Bool {
         guard let bundle = Bundle.main.resourceURL else { return false }
@@ -104,7 +106,6 @@ extension AssistantModel {
             self.adbChecking = false
             self.adbStatus = result.status
             self.adbDiscoveryDescription = description
-            self.lastADBScanAt = Date()
             self.adbWasAuthorized = result.authorized == 1
             if result.authorized == 1 { self.inspectInstalledCompanionVersion() }
             else {

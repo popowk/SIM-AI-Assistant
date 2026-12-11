@@ -18,7 +18,6 @@ final class AssistantModel: ObservableObject {
     @Published var autoADBDetectionEnabled =
         UserDefaults.standard.object(forKey: "SIMAI_AUTO_ADB") as? Bool ?? true
     @Published var adbDiscoveryDescription = "自动识别中"
-    var lastADBScanAt: Date?
     @Published var adbInstalling = false
     @Published var smsSendBusy = false
     @Published var smsSendStatus = ""
