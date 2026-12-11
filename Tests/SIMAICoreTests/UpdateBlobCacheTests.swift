@@ -55,6 +55,27 @@ final class UpdateBlobCacheTests: XCTestCase {
         }
     }
 
+    func testNewAndReusedCacheEntriesDoNotInheritOldSourceAge() throws {
+        try fixture { root, cache in
+            let fm = FileManager.default
+            let data = Data("verified old source".utf8)
+            let item = blob(data)
+            let source = root.appendingPathComponent("source")
+            let cached = cache.appendingPathComponent(item.hash + ".bin")
+            let now = Date()
+            let stale = now.addingTimeInterval(-8 * 86400)
+            try data.write(to: source)
+            try fm.setAttributes([.modificationDate: stale], ofItemAtPath: source.path)
+            UpdateBlobCache.store(source, blob: item, root: cache)
+            UpdateBlobCache.prune(cache, now: now)
+            XCTAssertTrue(UpdateBlobCache.sameFile(cached, size: item.size, hash: item.hash))
+            try fm.setAttributes([.modificationDate: stale], ofItemAtPath: cached.path)
+            UpdateBlobCache.store(source, blob: item, root: cache)
+            UpdateBlobCache.prune(cache, now: now)
+            XCTAssertTrue(UpdateBlobCache.sameFile(cached, size: item.size, hash: item.hash))
+        }
+    }
+
     func testPruneOnlyManagedFilesAndOldestFirst() throws {
         try fixture { root, cache in
             let fm = FileManager.default

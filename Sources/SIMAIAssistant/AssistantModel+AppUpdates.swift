@@ -11,6 +11,7 @@ extension AssistantModel {
     var canInstallAppUpdate: Bool {
         !adbInstalling && pendingAPKVerification == nil && !manualTerminationBusy && !autoHangupBusy && !smsSendBusy && !answerCallBusy && !liveVoiceActive && !liveVoiceStarting &&
         !localModelDownloading && !phoneDiagnosticsCollecting && !webhookSyncBusy &&
+        !isAudioTestRunning && !blackHoleInstallerBusy &&
         !wifiTrustImporting && !shizukuLaunching && !incomingVoicePending && !incomingPreflightRunning &&
         pendingCaptureFinalizations == 0 && !recordingRecoveryBusy &&
         !webhookDrainBusy && !healthAlertBusy && !updateBackupMaintenanceBusy && !recordingMaintenanceBusy &&
@@ -238,13 +239,14 @@ extension AssistantModel {
     }
 
     func maintainUpdateBackupsIfNeeded() {
-        guard !appUpdating, !updateBackupMaintenanceBusy, !liveVoiceActive, !liveVoiceStarting,
-              livePhoneState == "IDLE", ProcessInfo.processInfo.systemUptime >= nextUpdateBackupMaintenance else { return }
+        guard !appUpdating, canInstallAppUpdate, livePhoneState == "IDLE",
+              ProcessInfo.processInfo.systemUptime >= nextUpdateBackupMaintenance else { return }
         nextUpdateBackupMaintenance = ProcessInfo.processInfo.systemUptime + 86400
         updateBackupMaintenanceBusy = true
         Task { [weak self] in
             let moved = await Task.detached(priority: .utility) {
-                UpdateBackupMaintenance.moveExpiredToTrash()
+                UpdateBlobCache.pruneExisting()
+                return UpdateBackupMaintenance.moveExpiredToTrash()
             }.value
             guard let self else { return }
             self.updateBackupMaintenanceBusy = false
