@@ -811,6 +811,10 @@ final class AssistantModel: ObservableObject {
         } else {
             incomingVoicePending = false
             incomingVoiceDeadline = nil
+            idleOwnedVoiceCleanupAfter = nil
+            // Hide before unloading; switching to local mode must not leave
+            // a blank ChatGPT window or retain a stale manual-open flag.
+            hideEmbeddedVoiceWindow(force: true)
             embeddedVoiceBrowser.releaseForIdle()
             embeddedVoiceCaptureActive = false
             voiceSessionPrepared = false
@@ -1459,7 +1463,8 @@ final class AssistantModel: ObservableObject {
                 now: ProcessInfo.processInfo.systemUptime)
             guard settled else {
                 if armed && matchesObservedRing {
-                    autoCallStatus = "GPT 已就绪，等待音频稳定后接听（约 3 秒）"
+                    let status = "GPT 已就绪，等待音频稳定后接听（约 3 秒）"
+                    if autoCallStatus != status { autoCallStatus = status }
                 }
                 return
             }

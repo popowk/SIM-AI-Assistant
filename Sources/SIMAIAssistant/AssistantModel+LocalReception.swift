@@ -189,16 +189,18 @@ extension AssistantModel {
     }
 
     private func reportLocalReceptionBlock(_ reason: String, state: String) {
+        let status: String
         switch reason {
-        case "AUTO_DISABLED": autoCallStatus = "自动接听已关闭"
-        case "SPEECH_REVIEW_REQUIRED": autoCallStatus = "请确认本地接待话术"
-        case "MODEL_NOT_READY": autoCallStatus = "本地语音引擎未就绪"
-        case "PHONE_BUSY": autoCallStatus = "手机安装或音频测试中，暂停接待"
-        case "WIFI_AUDIO_NOT_READY": autoCallStatus = "Shizuku 音频未就绪，暂不能接待"
-        case "USB_AUDIO_NOT_READY": autoCallStatus = "USB 音频未就绪，暂不能接待"
-        case "HELPER_MISSING": autoCallStatus = "缺少电话音频组件"
-        default: autoCallStatus = "本地接待未就绪"
+        case "AUTO_DISABLED": status = "自动接听已关闭"
+        case "SPEECH_REVIEW_REQUIRED": status = "请确认本地接待话术"
+        case "MODEL_NOT_READY": status = "本地语音引擎未就绪"
+        case "PHONE_BUSY": status = "手机安装或音频测试中，暂停接待"
+        case "WIFI_AUDIO_NOT_READY": status = "Shizuku 音频未就绪，暂不能接待"
+        case "USB_AUDIO_NOT_READY": status = "USB 音频未就绪，暂不能接待"
+        case "HELPER_MISSING": status = "缺少电话音频组件"
+        default: status = "本地接待未就绪"
         }
+        if autoCallStatus != status { autoCallStatus = status }
         let key = state + "|" + reason
         if lastLocalReceptionBlock != key {
             lastLocalReceptionBlock = key
@@ -221,7 +223,7 @@ extension AssistantModel {
                 reportLocalReceptionBlock(reason, state: state)
             } else {
                 lastLocalReceptionBlock = ""
-                autoCallStatus = "离线接待就绪"
+                if autoCallStatus != "离线接待就绪" { autoCallStatus = "离线接待就绪" }
             }
             return
         }
