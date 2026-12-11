@@ -52,7 +52,7 @@ public final class LogStore: @unchecked Sendable {
     public func append(_ event: DiagnosticEvent) throws -> DiagnosticEvent {
         let safe = event.sanitized()
         lock.lock(); defer { lock.unlock() }
-        if !directoryReady || !manager.fileExists(atPath: directory.path) {
+        if !directoryReady {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true)
             directoryReady = true
         }
@@ -242,7 +242,7 @@ public final class LogStore: @unchecked Sendable {
     }
 
     private func logFiles() throws -> [URL] {
-        guard manager.fileExists(atPath: directory.path) else { return [] }
+        guard directoryReady else { return [] }
         return try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             .filter { url in
                 guard url.pathExtension == "jsonl" else { return false }
