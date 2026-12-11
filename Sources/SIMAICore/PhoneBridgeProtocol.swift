@@ -62,6 +62,7 @@ public struct PhoneBridgeCursor {
     public private(set) var session: String = ""
     public private(set) var lastSequence: Int = 0
     public private(set) var lastUpdatedAt: Int64?
+    public private(set) var lastState: String?
 
     public init() {}
 
@@ -72,7 +73,9 @@ public struct PhoneBridgeCursor {
         snapshot.events.count <= 64 &&
         ["IDLE", "RINGING", "OFFHOOK"].contains(snapshot.state) &&
         BridgeRetryPolicy.acceptsWirelessSequence(session: snapshot.session, sequence: snapshot.seq,
-            previousSession: session, previousSequence: lastSequence)
+            previousSession: session, previousSequence: lastSequence) &&
+        (snapshot.session != session || snapshot.seq != lastSequence ||
+            lastState == nil || snapshot.state == lastState)
     }
 
     /// Re-reading an unchanged private file is not a new phone observation.
@@ -93,12 +96,14 @@ public struct PhoneBridgeCursor {
             // The current snapshot.state is still handled separately by Mac.
             session = snapshot.session
             lastSequence = snapshot.seq
+            lastState = snapshot.state
             lastUpdatedAt = snapshot.updatedAt
             return []
         }
         if let stamp = snapshot.updatedAt, stamp > (lastUpdatedAt ?? 0) { lastUpdatedAt = stamp }
         let fresh = snapshot.newEvents(after: lastSequence)
         lastSequence = max(lastSequence, snapshot.seq)
+        lastState = snapshot.state
         return fresh
     }
 }

@@ -81,7 +81,7 @@ struct CallRecordingsView: View {
             header
             Picker("记录", selection: $historyTab) {
                 Text("录音").tag(false)
-                Text("来电与统计").tag(true)
+                Text("来电").tag(true)
             }.pickerStyle(.segmented).labelsHidden()
             if historyTab {
                 ObservedCallsView()

@@ -13,14 +13,14 @@ struct ObservedCallsView: View {
     @State private var confirmDelete = false
 
     private var filtered: [ObservedCall] {
-        model.observedCalls.reversed().filter { r in
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return model.observedCalls.reversed().filter { r in
             (filter == "all" || r.outcome.rawValue == filter) &&
-            (search.isEmpty || (r.number ?? "").localizedCaseInsensitiveContains(search) ||
-             r.note.localizedCaseInsensitiveContains(search) || r.began.formatted().localizedCaseInsensitiveContains(search))
+            (query.isEmpty || (r.number ?? "").localizedCaseInsensitiveContains(query) ||
+             r.note.localizedCaseInsensitiveContains(query) || r.began.formatted().localizedCaseInsensitiveContains(query))
         }
     }
     private var current: ObservedCall? { filtered.first { $0.id == selected } }
-    private var today: [ObservedCall] { model.observedCalls.filter { Calendar.current.isDateInToday($0.began) } }
     private func title(_ outcome: ObservedCall.Outcome) -> String {
         switch outcome {
         case .answered: return "已接"
@@ -33,7 +33,6 @@ struct ObservedCallsView: View {
             Toggle("记录来电", isOn: Binding(get: { model.callHistoryEnabled }, set: {
                 if $0 { confirmEnable = true } else { model.setCallHistoryEnabled(false) }
             })).disabled(model.callInProgress)
-            stats
             TextField("搜索号码、时间、备注", text: $search)
             Picker("筛选", selection: $filter) {
                 Text("全部").tag("all")
@@ -55,12 +54,16 @@ struct ObservedCallsView: View {
                     }.tag(r.id)
                 }
             }.frame(minHeight: 140)
+            if filtered.isEmpty {
+                Text(model.observedCalls.isEmpty ? "暂无来电记录" : "没有匹配记录")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if let r = current { detail(r) }
             if !model.callHistoryError.isEmpty {
                 Text(model.callHistoryError).font(.caption).foregroundStyle(.red)
             }
         }
-        .onAppear { model.loadObservedCalls() }
+        .onAppear { model.loadObservedCalls(); resetSelection() }
         .onChange(of: selected) { _ in note = current?.note ?? "" }
         .onChange(of: search) { _ in resetSelection() }
         .onChange(of: filter) { _ in resetSelection() }
@@ -78,15 +81,6 @@ struct ObservedCallsView: View {
             }
             Button("取消", role: .cancel) { deleteID = nil }
         } message: { Text("仅删除来电记录和备注；录音文件在「录音」中单独管理。") }
-    }
-    private var stats: some View {
-        HStack {
-            Text("今日 \(today.count)")
-            Spacer()
-            Text("已接 \(today.filter { $0.outcome == .answered }.count)")
-            Text("未接 \(today.filter { $0.outcome == .unanswered }.count)")
-            Text("未确认 \(today.filter { $0.outcome == .uncertain }.count)")
-        }.font(.caption).foregroundStyle(.secondary)
     }
     private func detail(_ r: ObservedCall) -> some View {
         VStack(alignment: .leading, spacing: 6) {

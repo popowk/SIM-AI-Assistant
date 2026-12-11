@@ -98,25 +98,6 @@ extension AssistantModel {
         if liveSyncEnabled { pollLiveBridge() }
     }
 
-    /// Read-only automatic discovery. Never polls or pushes audio, changes
-    /// Android permissions or connects to multiple devices. Rate limits are
-    /// deliberately long while live calls are streaming.
-
-
-    /// Save locally in macOS Keychain, never in UserDefaults or diagnostics.
-    /// Forwarding cannot begin until the user separately grants RECEIVE_SMS
-    /// on Android. If the phone is connected, also attempt an explicit sync.
-
-
-    /// One quick, non-invasive diagnostic. Does not modify Android state or
-    /// restart global ADB, and does not expose raw device identifiers.
-
-
-    /// When the Android foreground monitor is stale, request a bounded,
-    /// permission-preserving wake instead of waiting for a user to reopen it.
-    /// The Companion's explicit "stop listening" preference is respected.
-
-
     /// Existing phone-event decoder is shared by HTTP and shell-file paths,
     /// so there is exactly one state cursor across transport switches.
     @discardableResult
@@ -402,11 +383,10 @@ extension AssistantModel {
                     let (status, data) = try await transport.request("/events?since=\(since)")
                     guard self.liveSyncEnabled, generation == self.bridgeGeneration, self.useShizukuWiFi else { return }
                     guard status == 200 else {
-                        if status == 403 {
-                            self.wifiPairStatus = "手机已撤销信任，请重新无线配对"
-                            self.log(.warn, .call, "手机拒绝无线设备认证", details: ["diagnosis": "WIFI_AUTH_REJECTED"])
+                        if status == 403 || status == 401 {
+                            throw WiFiControlError.authenticationRejected
                         }
-                        throw URLError(.userAuthenticationRequired)
+                        throw WiFiControlError.invalidResponse
                     }
                     let snapshot = try JSONDecoder().decode(PhoneBridgeSnapshot.self, from: data)
                     guard UUID(uuidString: snapshot.session) != nil,
@@ -428,13 +408,22 @@ extension AssistantModel {
                     if self.installedCompanionVersion != "待连接" { self.installedCompanionVersion = "待连接" }
                     if self.companionPermissions != .init() { self.companionPermissions = .init() }
                     if self.lastAndroidAnswerPermission != nil { self.lastAndroidAnswerPermission = nil }
-                    let reason = (error as? WiFiControlError)?.rawValue ?? "HTTP_OR_SNAPSHOT"
-                    let status = "正在重连 · " + ((error as? WiFiControlError)?.errorDescription ?? "无线状态同步失败，请检查手机服务")
+                    let failure = error as? WiFiControlError
+                    let rejected = failure == .authenticationRejected
+                    let reason = rejected ? "WIFI_AUTH_REJECTED" : (failure?.rawValue ?? "HTTP_OR_SNAPSHOT")
+                    let status = rejected ? "手机拒绝无线认证，请重新配对" :
+                        "正在重连 · " + (failure?.errorDescription ?? "无线状态同步失败，请检查手机服务")
+                    if rejected {
+                        // Do not keep presenting a previously authenticated call state
+                        // or delete the user's stored trust on a transient response.
+                        self.wifiPairStatus = status
+                        self.bridgeRetryAfter = Date().addingTimeInterval(15)
+                    }
                     if self.liveBridgeStatus != status { self.liveBridgeStatus = status }
                     if self.consecutivePollFailures == 1 || self.consecutivePollFailures % 15 == 0 {
                         self.log(.warn, .call, "Shizuku Wi-Fi 状态连接失败", details: ["diagnosis": reason])
                     }
-                    if self.consecutivePollFailures >= 3 {
+                    if rejected || self.consecutivePollFailures >= 3 {
                         if self.connectionTransport != "DISCONNECTED" { self.connectionTransport = "DISCONNECTED" }
                         if self.livePhoneState != "未连接" { self.livePhoneState = "未连接" }
                     }
