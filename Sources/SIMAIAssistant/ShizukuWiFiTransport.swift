@@ -12,12 +12,17 @@ struct ShizukuAPKUpdateOutcome: Sendable {
     let installedVersion: String?
     let didInstall: Bool
     let permissions: CompanionPermissions?
-    init(succeeded: Bool, status: String, installedVersion: String? = nil, didInstall: Bool = false, permissions: CompanionPermissions? = nil) {
+    let needsVerification: Bool
+    let previousUpdateTime: Int64?
+    init(succeeded: Bool, status: String, installedVersion: String? = nil, didInstall: Bool = false, permissions: CompanionPermissions? = nil,
+         needsVerification: Bool = false, previousUpdateTime: Int64? = nil) {
         self.succeeded = succeeded
         self.status = status
         self.installedVersion = installedVersion
         self.didInstall = didInstall
         self.permissions = permissions
+        self.needsVerification = needsVerification
+        self.previousUpdateTime = previousUpdateTime
     }
 }
 
@@ -170,7 +175,8 @@ struct ShizukuWiFiTransport: Sendable {
                     return .init(succeeded: true, status: "更新后已确认手机版本：\(label)",
                                  installedVersion: label, didInstall: true, permissions: verified.permissions)
                 }
-                return .init(succeeded: false, status: Self.updateFailureMessage(status: status, data: data))
+                return .init(succeeded: false, status: Self.updateFailureMessage(status: status, data: data),
+                             needsVerification: true, previousUpdateTime: reinstallTest ? before.lastUpdateTime : nil)
             }
             if let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode, previousUpdateTime: reinstallTest ? before.lastUpdateTime : nil) {
                 let label = verified.version.label
@@ -178,7 +184,8 @@ struct ShizukuWiFiTransport: Sendable {
                              installedVersion: label, didInstall: true, permissions: verified.permissions)
             }
             return .init(succeeded: false,
-                         status: "手机已收到更新请求，但尚未确认安装版本；请等待手机服务恢复后重新检查，勿重复卸载或清除数据")
+                         status: "手机已收到更新请求，但尚未确认安装版本；请等待手机服务恢复后重新检查，勿重复卸载或清除数据",
+                         needsVerification: true, previousUpdateTime: reinstallTest ? before.lastUpdateTime : nil)
         } catch {
             if uploadStarted,
                let verified = await waitForInstalledVersion(expectedVersionCode: expectedVersionCode, previousUpdateTime: reinstallTest ? before.lastUpdateTime : nil) {
@@ -187,7 +194,8 @@ struct ShizukuWiFiTransport: Sendable {
                              installedVersion: label, didInstall: true, permissions: verified.permissions)
             }
             let reason = (error as? WiFiControlError)?.errorDescription ?? "Shizuku Wi-Fi 连接中断"
-            return .init(succeeded: false, status: reason + "；尚未确认安装结果，保持原信任连接并自动恢复检测；不会重复安装")
+            return .init(succeeded: false, status: reason + "；尚未确认安装结果，保持原信任连接并自动恢复检测；不会重复安装",
+                         needsVerification: true, previousUpdateTime: reinstallTest ? before.lastUpdateTime : nil)
         }
     }
 

@@ -64,6 +64,7 @@ extension AssistantModel {
 
     var companionActionTitle: String {
         if adbInstalling { return "安装/更新中…" }
+        if pendingAPKVerification != nil { return "正在确认安装结果…" }
         switch companionAction {
         case .install: return "安装 APK"
         case .update: return "更新 APK"
@@ -74,7 +75,7 @@ extension AssistantModel {
     }
 
     var canUseCompanionAction: Bool {
-        guard canPerformPhoneMaintenance, embeddedAPKAvailable,
+        guard canPerformPhoneMaintenance, embeddedAPKAvailable, pendingAPKVerification == nil,
               useShizukuWiFi ? wifiDirectActive : adbWasAuthorized else { return false }
         switch companionAction {
         case .current, .newer: return false
@@ -137,7 +138,17 @@ extension AssistantModel {
         }
     }
 
+    func expirePendingAPKVerification() {
+        guard let pending = pendingAPKVerification,
+              !pending.isActive(wifi: useShizukuWiFi, trustGeneration: wifiTrustGeneration,
+                                now: ProcessInfo.processInfo.systemUptime) else { return }
+        pendingAPKVerification = nil
+        apkInstallStatus = "安装结果未确认；请先检查手机版本和系统安装页面，再决定是否重试"
+        nextCompanionVersionCheck = .distantPast
+    }
+
     func inspectInstalledCompanionVersion(force: Bool = true) {
+        expirePendingAPKVerification()
         guard !adbInstalling, !appUpdating, !liveVoiceActive, !liveVoiceStarting,
               !answerCallBusy, livePhoneState != "RINGING", livePhoneState != "OFFHOOK",
               companionVersionRequestID == nil,
@@ -155,8 +166,10 @@ extension AssistantModel {
         Task { [weak self] in
             let version: String
             let permissions: CompanionPermissions
+            var wifiInspection: CompanionInspectionPolicy.WiFiInspection?
             if let transport {
                 if let observed = await transport.inspectCompanion() {
+                    wifiInspection = observed
                     version = observed.version.label
                     permissions = observed.permissions
                 } else {
@@ -179,7 +192,19 @@ extension AssistantModel {
                   wifi ? self.wifiDirectActive : self.adbWasAuthorized else { return }
             if self.installedCompanionVersion != version { self.installedCompanionVersion = version }
             if self.companionPermissions != permissions { self.companionPermissions = permissions }
-            if !version.hasPrefix("v") {
+            self.expirePendingAPKVerification()
+            if let pending = self.pendingAPKVerification {
+                if let observed = wifiInspection, pending.confirms(observed) {
+                    self.pendingAPKVerification = nil
+                    self.apkInstallStatus = "重新连接后已确认安装成功：\(observed.version.label)"
+                    self.log(.info, .system, "已通过后续无线版本检查确认 APK 安装", details: ["stage": "LATE_APK_VERIFIED"])
+                } else {
+                    self.nextCompanionVersionCheck = Date().addingTimeInterval(5)
+                    if wifiInspection?.manualInstallConfirmation == true {
+                        self.apkInstallStatus = "等待手机系统安装确认；不需要再次点击更新"
+                    }
+                }
+            } else if !version.hasPrefix("v") {
                 self.nextCompanionVersionCheck = Date().addingTimeInterval(15)
             }
         }
@@ -252,7 +277,8 @@ extension AssistantModel {
     }
 
     func installAndroidCompanion(reinstallTest: Bool = false) {
-        guard canPerformPhoneMaintenance,
+        expirePendingAPKVerification()
+        guard canPerformPhoneMaintenance, pendingAPKVerification == nil,
               reinstallTest ? canTestAPKReinstall : (companionAction == .install || companionAction == .update) else { return }
         guard !adbInstalling, !appUpdating, !webhookSyncBusy, !webhookDrainBusy,
               !phoneDiagnosticsCollecting, !wifiTrustImporting,
@@ -276,6 +302,7 @@ extension AssistantModel {
                 apkInstallStatus = "无法读取内置 APK 版本号，已取消更新"
                 return
             }
+            let trustGeneration = wifiTrustGeneration
             adbInstalling = true
             apkInstallStatus = "正在通过 Shizuku Wi-Fi 上传 APK；手机将校验包名、版本、签名和 SHA-256……"
             log(.info, .system, "用户确认通过 Shizuku Wi-Fi 更新 Android Companion",
@@ -313,6 +340,12 @@ extension AssistantModel {
                     details: ["success": String(outcome.succeeded),
                               "transport": "PINNED_TLS_SHIZUKU",
                               "reason": outcome.status])
+                if outcome.needsVerification, self.useShizukuWiFi, self.wifiTrustGeneration == trustGeneration {
+                    self.pendingAPKVerification = .init(expectedCode: expectedVersionCode,
+                        previousUpdateTime: outcome.previousUpdateTime, trustGeneration: trustGeneration,
+                        now: ProcessInfo.processInfo.systemUptime)
+                    self.nextCompanionVersionCheck = .distantPast
+                }
                 if !outcome.didInstall { self.inspectInstalledCompanionVersion() }
                 if outcome.didInstall {
                     // App replacement may restart the Android listener. Keep
@@ -367,6 +400,8 @@ extension AssistantModel {
     }
 
     func reinstallAndroidCompanionAfterConfirmation() {
+        expirePendingAPKVerification()
+        guard pendingAPKVerification == nil else { return }
         guard canPerformPhoneMaintenance, !useShizukuWiFi else { return }
         guard !adbInstalling, !appUpdating, !webhookSyncBusy, !wifiTrustImporting, !liveVoiceActive, !liveVoiceStarting,
               !answerCallBusy, livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }

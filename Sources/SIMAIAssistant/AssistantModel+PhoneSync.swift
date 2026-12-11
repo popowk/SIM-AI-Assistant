@@ -29,6 +29,7 @@ extension AssistantModel {
                 self.checkEmbeddedVoiceHealth()
                 self.checkIsolatedReturnSafety()
                 self.expirePendingWebhookRestore()
+                self.expirePendingAPKVerification()
                 let uptime = ProcessInfo.processInfo.systemUptime
                 if uptime >= self.nextIdleMaintenanceAt {
                     self.nextIdleMaintenanceAt = uptime + 5
