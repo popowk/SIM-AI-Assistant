@@ -44,16 +44,19 @@ extension AssistantModel {
         guard !appUpdating, automaticUpdateMode != mode else { return }
         automaticUpdateMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: AutomaticUpdatePolicy.preferenceKey)
-        nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.startupDelay)
+        nextAutomaticUpdateCheck = ProcessInfo.processInfo.systemUptime + AutomaticUpdatePolicy.startupDelay
     }
 
     func checkAutomaticUpdateIfNeeded() {
-        let freshIdle = liveSyncEnabled && livePhoneState == "IDLE" &&
-            phoneConnectedForAppUpdate && canReplaceApplicationNow
-        guard automaticUpdateMode.shouldRun(
-            due: Date() >= nextAutomaticUpdateCheck,
-            busy: appUpdating || !canInstallAppUpdate,
-            freshIdle: freshIdle) else { return }
+        // The five-second maintenance tick should do no connection or busy
+        // checks for an update that is disabled or not due.
+        guard automaticUpdateMode != .off,
+              ProcessInfo.processInfo.systemUptime >= nextAutomaticUpdateCheck,
+              !appUpdating, canInstallAppUpdate else { return }
+        if automaticUpdateMode == .install {
+            guard liveSyncEnabled, livePhoneState == "IDLE",
+                  phoneConnectedForAppUpdate, canReplaceApplicationNow else { return }
+        }
         updateApplication(checkOnly: automaticUpdateMode == .check, automatic: true)
     }
 
@@ -64,7 +67,7 @@ extension AssistantModel {
                   checkOnly || (automaticUpdateMode == .install && liveSyncEnabled &&
                                 livePhoneState == "IDLE" && canReplaceApplicationNow) else { return }
         }
-        nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.retryInterval)
+        nextAutomaticUpdateCheck = ProcessInfo.processInfo.systemUptime + AutomaticUpdatePolicy.retryInterval
         appUpdating = true
         appUpdateVersion = ""
         availableAppUpdate = false
@@ -83,7 +86,7 @@ extension AssistantModel {
                     let available = try await IncrementalAppUpdater.checkAvailable(channel: channel)
                     try Task.checkCancellation()
                     guard let self, self.updateChannel == channel else { return }
-                    self.nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.successInterval)
+                    self.nextAutomaticUpdateCheck = ProcessInfo.processInfo.systemUptime + AutomaticUpdatePolicy.successInterval
                     self.availableAppUpdate = available != nil
                     self.appUpdateVersion = available ?? ""
                     self.appUpdateStatus = available != nil ? "发现新版本" :
@@ -107,7 +110,7 @@ extension AssistantModel {
                     try Task.checkCancellation()
                     self.appUpdateVersion = "v\(self.version) (Build \(self.buildNumber))"
                     self.appUpdateStatus = automatic ? "" : "已是当前发布版本"
-                    self.nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.successInterval)
+                    self.nextAutomaticUpdateCheck = ProcessInfo.processInfo.systemUptime + AutomaticUpdatePolicy.successInterval
                     return
                 }
                 var scheduled = false
@@ -186,11 +189,11 @@ extension AssistantModel {
             } catch {
                 guard let self else { return }
                 if Task.isCancelled {
-                    self.nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.cancellationInterval)
+                    self.nextAutomaticUpdateCheck = ProcessInfo.processInfo.systemUptime + AutomaticUpdatePolicy.cancellationInterval
                     if automatic { self.appUpdateStatus = "" }
                     else if !self.appUpdateStatus.contains("取消") { self.appUpdateStatus = "已取消更新准备" }
                 } else if case AppUpdateFailure.installedNewer = error as? AppUpdateFailure ?? .network {
-                    self.nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.successInterval)
+                    self.nextAutomaticUpdateCheck = ProcessInfo.processInfo.systemUptime + AutomaticUpdatePolicy.successInterval
                     self.appUpdateStatus = automatic ? "" : AppUpdateFailure.installedNewer.message
                 } else if automatic && checkOnly {
                     self.appUpdateStatus = ""
