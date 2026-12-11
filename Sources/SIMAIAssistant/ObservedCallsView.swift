@@ -97,8 +97,11 @@ struct ObservedCallsView: View {
         }
     }
     private func resetSelection() {
-        if current == nil { selected = filtered.first?.id }
-        note = current?.note ?? ""
+        // Filtering a still-visible row must not discard an unsaved note.
+        if current == nil {
+            selected = filtered.first?.id
+            note = current?.note ?? ""
+        }
     }
 }
 #endif

@@ -12,7 +12,8 @@ struct WebhookSettingsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
+            let provider = WebhookProvider.detect(model.webhookDraft)
             HStack {
                 if showWebhook {
                     TextField("Webhook 地址",
@@ -33,11 +34,11 @@ struct WebhookSettingsView: View {
                 .help(showWebhook ? "隐藏地址" : "显示地址")
             }
 
-            if WebhookProvider.detect(model.webhookDraft) == nil && !model.webhookDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if provider == nil && !model.webhookDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("请输入官方飞书或企业微信机器人地址")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if WebhookProvider.detect(model.webhookDraft) != .wecom {
+            if provider != .wecom {
                 SecureField("飞书机器人签名密钥（可选）",
                             text: $model.webhookSigningSecretDraft)
                     .textFieldStyle(.roundedBorder)
@@ -64,9 +65,12 @@ struct WebhookSettingsView: View {
                 }
             }
 
-            HStack {
-                if model.webhookSyncBusy { ProgressView().controlSize(.small) }
-                Text(model.webhookSyncStatus).font(.caption)
+            if model.webhookSyncBusy || !model.webhookSyncStatus.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    if model.webhookSyncBusy { ProgressView().controlSize(.small) }
+                    Text(model.webhookSyncStatus).font(.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
         }

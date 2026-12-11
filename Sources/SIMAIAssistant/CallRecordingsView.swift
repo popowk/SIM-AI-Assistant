@@ -10,6 +10,8 @@ struct CallRecordingsView: View {
     @EnvironmentObject private var model: AssistantModel
     @Environment(\.dismiss) private var dismiss
     @State private var records: [Record] = []
+    @State private var reloadID = UUID()
+    @State private var loadingRecords = true
     @State private var historyTab = false
     @State private var selected: String?
     @State private var search = ""
@@ -30,7 +32,7 @@ struct CallRecordingsView: View {
     private var callActive: Bool {
         model.callInProgress
     }
-    private struct Record: Identifiable {
+    private struct Record: Identifiable, Equatable, Sendable {
         let id: String
         let folder: URL
         let date: Date
@@ -52,9 +54,11 @@ struct CallRecordingsView: View {
     var body: some View {
         recoveryDialogs
             .onChange(of: model.recordingRecoveryBusy) { busy in if !busy { reload() } }
-            .onChange(of: model.recordingMaintenanceBusy) { busy in if !busy { reload() } }
+            .onChange(of: model.recordingMaintenanceBusy) { busy in
+                if busy { stop() } else { reload() }
+            }
             .onChange(of: model.pendingCaptureFinalizations) { pending in if pending == 0 { reload() } }
-            .onAppear { reload() }
+            .task(id: reloadID) { await refreshRecords() }
             .onDisappear { stop() }
             .onChange(of: selected) { _ in
                 showCoverage = false
@@ -64,11 +68,8 @@ struct CallRecordingsView: View {
             }
             .onChange(of: search) { _ in
                 if !filtered.contains(where: { $0.id == selected }) {
+                    // The selection observer owns playback and transcript changes.
                     selected = filtered.first?.id
-                    stop()
-                    showCoverage = false
-                    selectAvailableChannel()
-                    loadTranscript()
                 }
             }
             .onChange(of: historyTab) { _ in stop() }
@@ -111,6 +112,7 @@ struct CallRecordingsView: View {
         HStack {
             Text("通话记录").font(.headline)
             Spacer()
+            if loadingRecords { ProgressView().controlSize(.small).accessibilityLabel("正在读取录音") }
             Menu {
                 Button("打开目录") { model.openLocalRecordings() }
                 Button("刷新记录") { reload() }
@@ -167,7 +169,8 @@ struct CallRecordingsView: View {
             if let record = current {
                 recordDetails(record)
             } else {
-                Text(filtered.isEmpty ? (records.isEmpty ? "暂无通话记录" : "没有匹配记录") : "请选择通话记录")
+                Text(loadingRecords && records.isEmpty ? "正在读取记录…" :
+                     (filtered.isEmpty ? (records.isEmpty ? "暂无通话记录" : "没有匹配记录") : "请选择通话记录"))
                     .foregroundStyle(.secondary)
                 Spacer()
             }
@@ -288,14 +291,47 @@ struct CallRecordingsView: View {
     }
 
     private func reload() {
-        stop()
+        reloadID = UUID()
+    }
+
+    @MainActor
+    private func refreshRecords() async {
+        let request = reloadID
+        let root = LocalCallCapture.directory
+        let cutoff = model.recordingRecoveryCutoff
+        loadingRecords = true
+        let worker = Task.detached(priority: .utility) {
+            Self.scanRecords(root: root, cutoff: cutoff)
+        }
+        let snapshot = await withTaskCancellationHandler(operation: {
+            await worker.value
+        }, onCancel: { worker.cancel() })
+        guard !Task.isCancelled, request == reloadID else { return }
+        let previous = current
+        records = snapshot.records
+        recoverable = snapshot.recoverable
+        loadingRecords = false
+        if !filtered.contains(where: { $0.id == selected }) {
+            selected = filtered.first?.id
+        } else if previous != current {
+            stop()
+            selectAvailableChannel()
+            loadTranscript()
+        }
+        // Unchanged selected recording: keep playback, channel and transcript.
+    }
+
+    private nonisolated static func scanRecords(root: URL, cutoff: Date)
+        -> (records: [Record], recoverable: [EmergencyRecordingRecovery.Candidate]) {
         let fm = FileManager.default
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .creationDateKey, .contentModificationDateKey]
-        let folders = (try? fm.contentsOfDirectory(at: LocalCallCapture.directory,
+        guard let rootValues = try? root.resourceValues(forKeys: keys),
+              rootValues.isDirectory == true, rootValues.isSymbolicLink == false else { return ([], []) }
+        let folders = (try? fm.contentsOfDirectory(at: root,
             includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])) ?? []
-        recoverable = EmergencyRecordingRecovery.candidates(root: LocalCallCapture.directory, before: model.recordingRecoveryCutoff)
-        records = folders.compactMap { folder -> Record? in
-            guard UUID(uuidString: folder.lastPathComponent) != nil,
+        let recoverable = EmergencyRecordingRecovery.candidates(root: root, before: cutoff)
+        let records = folders.compactMap { folder -> Record? in
+            guard !Task.isCancelled, UUID(uuidString: folder.lastPathComponent) != nil,
                   let values = try? folder.resourceValues(forKeys: keys),
                   values.isDirectory == true, values.isSymbolicLink == false,
                   safeFile(folder, name: "transcript.txt") != nil,
@@ -361,9 +397,7 @@ struct CallRecordingsView: View {
             }
             return Record(id: folder.lastPathComponent, folder: folder, date: date, seconds: seconds, callerNumber: callerNumber, coverage: coverage, recovered: recovered, channels: channels)
         }.sorted { $0.date > $1.date }
-        if !filtered.contains(where: { $0.id == selected }) { selected = filtered.first?.id }
-        selectAvailableChannel()
-        loadTranscript()
+        return (records, recoverable)
     }
     private func selectAvailableChannel() {
         guard let current, !current.channels.contains(channel),
@@ -371,27 +405,27 @@ struct CallRecordingsView: View {
         channel = first
     }
 
-    private func safeFile(_ folder: URL, name: String) -> URL? {
+    private nonisolated static func safeFile(_ folder: URL, name: String) -> URL? {
+        guard let parent = try? folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              parent.isDirectory == true, parent.isSymbolicLink == false else { return nil }
         let file = folder.appendingPathComponent(name)
         guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
               values.isRegularFile == true, values.isSymbolicLink == false else { return nil }
         return file
     }
-    private func boundedRead(_ file: URL, limit: Int) -> Data? {
-        guard let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
-              size >= 0, size <= limit else { return nil }
-        return try? Data(contentsOf: file)
+    private nonisolated static func boundedRead(_ file: URL, limit: Int) -> Data? {
+        BoundedLocalFile.read(file, limit: limit)
     }
     private func loadTranscript() {
         transcript = ""
-        guard let record = current, let url = safeFile(record.folder, name: "transcript.txt"),
-              let data = boundedRead(url, limit: 256 * 1024) else { return }
+        guard let record = current, let url = Self.safeFile(record.folder, name: "transcript.txt"),
+              let data = Self.boundedRead(url, limit: 256 * 1024) else { return }
         transcript = String(decoding: data, as: UTF8.self)
     }
     private func play(_ record: Record) {
         stop()
         guard !callActive, !model.recordingMaintenanceBusy, record.channels.contains(channel),
-              let file = safeFile(record.folder, name: channel + ".wav") else { return }
+              let file = Self.safeFile(record.folder, name: channel + ".wav") else { return }
         do {
             let audio = try AVAudioPlayer(contentsOf: file)
             player = audio
