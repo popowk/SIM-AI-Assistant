@@ -224,48 +224,49 @@ final class LocalCallCapture {
         }
         if recordAudio {
             do {
-                let fm = FileManager.default
-                let dir = Self.directory.appendingPathComponent(identifier, isDirectory: true)
-                try fm.createDirectory(at: Self.directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-                try Self.write(Self.wav(payload.0), to: dir.appendingPathComponent("caller.wav"))
-                try Self.write(Self.wav(payload.1), to: dir.appendingPathComponent("assistant.wav"))
-                let pads = payload.4
-                var alignedCaller = Data(repeating: 0, count: pads.caller * 640) + payload.0
-                var alignedAssistant = Data(repeating: 0, count: pads.assistant * 640) + payload.1
-                let placements = RecordingSegmentTimeline.placements(segments: payload.5,
-                    callerFrames: payload.0.count / 640, assistantFrames: payload.1.count / 640)
-                if let placements {
-                    alignedCaller = Self.place(payload.0, placements: placements, uplink: false)
-                    alignedAssistant = Self.place(payload.1, placements: placements, uplink: true)
+                try RecordingArchiveTransaction.publish(root: Self.directory, id: identifier) { dir in
+                    try Self.write(Self.wav(payload.0), to: dir.appendingPathComponent("caller.wav"))
+                    try Self.write(Self.wav(payload.1), to: dir.appendingPathComponent("assistant.wav"))
+                    let pads = payload.4
+                    let placements = RecordingSegmentTimeline.placements(segments: payload.5,
+                        callerFrames: payload.0.count / 640, assistantFrames: payload.1.count / 640)
+                    let alignedCaller: Data
+                    let alignedAssistant: Data
+                    if let placements {
+                        alignedCaller = Self.place(payload.0, placements: placements, uplink: false)
+                        alignedAssistant = Self.place(payload.1, placements: placements, uplink: true)
+                    } else {
+                        alignedCaller = pads.caller == 0 ? payload.0 : Data(repeating: 0, count: pads.caller * 640) + payload.0
+                        alignedAssistant = pads.assistant == 0 ? payload.1 : Data(repeating: 0, count: pads.assistant * 640) + payload.1
+                    }
+                    let mixed = RecordingPCMMixer.mix(alignedCaller, alignedAssistant)
+                    try Self.write(Self.wav(mixed), to: dir.appendingPathComponent("mixed.wav"))
+                    try Self.write(Data(text.utf8), to: dir.appendingPathComponent("transcript.txt"))
+                    var metadata = payload.3
+                    // Local authorized archive only, after diagnostic metrics
+                    // were extracted. Do not persist unknown or invalid numbers.
+                    if let number = savedCallerNumber {
+                        metadata["callerNumber"] = number
+                    }
+                    metadata["mixedAlignment"] = placements == nil ? "FIRST_FRAME_ONLY_FALLBACK" : "PER_TRANSPORT_SEGMENT_MAC_TIMING_ESTIMATE"
+                    metadata["mixedDurationMs"] = mixed.count / 32
+                    diagnosticMetrics["mixedDurationMs"] = String(mixed.count / 32)
+                    metadata["mixedSegmentPlacements"] = placements?.map { placement in
+                        ["callerRawStartFrame": placement.callerRange.lowerBound,
+                         "callerRawFrameCount": placement.callerRange.count,
+                         "assistantRawStartFrame": placement.assistantRange.lowerBound,
+                         "assistantRawFrameCount": placement.assistantRange.count,
+                         "callerMixedStartFrame": placement.callerAt,
+                         "assistantMixedStartFrame": placement.assistantAt]
+                    } ?? []
+                    metadata["streamReceivedFrames"] = max(0, receivedFrames)
+                    metadata["streamSentFrames"] = max(0, sentFrames)
+                    metadata["endReason"] = reason
+                    metadata["checkpointStatus"] = checkpointOK ? "FLUSHED" : "UNAVAILABLE_OR_FAILED"
+                    metadata["reviewStatus"] = review == nil ? "FAILED_OR_UNAVAILABLE" : (reviewed.isEmpty ? "NO_TEXT" : "COMPLETED")
+                    try Self.write(try JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys]),
+                        to: dir.appendingPathComponent("recording-info.json"))
                 }
-                let mixed = Self.mix(alignedCaller, alignedAssistant)
-                try Self.write(Self.wav(mixed), to: dir.appendingPathComponent("mixed.wav"))
-                try Self.write(Data(text.utf8), to: dir.appendingPathComponent("transcript.txt"))
-                var metadata = payload.3
-                // Local authorized archive only, after diagnostic metrics
-                // were extracted. Do not persist unknown or invalid numbers.
-                if let number = savedCallerNumber {
-                    metadata["callerNumber"] = number
-                }
-                metadata["mixedAlignment"] = placements == nil ? "FIRST_FRAME_ONLY_FALLBACK" : "PER_TRANSPORT_SEGMENT_MAC_TIMING_ESTIMATE"
-                metadata["mixedDurationMs"] = mixed.count / 32
-                diagnosticMetrics["mixedDurationMs"] = String(mixed.count / 32)
-                metadata["mixedSegmentPlacements"] = placements?.map { placement in
-                    ["callerRawStartFrame": placement.callerRange.lowerBound,
-                     "callerRawFrameCount": placement.callerRange.count,
-                     "assistantRawStartFrame": placement.assistantRange.lowerBound,
-                     "assistantRawFrameCount": placement.assistantRange.count,
-                     "callerMixedStartFrame": placement.callerAt,
-                     "assistantMixedStartFrame": placement.assistantAt]
-                } ?? []
-                metadata["streamReceivedFrames"] = max(0, receivedFrames)
-                metadata["streamSentFrames"] = max(0, sentFrames)
-                metadata["endReason"] = reason
-                metadata["checkpointStatus"] = checkpointOK ? "FLUSHED" : "UNAVAILABLE_OR_FAILED"
-                metadata["reviewStatus"] = review == nil ? "FAILED_OR_UNAVAILABLE" : (reviewed.isEmpty ? "NO_TEXT" : "COMPLETED")
-                try Self.write(try JSONSerialization.data(withJSONObject: metadata, options: [.prettyPrinted, .sortedKeys]),
-                    to: dir.appendingPathComponent("recording-info.json"))
                 let rx = payload.0.count / 640, tx = payload.1.count / 640
                 let coverage = rx == 0 || tx == 0 || rx != receivedFrames || tx != sentFrames
                     ? "；存在未保存帧（可能含授权前音频），请查看录音详情" : ""
@@ -438,22 +439,6 @@ final class LocalCallCapture {
         return output
     }
 
-    private static func mix(_ incoming: Data, _ outgoing: Data) -> Data {
-        let a = [UInt8](incoming), b = [UInt8](outgoing)
-        let count = max(a.count, b.count)
-        var result = Data(); result.reserveCapacity(count)
-        func sample(_ bytes: [UInt8], _ offset: Int) -> Int32 {
-            guard offset + 1 < bytes.count else { return 0 }
-            return Int32(Int16(bitPattern: UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)))
-        }
-        for offset in stride(from: 0, to: count - count % 2, by: 2) {
-            let sum = sample(a, offset) + sample(b, offset)
-            let bits = UInt16(bitPattern: Int16(clamping: sum))
-            result.append(UInt8(truncatingIfNeeded: bits))
-            result.append(UInt8(truncatingIfNeeded: bits >> 8))
-        }
-        return result
-    }
     static func wav(_ pcm: Data) -> Data {
         var d = Data()
         func u16(_ v: UInt16) { var x = v.littleEndian; withUnsafeBytes(of: &x) { d.append(contentsOf: $0) } }
