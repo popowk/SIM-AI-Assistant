@@ -257,7 +257,7 @@ extension AssistantModel {
         }
         if source == "WIFI_DIRECT" {
             if !wifiDirectActive {
-                nextCompanionVersionCheck = .distantPast
+                nextCompanionVersionCheck = 0
                 wifiDirectActive = true
             }
             let shizuku = snapshot.shizukuReady == true
@@ -320,7 +320,7 @@ extension AssistantModel {
         if liveBridgeStatus != bridgeStatus { liveBridgeStatus = bridgeStatus }
         if priorSession != bridgeCursor.session {
             companionVersionRequestID = nil
-            nextCompanionVersionCheck = .distantPast
+            nextCompanionVersionCheck = 0
             installedCompanionVersion = "待查询"
             companionPermissions = .init()
         }
@@ -410,7 +410,7 @@ extension AssistantModel {
                     if self.shizukuAudioReady { self.shizukuAudioReady = false }
                     if self.isShizukuReady { self.isShizukuReady = false }
                     if self.companionVersionRequestID != nil { self.companionVersionRequestID = nil }
-                    self.nextCompanionVersionCheck = .distantPast
+                    self.nextCompanionVersionCheck = 0
                     if self.installedCompanionVersion != "待连接" { self.installedCompanionVersion = "待连接" }
                     if self.companionPermissions != .init() { self.companionPermissions = .init() }
                     if self.lastAndroidAnswerPermission != nil { self.lastAndroidAnswerPermission = nil }

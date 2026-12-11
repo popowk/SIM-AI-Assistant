@@ -426,16 +426,16 @@ final class AssistantModel: ObservableObject {
     @Published var aiReplyUplinkUnderflow = 0
     @Published var aiReplyPeakRMS = 0.0
     private var warnedSilentGPTReturn = false
-    private var recentCallerSignalAt = Date.distantPast
-    private var recentReplySignalAt = Date.distantPast
+    private var recentCallerSignalAt: TimeInterval = -.infinity
+    private var recentReplySignalAt: TimeInterval = -.infinity
     private var voiceRecovery = VoiceRecoveryPolicy()
     var userStoppedReceptionForCall = false
-    var voiceRecoveryDeadline: Date?
-    private var gptTransportRecovering = false
+    var voiceRecoveryDeadline: TimeInterval?
+    private(set) var gptTransportRecovering = false
     private var gptInputRebindAttempted = false
-    private var gptInputRebindAt = Date.distantPast
+    private var gptInputRebindAt: TimeInterval = -.infinity
     var nextCallWebhookDrainAt = Date.distantPast
-    private var voiceRecoveryStartedAt = Date.distantPast
+    private var voiceRecoveryStartedAt: TimeInterval = -.infinity
     private var ranBlackHoleInputProbe = false
     @Published var blackHoleActualInputStatus = "尚未验证 BlackHole 2ch 输入回环"
     @Published var liveVoiceRxFrames = 0
@@ -621,9 +621,9 @@ final class AssistantModel: ObservableObject {
     var autoHangupAttempted = false
     private var resumeAIForwardAfterVoicePause = false
     private var resumeAIForwardAfterIsolationRestored = false
-    private var voiceSessionID = ""
-    private var voiceStreamStopping = false
-    private var pendingMicrophonePermission: CallMicrophonePermissionRequest?
+    private(set) var voiceSessionID = ""
+    private(set) var voiceStreamStopping = false
+    var pendingMicrophonePermission: CallMicrophonePermissionRequest?
     var pendingBlackHoleInstallChannels: Int?
     var nextBlackHoleInstallCheck = Date.distantPast
     var bridgeTimer: Timer?
@@ -982,7 +982,7 @@ final class AssistantModel: ObservableObject {
               livePhoneState == "OFFHOOK", liveVoiceActive,
               embeddedVoiceBrowser.automaticVoiceButtonEnabled,
               !autoHangupAttempted else { return }
-        let now = Date()
+        let now = ProcessInfo.processInfo.systemUptime
         let ready = embeddedVoiceBrowser.microphoneActive &&
             embeddedVoiceBrowser.isolatedMicrophoneReady && embeddedVoiceBrowser.isolatedOutputReady &&
             isSystemOutputSafeForIsolatedReturn()
@@ -993,7 +993,7 @@ final class AssistantModel: ObservableObject {
                 if !tryLocalFallbackDuringCall() { requestAutomaticHangup(reason: "GPT_RECOVERY_TIMEOUT") }
                 return
             }
-            if ready && now.timeIntervalSince(voiceRecoveryStartedAt) >= 2 {
+            if ready && (now - voiceRecoveryStartedAt) >= 2 {
                 if !chatGPTVoiceRouteEnabled || !aiReplyMonitorEnabled { enableGPTTwoWayPhoneBridge() }
                 else if !aiReplyToPhoneEnabled { setAIReplyToPhone(true) }
                 if aiReplyToPhoneEnabled && recentReplySignalAt > voiceRecoveryStartedAt {
@@ -1018,15 +1018,15 @@ final class AssistantModel: ObservableObject {
             return
         }
         guard aiReplyMonitorEnabled || chatGPTVoiceRouteEnabled || voiceRecovery.hasAttempted == false else { return }
-        let speakingRecently = now.timeIntervalSince(recentCallerSignalAt) <= 2
-        let persistentInputFailure = gptInputRebindAttempted && now.timeIntervalSince(gptInputRebindAt) >= 5 && recentReplySignalAt < gptInputRebindAt
-        let replyingRecently = now.timeIntervalSince(recentReplySignalAt) <= 3
+        let speakingRecently = (now - recentCallerSignalAt) <= 2
+        let persistentInputFailure = gptInputRebindAttempted && (now - gptInputRebindAt) >= 5 && recentReplySignalAt < gptInputRebindAt
+        let replyingRecently = (now - recentReplySignalAt) <= 3
         guard voiceRecovery.observe(routeReady: ready && !persistentInputFailure, callerRecentlyAudible: speakingRecently,
                                     replyRecentlyAudible: replyingRecently, now: now) else { return }
         if aiReplyToPhoneEnabled { setAIReplyToPhone(false) }
         voiceStopCheckGeneration += 1
         voiceRecoveryStartedAt = now
-        voiceRecoveryDeadline = now.addingTimeInterval(25)
+        voiceRecoveryDeadline = now + 25
         autoCallStatus = "检测到 GPT 音频异常，正在自动重建 Voice（仅一次）"
         log(.warn, .audio, "自动重建当前 GPT Voice 会话", details: ["reason": "GPT_RECOVERY_RESTART"])
         embeddedVoiceBrowser.restartVoiceForRecovery()
@@ -1545,12 +1545,12 @@ final class AssistantModel: ObservableObject {
         voiceRecovery = VoiceRecoveryPolicy()
         voiceRecoveryDeadline = nil
         gptTransportRecovering = false
-        voiceRecoveryStartedAt = .distantPast
-        recentCallerSignalAt = .distantPast
-        recentReplySignalAt = .distantPast
+        voiceRecoveryStartedAt = -.infinity
+        recentCallerSignalAt = -.infinity
+        recentReplySignalAt = -.infinity
         ranBlackHoleInputProbe = false
         gptInputRebindAttempted = false
-        gptInputRebindAt = .distantPast
+        gptInputRebindAt = -.infinity
         blackHoleActualInputStatus = "正在等待实际电话下行 PCM"
         liveVoiceRxFrames = 0
         livePhysicalRenderFrames = 0
@@ -1646,9 +1646,9 @@ final class AssistantModel: ObservableObject {
                         self.stopLiveVoice()
                         break
                     }
-                    self.voiceRecoveryStartedAt = Date()
-                    self.voiceRecoveryDeadline = Date().addingTimeInterval(25)
-                    self.recentReplySignalAt = .distantPast
+                    self.voiceRecoveryStartedAt = ProcessInfo.processInfo.systemUptime
+                    self.voiceRecoveryDeadline = self.voiceRecoveryStartedAt + 25
+                    self.recentReplySignalAt = -.infinity
                     self.autoCallStatus = "电话音频已恢复，重新核验 GPT Voice"
                     self.embeddedVoiceBrowser.restartVoiceForRecovery()
                 case .handshakeAttempts(let count):
@@ -1702,12 +1702,12 @@ final class AssistantModel: ObservableObject {
                     self.livePhysicalRenderFrames = monitorRendered
                     self.liveVirtualRenderFrames = virtualRendered
                 case .callerSilenceLimit:
-                    if !self.gptTransportRecovering && self.voiceRecoveryDeadline == nil &&
+                    if !self.voiceStreamStopping && !self.gptTransportRecovering && self.voiceRecoveryDeadline == nil &&
                        self.automaticAnswerAcknowledged && self.livePhoneState == "OFFHOOK" {
                         self.requestAutomaticHangup(reason: "CALLER_PCM_SILENCE")
                     }
                 case .gptSilenceLimit:
-                    if !self.gptTransportRecovering && self.voiceRecoveryDeadline == nil &&
+                    if !self.voiceStreamStopping && !self.gptTransportRecovering && self.voiceRecoveryDeadline == nil &&
                        self.automaticAnswerAcknowledged && self.livePhoneState == "OFFHOOK" &&
                        !self.localFallbackForCurrentRing && self.embeddedVoiceCaptureActive &&
                        self.chatGPTVoiceRouteEnabled && self.aiReplyToPhoneEnabled &&
@@ -1716,9 +1716,9 @@ final class AssistantModel: ObservableObject {
                     }
                 case .downlinkSignal(let peakRMS, let recentRMS):
                     self.liveDownlinkPeakRMS = peakRMS
-                    if recentRMS >= 0.012 { self.recentCallerSignalAt = Date() }
+                    if recentRMS >= 0.012 { self.recentCallerSignalAt = ProcessInfo.processInfo.systemUptime }
                 case .replyWindowSignal(let recentRMS):
-                    if recentRMS >= 0.002 { self.recentReplySignalAt = Date() }
+                    if recentRMS >= 0.002 { self.recentReplySignalAt = ProcessInfo.processInfo.systemUptime }
                 case .aiReturnMetrics(let captured, let monitorDropped, let uplinkUnderflow, let peakRMS):
                     self.aiReplyReceivedFrames = captured
                     self.aiReplyMonitorDropped = monitorDropped
@@ -1750,7 +1750,9 @@ final class AssistantModel: ObservableObject {
                                     let report = BlackHoleInputProbe.run(duration: 2.0)
                                     return report
                                 }.value
-                                guard let self, self.voiceSessionID == id else { return }
+                                guard let self, self.voiceSessionID == id, !self.voiceStreamStopping,
+                                      !self.userStoppedReceptionForCall, !self.gptTransportRecovering,
+                                      self.liveVoiceActive, self.chatGPTVoiceRouteEnabled else { return }
                                 self.blackHoleActualInputStatus =
                                     report.code == "BLACKHOLE2_LOOPBACK_PRESENT"
                                     ? "BlackHole 2ch 输入端确认有电话 PCM，正在核验 ChatGPT 网页"
@@ -1761,7 +1763,7 @@ final class AssistantModel: ObservableObject {
                                    self.autoCallAudioRequested, self.automaticAnswerAcknowledged,
                                    self.liveVoiceActive, self.chatGPTVoiceRouteEnabled {
                                     self.gptInputRebindAttempted = true
-                                    self.gptInputRebindAt = Date()
+                                    self.gptInputRebindAt = ProcessInfo.processInfo.systemUptime
                                     self.setChatGPTVoiceRoute(false)
                                     self.setChatGPTVoiceRoute(true)
                                     self.embeddedVoiceBrowser.checkActualMicrophoneRouting(force: true)
@@ -2079,72 +2081,13 @@ final class AssistantModel: ObservableObject {
         restoreAutomaticGPTOutput()
     }
 
-    /// Permission callbacks authorize one particular stream and phone event.
-    /// A later stop, route switch, or new call must not inherit that request.
-    func setLiveVoiceMicrophone(_ enabled: Bool) {
-        pendingMicrophonePermission = nil
-        if !enabled {
-            try? voiceStream?.setMicrophone(false)
-            liveVoiceMicrophoneEnabled = false
-            if liveVoiceActive && !voiceStreamStopping {
-                liveVoiceStatus = "电话下行实时播放中 · Mac 麦克风已静音"
-                log(.info, .audio, "用户关闭 Mac 电话上行麦克风")
-            }
-            return
-        }
-        guard canEnableLiveVoiceMicrophone,
-              let request = CallMicrophonePermissionRequest(audioSession: voiceSessionID,
-                  phoneSession: bridgeCursor.session, sequence: bridgeCursor.lastSequence) else { return }
-
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: enableLiveVoiceMicrophone()
-        case .notDetermined:
-            pendingMicrophonePermission = request
-            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
-                Task { @MainActor in
-                    guard let self, self.pendingMicrophonePermission == request else { return }
-                    self.pendingMicrophonePermission = nil
-                    guard self.canEnableLiveVoiceMicrophone,
-                          request.matches(audioSession: self.voiceSessionID,
-                              phoneSession: self.bridgeCursor.session,
-                              sequence: self.bridgeCursor.lastSequence) else { return }
-                    if granted { self.enableLiveVoiceMicrophone() }
-                    else { self.handleMicDenied() }
-                }
-            }
-        default: handleMicDenied()
-        }
-    }
-
-    private var canEnableLiveVoiceMicrophone: Bool {
-        liveVoiceActive && !voiceStreamStopping && !userStoppedReceptionForCall &&
-            !gptTransportRecovering && !localFallbackForCurrentRing &&
-            !aiReplyToPhoneEnabled && livePhoneState == "OFFHOOK" && voiceStream?.isActive == true
-    }
-
-    private func enableLiveVoiceMicrophone() {
-        guard canEnableLiveVoiceMicrophone, let voiceStream else { return }
-        do {
-            try voiceStream.setMicrophone(true)
-            liveVoiceMicrophoneEnabled = true
-            liveVoiceStatus = "双向实时语音已开启（建议佩戴耳机防止回声）"
-            log(.info, .audio, "用户主动开启 Mac 实时通话麦克风")
-        } catch {
-            liveVoiceMicrophoneEnabled = false
-            liveVoiceStatus = "Mac 麦克风启动失败，请检查输入设备及权限"
-            let err = error as NSError
-            log(.warn, .audio, "实时通话麦克风无法启动",
-                details: ["errorDomain": err.domain, "errorCode": "\(err.code)"])
-        }
-    }
-
     /// Embedded APK metadata is generated from Android build.gradle.kts
     /// during packaging and validated against the actual APK in CI.
 
 
     @Published var installedCompanionVersion = "待连接"
     @Published var companionVersionRequestID: UUID?
-    var nextCompanionVersionCheck = Date.distantPast
+    var nextCompanionVersionCheck: TimeInterval = 0
 
 
 

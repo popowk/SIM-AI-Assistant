@@ -35,6 +35,7 @@ fix/webhook-wire-test-determinism	ba23ac2d0fc626d1ad6d6d1541aa5b784abcf530	63
 perf/log-rotation-budget	7ba3a219c76e997efdcda41ba848e2ec439dbf2c	56
 refactor/extract-android-companion	a975dd843b0d3c5fd3e616dd2f18bb9f7030bc51	60
 refactor/unify-webhook-internal-names	a81b7af3791313b6c73a68c86bde2755445cda4e	57
+fix/late-apk-verification-v0551	329b8d97501dce5ed81723b799c60b408b975546	125
 AUDITED_LEGACY
 branches="$(gh api --paginate "repos/$repo/branches?per_page=100" --jq '.[] | select(.protected == false) | [.name,.commit.sha] | @tsv')"
 while IFS=$'\t' read -r branch head; do

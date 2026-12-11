@@ -49,6 +49,17 @@ final class CompanionVersionStatusTests: XCTestCase {
         XCTAssertFalse(ReceptionMaintenancePolicy.permitsReplacement(monitoring: true, state: "IDLE", connected: true, snapshotAge: nil))
     }
 
+    func testADBPermissionFilterIncludesAllParsedPermissionNames() {
+        let filter = CompanionPermissions.adbPermissionFilter
+        for name in ["READ_PHONE_STATE", "ANSWER_PHONE_CALLS", "RECEIVE_SMS",
+                     "POST_NOTIFICATIONS", "READ_CALL_LOG", "SEND_SMS"] {
+            XCTAssertNotNil(("    android.permission." + name + ": granted=true")
+                .range(of: filter, options: .regularExpression))
+        }
+        XCTAssertNotNil(" User 10: installed=true".range(of: filter, options: .regularExpression))
+        XCTAssertNil(" android.permission.CAMERA: granted=true".range(of: filter, options: .regularExpression))
+    }
+
     func testUSBPermissionInspectionUsesCurrentUserAndUnknown() {
         let dump = """
           User 0: installed=true

@@ -5,9 +5,10 @@ public enum RecordingMaintenancePolicy {
     public static func normalized(_ days: Int) -> Int {
         allowedDays.contains(days) ? days : 0
     }
-    public static func eligible(id: String, lastModified: Date, now: Date, days: Int) -> Bool {
+    public static func eligible(id: String, lastModified: Date, now: Date, days: Int,
+                                hasCheckpoint: Bool = false) -> Bool {
         let days = normalized(days)
-        return days > 0 && UUID(uuidString: id) != nil &&
+        return days > 0 && !hasCheckpoint && UUID(uuidString: id) != nil &&
             now.timeIntervalSince(lastModified) >= Double(days) * 86_400
     }
 }
