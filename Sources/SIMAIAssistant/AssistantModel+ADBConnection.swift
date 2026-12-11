@@ -73,7 +73,7 @@ extension AssistantModel {
             if connected { self.inspectInstalledCompanionVersion(force: false) }
             else if !stableConnected {
                 self.companionVersionRequestID = nil
-                self.nextCompanionVersionCheck = .distantPast
+                self.nextCompanionVersionCheck = 0
                 self.installedCompanionVersion = "待连接"
                 self.companionPermissions = .init()
             }
@@ -109,7 +109,7 @@ extension AssistantModel {
         liveBridgeLastSync = nil
         lastAdvancingPhoneObservation = nil
         companionVersionRequestID = nil
-        nextCompanionVersionCheck = .distantPast
+        nextCompanionVersionCheck = 0
         installedCompanionVersion = "待连接"
         companionPermissions = .init()
         lastAndroidAnswerPermission = nil

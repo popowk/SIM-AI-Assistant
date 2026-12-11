@@ -12,6 +12,7 @@ final class CallRecordingCheckpoint {
     private var failed = false
     private var discarded = false
     private var prepared = false
+    private var ownsDirectory = false
 
     init(root: URL, identifier: String) {
         self.root = root
@@ -27,8 +28,15 @@ final class CallRecordingCheckpoint {
                 if !prepared {
                     try fm.createDirectory(at: root, withIntermediateDirectories: true,
                         attributes: [.posixPermissions: 0o700])
+                    let rootInfo = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    guard rootInfo.isDirectory == true, rootInfo.isSymbolicLink == false,
+                          !fm.fileExists(atPath: directory.path) else {
+                        failed = true
+                        return
+                    }
                     try fm.createDirectory(at: directory, withIntermediateDirectories: false,
                         attributes: [.posixPermissions: 0o700])
+                    ownsDirectory = true
                     let note = "未完成的本地应急录音；可能不完整。仅在具备必要授权时查看或保留，无法确认授权时请删除。不自动转发。\n"
                     try write(Data(note.utf8), name: "README.txt")
                     prepared = true
@@ -48,7 +56,7 @@ final class CallRecordingCheckpoint {
     func discard() {
         queue.sync {
             discarded = true
-            try? FileManager.default.removeItem(at: directory)
+            if ownsDirectory { try? FileManager.default.removeItem(at: directory) }
         }
     }
 

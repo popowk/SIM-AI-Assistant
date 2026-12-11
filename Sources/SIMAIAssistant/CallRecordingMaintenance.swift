@@ -30,6 +30,7 @@ enum CallRecordingMaintenance {
               rootValues.isDirectory == true, rootValues.isSymbolicLink == false,
               let folders = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(keys)) else { return (0, 0) }
         let expected: Set<String> = ["caller.wav", "assistant.wav", "mixed.wav", "transcript.txt", "recording-info.json"]
+        let names = Set(folders.map(\.lastPathComponent))
         var moved = 0, failed = 0
         let now = Date()
         for folder in folders {
@@ -48,7 +49,8 @@ enum CallRecordingMaintenance {
                 latest = max(latest, date)
             }
             guard safe, RecordingMaintenancePolicy.eligible(id: folder.lastPathComponent,
-                lastModified: latest, now: now, days: days) else { continue }
+                lastModified: latest, now: now, days: days,
+                hasCheckpoint: names.contains("未完成-" + folder.lastPathComponent)) else { continue }
             do { try fm.trashItem(at: folder, resultingItemURL: nil); moved += 1 }
             catch { failed += 1 }
         }

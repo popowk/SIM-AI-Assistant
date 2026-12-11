@@ -152,7 +152,9 @@ extension AssistantModel {
     }
 
     func setChatGPTVoiceRoute(_ enabled: Bool) {
-        guard liveVoiceActive, let voiceStream else { return }
+        guard liveVoiceActive, let voiceStream,
+              !enabled || (!voiceStreamStopping && !gptTransportRecovering &&
+                           !userStoppedReceptionForCall && voiceStream.isActive) else { return }
         do {
             try voiceStream.setChatGPTInputRouting(enabled)
             chatGPTVoiceRouteEnabled = enabled
@@ -172,7 +174,9 @@ extension AssistantModel {
     }
 
     func setAIReplyMonitor(_ enabled: Bool) {
-        guard liveVoiceActive, let voiceStream else { return }
+        guard liveVoiceActive, let voiceStream,
+              !enabled || (!voiceStreamStopping && !gptTransportRecovering &&
+                           !userStoppedReceptionForCall && voiceStream.isActive) else { return }
         if enabled {
             guard prepareAutomaticGPTOutput() else {
                 aiReplyReturnStatus = "无法自动切换 BlackHole 16ch，未开启监听"

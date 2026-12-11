@@ -13,6 +13,13 @@ final class RecordingMaintenancePolicyTests: XCTestCase {
         XCTAssertFalse(RecordingMaintenancePolicy.eligible(id: id, lastModified: now, now: now, days: 7))
         XCTAssertTrue(RecordingMaintenancePolicy.eligible(id: id, lastModified: old, now: now, days: 7))
     }
+    func testRetentionNeverResurrectsMatchingCheckpoint() {
+        let now = Date()
+        let old = now.addingTimeInterval(-30 * 86_400)
+        let id = UUID().uuidString
+        XCTAssertTrue(RecordingMaintenancePolicy.eligible(id: id, lastModified: old, now: now, days: 7))
+        XCTAssertFalse(RecordingMaintenancePolicy.eligible(id: id, lastModified: old, now: now, days: 7, hasCheckpoint: true))
+    }
     func testGapTrackerDoesNotCountNormalPacing() {
         var tracker = PCMGapTracker()
         XCTAssertFalse(tracker.observe(1))
