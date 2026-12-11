@@ -49,6 +49,38 @@ final class CompanionVersionStatusTests: XCTestCase {
         XCTAssertFalse(ReceptionMaintenancePolicy.permitsReplacement(monitoring: true, state: "IDLE", connected: true, snapshotAge: nil))
     }
 
+    func testManualOfflineMacUpdateDoesNotRequirePhoneHeartbeat() {
+        let prepared = Date(timeIntervalSince1970: 100)
+        for state in ["未连接", "IDLE"] {
+            XCTAssertTrue(ReceptionMaintenancePolicy.permitsPreparedReplacement(
+                monitoring: true, state: state, connected: false, snapshotAge: nil,
+                observation: nil, preparedAt: prepared, userInitiated: true))
+            XCTAssertFalse(ReceptionMaintenancePolicy.permitsPreparedReplacement(
+                monitoring: true, state: state, connected: false, snapshotAge: nil,
+                observation: nil, preparedAt: prepared, userInitiated: false))
+        }
+        for state in ["RINGING", "OFFHOOK"] {
+            XCTAssertFalse(ReceptionMaintenancePolicy.permitsPreparedReplacement(
+                monitoring: true, state: state, connected: false, snapshotAge: nil,
+                observation: nil, preparedAt: prepared, userInitiated: true))
+        }
+    }
+
+    func testManualUpdateRechecksFreshIdleIfPhoneReconnects() {
+        let prepared = Date(timeIntervalSince1970: 100)
+        for manual in [true, false] {
+            XCTAssertFalse(ReceptionMaintenancePolicy.permitsPreparedReplacement(
+                monitoring: true, state: "IDLE", connected: true, snapshotAge: 1,
+                observation: prepared.addingTimeInterval(-1), preparedAt: prepared, userInitiated: manual))
+            XCTAssertFalse(ReceptionMaintenancePolicy.permitsPreparedReplacement(
+                monitoring: true, state: "IDLE", connected: true, snapshotAge: 4,
+                observation: prepared, preparedAt: prepared, userInitiated: manual))
+            XCTAssertTrue(ReceptionMaintenancePolicy.permitsPreparedReplacement(
+                monitoring: true, state: "IDLE", connected: true, snapshotAge: 1,
+                observation: prepared, preparedAt: prepared, userInitiated: manual))
+        }
+    }
+
     func testADBPermissionFilterIncludesAllParsedPermissionNames() {
         let filter = CompanionPermissions.adbPermissionFilter
         for name in ["READ_PHONE_STATE", "ANSWER_PHONE_CALLS", "RECEIVE_SMS",
