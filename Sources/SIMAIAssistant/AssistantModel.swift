@@ -658,7 +658,7 @@ final class AssistantModel: ObservableObject {
         } else {
             // Explicitly use an ephemeral fallback if the user profile is not writable.
             let emergency = FileManager.default.temporaryDirectory.appendingPathComponent("SIMAI-emergency-\(UUID().uuidString)")
-            logs = try! LogStore(directory: emergency)
+            logs = LogStore(deferredDirectory: emergency)
         }
         events = (try? logs.readRecent(limit: 100)) ?? []
         if let saved = WebhookStore.load() {

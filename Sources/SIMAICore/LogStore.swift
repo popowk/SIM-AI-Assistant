@@ -27,19 +27,35 @@ public final class LogStore: @unchecked Sendable {
     private var remainingBytes: Int64?
     private var bytesSinceScan: Int64 = 0
     private var lastScanUptime: TimeInterval?
+    private var directoryReady: Bool
 
     public init(directory: URL, maxAgeDays: Int = 14, maxTotalBytes: Int64 = 50 * 1024 * 1024,
                 manager: FileManager = .default) throws {
         self.directory = directory; self.maxAgeDays = maxAgeDays
         self.maxTotalBytes = maxTotalBytes; self.manager = manager
+        self.directoryReady = true
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
         try prune()
+    }
+
+    /// Creates a usable store without requiring disk access during app startup.
+    /// The directory is created on the first append; if that also fails, the
+    /// caller receives a normal write error instead of crashing initialization.
+    public init(deferredDirectory directory: URL, maxAgeDays: Int = 14,
+                maxTotalBytes: Int64 = 50 * 1024 * 1024, manager: FileManager = .default) {
+        self.directory = directory; self.maxAgeDays = maxAgeDays
+        self.maxTotalBytes = maxTotalBytes; self.manager = manager
+        self.directoryReady = false
     }
 
     @discardableResult
     public func append(_ event: DiagnosticEvent) throws -> DiagnosticEvent {
         let safe = event.sanitized()
         lock.lock(); defer { lock.unlock() }
+        if !directoryReady {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+            directoryReady = true
+        }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]
@@ -226,7 +242,8 @@ public final class LogStore: @unchecked Sendable {
     }
 
     private func logFiles() throws -> [URL] {
-        try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard directoryReady else { return [] }
+        return try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             .filter { url in
                 guard url.pathExtension == "jsonl" else { return false }
                 let stem = url.deletingPathExtension().lastPathComponent

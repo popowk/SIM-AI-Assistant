@@ -7,6 +7,27 @@ final class LogRotationBudgetTests: XCTestCase {
         DiagnosticEvent(sessionID: "rotation-test", level: .info, module: .system, message: message)
     }
 
+    func testDeferredDirectoryCreatesOnFirstAppendWithoutThrowingAtInitialization() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LogStore(deferredDirectory: directory)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        XCTAssertTrue(try store.readRecent().isEmpty)
+        try store.append(event("first deferred write"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.path))
+        XCTAssertEqual(try store.readRecent().map(\.message), ["first deferred write"])
+    }
+
+    func testDeferredDirectoryFailureIsReportedOnAppendInsteadOfInitializationCrash() throws {
+        let blocker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: blocker) }
+        try Data("not a directory".utf8).write(to: blocker)
+
+        let store = LogStore(deferredDirectory: blocker.appendingPathComponent("logs"))
+        XCTAssertThrowsError(try store.append(event("write should fail safely")))
+    }
+
     func testAppendRespectsConfiguredByteCap() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
