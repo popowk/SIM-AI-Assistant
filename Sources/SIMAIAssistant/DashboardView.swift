@@ -508,11 +508,11 @@ struct DashboardView: View {
                     Text(device.displayName).tag(device.id)
                 }
             }
-            .disabled(model.aiReplyMonitorEnabled)
+            .disabled(model.aiReplyMonitorEnabled || !model.canPerformPhoneMaintenance)
 
             HStack {
                 Button("麦克风测试") { model.runMicrophoneTest() }
-                    .disabled(model.isAudioTestRunning)
+                    .disabled(model.isAudioTestRunning || !model.canPerformPhoneMaintenance)
                 Button("刷新设备") { model.refresh() }
                 Button("恢复 GPT 音频") {
                     model.restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
@@ -520,8 +520,19 @@ struct DashboardView: View {
                 .disabled(!model.canPerformPhoneMaintenance)
                 .help("恢复 GPT 输入和输出设备路由")
             }
+            if model.probeStatus != "尚未测试" {
+                Text(model.probeStatus).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !model.blackHoleInstallerStatus.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    if model.blackHoleInstallerBusy { ProgressView().controlSize(.small) }
+                    Text(model.blackHoleInstallerStatus).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
-        .padding(12)
+        .padding(8)
     }
 
     private func audioDeviceRow(_ title: String, channels: Int, installed: Bool) -> some View {
@@ -536,6 +547,7 @@ struct DashboardView: View {
                     requestedBlackHoleChannels = channels
                     confirmBlackHoleDownload = true
                 }
+                .disabled(model.blackHoleInstallerBusy || !model.canPerformPhoneMaintenance)
                 .accessibilityLabel("安装 BlackHole \(channels)ch")
             }
         }
