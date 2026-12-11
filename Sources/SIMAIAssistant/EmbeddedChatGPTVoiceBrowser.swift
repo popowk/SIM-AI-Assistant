@@ -27,8 +27,9 @@ private final class SIMAIMicRouteSignalHandler: NSObject, WKScriptMessageHandler
                "BLACKHOLE2_TRACK_MUTED", "BLACKHOLE2_TRACK_UNMUTED",
                "BLACKHOLE2_RTP_AUDIO_PRESENT", "BLACKHOLE2_RTP_AUDIO_SILENT"].contains(code) else { return }
         let target = browser
-        Task { @MainActor [weak target] in
-            target?.receiveMicrophoneFrameSignal(code)
+        Task { @MainActor [weak self, weak target] in
+            guard let target, self?.browser === target else { return }
+            target.receiveMicrophoneFrameSignal(code)
         }
     }
 }
@@ -50,7 +51,7 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
     var onIsolatedMicrophoneChange: ((Bool) -> Void)?
     private var lastMicrophoneRouteCheck = Date.distantPast
     private var lastVerifiedMicrophoneFrameAt = Date.distantPast
-    private let microphoneSignalHandler = SIMAIMicRouteSignalHandler()
+    private var microphoneSignalHandler: SIMAIMicRouteSignalHandler?
 
     @Published private(set) var playbackBlocked = false
     private var playbackProbeGate = VoicePlaybackProbeGate()
@@ -214,12 +215,15 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
 
     // Merely constructing WKWebView can allocate WebKit processes. Keep
     // the whole web view lazy until an incoming call or manual sign-in.
-    lazy var webView: WKWebView = {
+    private var storedWebView: WKWebView?
+    var webView: WKWebView {
+        if let storedWebView { return storedWebView }
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
-        microphoneSignalHandler.browser = self
-        configuration.userContentController.add(microphoneSignalHandler,
-                                                 name: "simaiMicRoute")
+        let handler = SIMAIMicRouteSignalHandler()
+        handler.browser = self
+        microphoneSignalHandler = handler
+        configuration.userContentController.add(handler, name: "simaiMicRoute")
 
         // Media autoplay is not equivalent to microphone permission.
         configuration.mediaTypesRequiringUserActionForPlayback = []
@@ -234,8 +238,9 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = self
         view.uiDelegate = self
+        storedWebView = view
         return view
-    }()
+    }
     var onMicrophoneChange: ((Bool) -> Void)?
     var onDiagnostic: ((String) -> Void)?
     private var lastStartAttempt = Date.distantPast
@@ -248,7 +253,7 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
     }
 
     private var isOfficialPage: Bool {
-        let url = webView.url
+        let url = storedWebView?.url
         return url?.scheme?.lowercased() == "https" &&
             url?.host?.lowercased() == "chatgpt.com"
     }
@@ -314,6 +319,22 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
         }
         status = "空闲省内存：ChatGPT 网页已卸载，登录数据保留"
         onDiagnostic?("VOICE_PAGE_UNLOADED_IDLE")
+    }
+
+    /// Called only after the owning window has been detached. Do not use
+    /// this for ordinary call completion: keep the warm page between calls.
+    func discardWebView() {
+        releaseForIdle()
+        guard let view = storedWebView else { return }
+        invalidateRouteChecks()
+        microphoneSignalHandler?.browser = nil
+        view.navigationDelegate = nil
+        view.uiDelegate = nil
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "simaiMicRoute")
+        view.stopLoading()
+        view.removeFromSuperview()
+        storedWebView = nil
+        microphoneSignalHandler = nil
     }
 
     func resetStartAttemptThrottle() {
@@ -680,7 +701,7 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         // Helps distinguish an actual ChatGPT navigation from a programmatic
         // release/timeout. Do not log URLs, cookies, or page content.
-        guard loaded else { return }
+        guard webView === storedWebView, loaded else { return }
         invalidateRouteChecks()
         updateIsolatedOutputReady(false)
         updateIsolatedMicrophoneReady(false)
@@ -690,7 +711,7 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         // WebKit can crash/restart separately from the SIM AI process.
         // Never silently navigate away during an active cellular call.
-        guard loaded else { return }
+        guard webView === storedWebView, loaded else { return }
         invalidateRouteChecks()
         updateIsolatedOutputReady(false)
         updateIsolatedMicrophoneReady(false)
@@ -699,7 +720,7 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard loaded else { return }
+        guard webView === storedWebView, loaded else { return }
         updateIsolatedOutputReady(false)
         // Subframe navigations may complete after Voice has already started;
         // do not discard another frame's recent verified microphone track.
@@ -717,14 +738,14 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!,
                  withError error: Error) {
-        guard loaded, (error as NSError).code != NSURLErrorCancelled else { return }
+        guard webView === storedWebView, loaded, (error as NSError).code != NSURLErrorCancelled else { return }
         status = "内嵌网页加载失败；请检查网络，或改用外部浏览器"
         onDiagnostic?("VOICE_WEBVIEW_LOAD_FAILED")
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
                  withError error: Error) {
-        guard loaded, (error as NSError).code != NSURLErrorCancelled else { return }
+        guard webView === storedWebView, loaded, (error as NSError).code != NSURLErrorCancelled else { return }
         status = "登录或网页连接失败；嵌入式登录可能受到安全限制"
         onDiagnostic?("VOICE_WEBVIEW_NAVIGATION_FAILED")
     }
@@ -732,7 +753,7 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
     func webView(_ webView: WKWebView,
                  decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard let url = navigationAction.request.url else {
+        guard webView === storedWebView, let url = navigationAction.request.url else {
             decisionHandler(.cancel)
             return
         }
@@ -765,6 +786,10 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
                  initiatedByFrame frame: WKFrameInfo,
                  type: WKMediaCaptureType,
                  decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        guard webView === storedWebView, loaded else {
+            decisionHandler(.deny)
+            return
+        }
         // The user must authorize capture in the WebKit/macOS permission
         // prompt. Never automatically grant microphone to an auth provider.
         if origin.protocol == "https" && origin.host == "chatgpt.com" &&
@@ -790,6 +815,7 @@ final class EmbeddedChatGPTVoiceBrowser: NSObject, ObservableObject, WKNavigatio
                  createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction,
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard webView === storedWebView, loaded else { return nil }
         // An external authentication popup must remain in a trusted browser;
         // don't copy credentials or OAuth cookies from Safari back into WebKit.
         if let url = navigationAction.request.url, url.scheme == "https" {

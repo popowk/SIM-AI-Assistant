@@ -395,11 +395,11 @@ struct DashboardView: View {
     private var localModelControls: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Button(LocalModelStore.filesPresent ? "加载模型" : "下载模型") {
+                Button("准备模型") {
                     model.downloadLocalModel()
                 }
                 .disabled(model.localModelDownloading || model.localReceptionPreparing || callBusy)
-                .help("校验并加载本地模型；下载源跟随更新设置")
+                .help("校验已有模型，缺少或损坏时下载；下载源跟随更新设置")
                 if model.localModelDownloading || model.localReceptionPreparing {
                     ProgressView().controlSize(.small)
                 }

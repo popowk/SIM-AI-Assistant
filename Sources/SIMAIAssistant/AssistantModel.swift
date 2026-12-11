@@ -539,6 +539,17 @@ final class AssistantModel: ObservableObject {
         if force { embeddedVoiceWindowOpenedByUser = false }
     }
 
+    /// Explicit engine disable or application exit, not normal call completion.
+    private func discardEmbeddedVoiceWindow() {
+        hideEmbeddedVoiceWindow(force: true)
+        if let window = embeddedVoiceWindow {
+            window.contentView = nil
+            window.close()
+            embeddedVoiceWindow = nil
+        }
+        embeddedVoiceBrowser.discardWebView()
+    }
+
     /// End only a call that SIM AI actually auto-answered. This is a local
     /// safety shutdown; it never sends a blind Android end-call command and
     /// never clears ChatGPT cookies or other user login data.
@@ -814,8 +825,7 @@ final class AssistantModel: ObservableObject {
             idleOwnedVoiceCleanupAfter = nil
             // Hide before unloading; switching to local mode must not leave
             // a blank ChatGPT window or retain a stale manual-open flag.
-            hideEmbeddedVoiceWindow(force: true)
-            embeddedVoiceBrowser.releaseForIdle()
+            discardEmbeddedVoiceWindow()
             embeddedVoiceCaptureActive = false
             voiceSessionPrepared = false
             autoCallState.reset()
@@ -1198,8 +1208,7 @@ final class AssistantModel: ObservableObject {
             stopGPTTwoWayPhoneBridge()
         }
         voiceSessionPrepared = false
-        embeddedVoiceBrowser.releaseForIdle()
-        hideEmbeddedVoiceWindow()
+        discardEmbeddedVoiceWindow()
         restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
     }
 
