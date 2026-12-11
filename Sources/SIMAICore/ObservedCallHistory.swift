@@ -27,9 +27,13 @@ public struct ObservedCallTracker {
     public mutating func reset() { self = Self() }
 
     public mutating func observe(_ snapshot: PhoneBridgeSnapshot, events: [PhoneBridgeEvent], now: Date) -> [ObservedCall] {
-        guard snapshot.seq > 0, !snapshot.session.isEmpty, snapshot.session.count <= 128 else { return [] }
+        guard snapshot.schema == 1, snapshot.running, snapshot.seq > 0,
+              !snapshot.session.isEmpty, snapshot.session.count <= 128,
+              ["IDLE", "RINGING", "OFFHOOK"].contains(snapshot.state) else { return [] }
+        let newSession = snapshot.session != session
+        guard newSession || snapshot.seq >= sequence else { return [] }
         var completed: [ObservedCall] = []
-        if snapshot.session != session {
+        if newSession {
             if var old = pending {
                 old.outcome = .uncertain
                 completed.append(old)
@@ -38,9 +42,9 @@ public struct ObservedCallTracker {
             session = snapshot.session
             sequence = 0
         }
-        // Current state is safe to observe on first connection. Historical
-        // events from before that connection are not replayed by the cursor.
-        var transitions = events.filter { $0.seq > sequence && $0.seq <= snapshot.seq && $0.isKnownState }
+        // The history tracker can reset while the bridge cursor is active.
+        // Establish an independent baseline; do not import pre-enable events.
+        var transitions = (newSession ? [] : events).filter { $0.seq > sequence && $0.seq <= snapshot.seq && $0.isKnownState }
             .sorted { $0.seq < $1.seq }
         if snapshot.seq > sequence && transitions.last?.seq != snapshot.seq {
             let at = snapshot.events.last(where: { $0.seq == snapshot.seq && $0.state == snapshot.state })?.at ??
