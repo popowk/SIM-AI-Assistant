@@ -78,6 +78,33 @@ final class LogRotationBudgetTests: XCTestCase {
         XCTAssertEqual(try store.readRecent(limit: 1).map(\.message), ["完整末行"])
     }
 
+    func testExportSkipsDamagedUTF8AndPreservesChronologicalOrder() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try LogStore(directory: directory)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let first = event("第一条")
+        let second = event("第二条")
+        let third = event("第三条")
+        var damaged = try encoder.encode(first)
+        damaged.append(contentsOf: [0x0A, 0xFF, 0xFE, 0x0A])
+        damaged.append(try encoder.encode(second))
+        try damaged.write(to: directory.appendingPathComponent("events-20261210.jsonl"))
+        try encoder.encode(third).write(to: directory.appendingPathComponent("events-20261211.jsonl"))
+
+        let exported = try store.readAllSafeLines()
+        let events = try exported.split(separator: "\n").map {
+            try decoder.decode(DiagnosticEvent.self, from: Data($0.utf8))
+        }
+        XCTAssertEqual(events.map(\.id), [first.id, second.id, third.id])
+        XCTAssertEqual(events.map(\.message), ["第一条", "第二条", "第三条"])
+        XCTAssertTrue(exported.hasSuffix("\n"))
+        XCTAssertEqual(try store.readRecent(limit: 3).map(\.id), [third.id, second.id, first.id])
+    }
+
     func testPrunePreservesUnrelatedFilesAndSymbolicLinks() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
