@@ -128,18 +128,20 @@ public final class LogStore: @unchecked Sendable {
     public func readAllSafeLines() throws -> String {
         // Copy a coherent view of the current logs under the lock. Decode
         // and sanitize outside it so a concurrent call event can be appended.
-        let snapshots: [String] = try {
+        // Snapshot bytes rather than decoding a whole day as UTF-8: a
+        // damaged line must not prevent exporting the other valid events.
+        let snapshots: [Data] = try {
             lock.lock(); defer { lock.unlock() }
             return try logFiles().sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
-                .map { try String(contentsOf: $0, encoding: .utf8) }
+                .map { try Data(contentsOf: $0) }
         }()
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]
         var result = ""
         for snapshot in snapshots {
-            for line in snapshot.split(separator: "\n") {
-                guard let decoded = try? decoder.decode(DiagnosticEvent.self, from: Data(line.utf8)),
+            for line in snapshot.split(separator: 0x0A) {
+                guard let decoded = try? decoder.decode(DiagnosticEvent.self, from: Data(line)),
                       let data = try? encoder.encode(decoded.sanitized()),
                       let string = String(data: data, encoding: .utf8) else { continue }
                 result += string + "\n"

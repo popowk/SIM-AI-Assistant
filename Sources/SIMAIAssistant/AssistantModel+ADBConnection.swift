@@ -57,10 +57,7 @@ extension AssistantModel {
                                    "source": description])
             }
             if found.offline > 0 && found.authorized == 0 {
-                self.log(.warn, .system, "检测到 Android 设备处于离线 (offline) 状态，正在执行自动重连指令……")
-                Task.detached(priority: .utility) {
-                    _ = ADBInspector.reconnectOffline(at: path)
-                }
+                self.reconnectOfflineADBIfNeeded(at: path)
             }
             // One failed adb devices scan commonly happens while the
             // shell/PCM helper is busy. Do NOT treat a single empty scan
@@ -74,15 +71,37 @@ extension AssistantModel {
             else if !stableConnected {
                 self.companionVersionRequestID = nil
                 self.nextCompanionVersionCheck = 0
-                self.installedCompanionVersion = "待连接"
-                self.companionPermissions = .init()
+                if self.installedCompanionVersion != "待连接" { self.installedCompanionVersion = "待连接" }
+                if self.companionPermissions != .init() { self.companionPermissions = .init() }
             }
             if stableConnected && self.liveSyncEnabled && self.bridgeLink == nil {
                 self.resetBridgeRetry()
                 self.pollLiveBridge()
             } else if !stableConnected && self.liveSyncEnabled {
-                self.liveBridgeStatus = "ADB 暂时不可用，保留已有连接并自动重试"
+                let status = "ADB 暂时不可用，保留已有连接并自动重试"
+                if self.liveBridgeStatus != status { self.liveBridgeStatus = status }
             }
+        }
+    }
+
+    /// Manual and automatic scans share one reconnect command and cooldown.
+    /// Never start an ADB reconnect while a call owns the transport.
+    func reconnectOfflineADBIfNeeded(at path: String) {
+        guard !useShizukuWiFi, path == selectedADBPath, canPerformPhoneMaintenance,
+              !wifiTrustImporting, !webhookSyncBusy, !phoneDiagnosticsCollecting,
+              let token = adbOfflineReconnect.begin(now: ProcessInfo.processInfo.systemUptime) else { return }
+        let generation = adbScanGeneration
+        log(.warn, .system, "检测到离线 ADB 设备，正在自动重连")
+        Task { [weak self] in
+            let _ = await Task.detached(priority: .utility) {
+                ADBInspector.reconnectOffline(at: path)
+            }.value
+            guard let self else { return }
+            self.adbOfflineReconnect.finish(token, now: ProcessInfo.processInfo.systemUptime)
+            guard self.adbScanGeneration == generation, self.selectedADBPath == path,
+                  !self.useShizukuWiFi else { return }
+            // Let the next ordinary scan observe the result immediately.
+            self.nextADBScanAt = 0
         }
     }
 
@@ -169,7 +188,7 @@ extension AssistantModel {
 
     func schedulePhoneMonitorWakeIfNeeded(reason: String) {
         guard ["SNAPSHOT_INVALID_OR_STALE", "SNAPSHOT_UNAVAILABLE"].contains(reason),
-              liveSyncEnabled, !adbInstalling,
+              !useShizukuWiFi, liveSyncEnabled, !adbInstalling,
               ProcessInfo.processInfo.systemUptime >= nextPhoneMonitorWakeAt else { return }
         // Repeated background FGS wake requests can be rejected by vivo.
         // Avoid hammering ADB and triggering more competing adb commands.

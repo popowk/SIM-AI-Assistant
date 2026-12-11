@@ -230,34 +230,43 @@ struct DashboardView: View {
 
             Divider()
 
+            Picker("接待模式", selection: Binding(
+                get: { model.localReceptionEnabled },
+                set: { model.setLocalReceptionEnabled($0) }
+            )) {
+                Text("GPT").tag(false)
+                Text("本地").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .accessibilityLabel("接待模式")
+            .disabled(callBusy)
             HStack(spacing: 8) {
-                Picker("接待模式", selection: Binding(
-                    get: { model.localReceptionEnabled },
-                    set: { model.setLocalReceptionEnabled($0) }
-                )) {
-                    Text("GPT").tag(false)
-                    Text("本地").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .disabled(callBusy)
                 Toggle("自动接听", isOn: Binding(
                     get: { model.autoCallEnabled },
                     set: { model.setAutoCallEnabled($0) }
                 ))
+                Spacer(minLength: 0)
+                Button("接待规则") { showReceptionRules = true }
+                    .disabled(callBusy || model.appUpdating)
+                    .help("黑名单、白名单及定时接待")
             }
-            Button("接待规则") { showReceptionRules = true }
-                .disabled(callBusy || model.appUpdating)
-                .help("黑名单、白名单及定时接待")
             if model.localReceptionEnabled || model.localFallbackEnabled {
-                Picker(model.localReceptionEnabled ? "静默挂机" : "本地备用静默挂机", selection: $model.silenceHangupSeconds) {
-                    Text("关闭").tag(0)
-                    ForEach(1...5, id: \.self) { seconds in
-                        Text("\(seconds) 秒").tag(seconds)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.localReceptionEnabled ? "静默挂机" : "备用静默挂机")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Picker("静默挂机", selection: $model.silenceHangupSeconds) {
+                        Text("关闭").tag(0)
+                        ForEach(1...5, id: \.self) { seconds in
+                            Text("\(seconds) 秒").tag(seconds)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .accessibilityLabel(model.localReceptionEnabled ? "静默挂机" : "本地备用静默挂机")
+                    .disabled(callBusy)
+                    .help("仅自动接听生效；关闭同时禁用 GPT 静默挂机。GPT 启用时固定至少 15 秒。")
                 }
-                .pickerStyle(.segmented)
-                .disabled(callBusy)
-                .help("仅自动接听生效；关闭同时禁用 GPT 静默挂机。GPT 启用时固定至少 15 秒。")
             }
             if !model.localReceptionEnabled {
                 if model.localFallbackEnabled {
@@ -395,11 +404,11 @@ struct DashboardView: View {
     private var localModelControls: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Button(LocalModelStore.filesPresent ? "加载模型" : "下载模型") {
+                Button("准备模型") {
                     model.downloadLocalModel()
                 }
                 .disabled(model.localModelDownloading || model.localReceptionPreparing || callBusy)
-                .help("校验并加载本地模型；下载源跟随更新设置")
+                .help("校验已有模型，缺少或损坏时下载；下载源跟随更新设置")
                 if model.localModelDownloading || model.localReceptionPreparing {
                     ProgressView().controlSize(.small)
                 }

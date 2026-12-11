@@ -4,7 +4,7 @@ import SwiftUI
 import WebKit
 
 struct EmbeddedChatGPTWebView: NSViewRepresentable {
-    @ObservedObject var controller: EmbeddedChatGPTVoiceBrowser
+    let controller: EmbeddedChatGPTVoiceBrowser
     func makeNSView(context: Context) -> WKWebView { controller.webView }
     func updateNSView(_ nsView: WKWebView, context: Context) {}
 }
@@ -88,7 +88,6 @@ struct EmbeddedChatGPTVoiceWindow: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             EmbeddedChatGPTWebView(controller: browser)
-                .onAppear { browser.loadIfNeeded() }
                 // The model owns browser teardown, not view disappearance.
                 .frame(minHeight: 500)
         }

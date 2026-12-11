@@ -1,6 +1,5 @@
 #if os(macOS)
 import Foundation
-import CryptoKit
 import AppKit
 import SIMAICore
 
@@ -76,115 +75,6 @@ enum IncrementalAppUpdater {
         }
     }
 
-    private static func digest(_ file: URL) throws -> String {
-        let input = try FileHandle(forReadingFrom: file)
-        defer { try? input.close() }
-        var hasher = SHA256()
-        while true {
-            try Task.checkCancellation()
-            guard let chunk = try input.read(upToCount: 1024 * 1024), !chunk.isEmpty else { break }
-            hasher.update(data: chunk)
-        }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
-    }
-
-    private static func sameFile(_ url: URL, size: Int, hash: String) -> Bool {
-        guard let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
-              v.isRegularFile == true, v.isSymbolicLink == false, v.fileSize == size else { return false }
-        return (try? digest(url)) == hash
-    }
-
-    // Cache is optional and never authoritative. Only the current official
-    // manifest can authorize reuse; the staged and final copies are verified.
-    private static func updateCacheDirectory() -> URL? {
-        let fm = FileManager.default
-        guard let base = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
-        let root = base.appendingPathComponent("com.simai.assistant-update-blobs-v1", isDirectory: true)
-        do {
-            try fm.createDirectory(at: root, withIntermediateDirectories: true,
-                                   attributes: [.posixPermissions: 0o700])
-            guard root.resolvingSymlinksInPath().path == root.standardizedFileURL.path,
-                  let values = try? root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
-                  values.isDirectory == true, values.isSymbolicLink == false else { return nil }
-            return root
-        } catch { return nil }
-    }
-
-    private static func pruneCache(_ root: URL) {
-        let fm = FileManager.default
-        guard root.resolvingSymlinksInPath().path == root.standardizedFileURL.path,
-              let files = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys:
-                [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]) else { return }
-        let cutoff = Date().addingTimeInterval(-7 * 86_400)
-        var retained: [(URL, Int64, Date)] = []
-        var total: Int64 = 0
-        for file in files {
-            let name = file.lastPathComponent
-            guard name.range(of: #"^[0-9a-f]{64}\.bin$"#, options: .regularExpression) != nil ||
-                  name.range(of: #"^partial-[0-9A-Fa-f-]{36}\.tmp$"#, options: .regularExpression) != nil,
-                  let values = try? file.resourceValues(forKeys:
-                    [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]),
-                  values.isRegularFile == true, values.isSymbolicLink == false,
-                  let modified = values.contentModificationDate, let size = values.fileSize else { continue }
-            if modified < cutoff {
-                try? fm.removeItem(at: file)
-            } else {
-                total += Int64(size)
-                retained.append((file, Int64(size), modified))
-            }
-        }
-        // At most 512 MiB of recognized cache files after maintenance.
-        for (file, size, _) in retained.sorted(by: { $0.2 < $1.2 }) where total > 512 * 1024 * 1024 {
-            // Another instance may be writing a temporary file; leave it alone
-            // until it expires. Normal operation publishes only complete blobs.
-            guard file.pathExtension == "bin" else { continue }
-            if (try? fm.removeItem(at: file)) != nil { total -= size }
-        }
-    }
-
-    private static func stageCachedBlob(_ blob: IncrementalUpdateManifest.Blob, root: URL, destination: URL) -> Bool {
-        let fm = FileManager.default
-        let file = root.appendingPathComponent(blob.hash + ".bin")
-        guard root.resolvingSymlinksInPath().path == root.standardizedFileURL.path,
-              sameFile(file, size: blob.size, hash: blob.hash) else { return false }
-        do {
-            try Task.checkCancellation()
-            try fm.copyItem(at: file, to: destination)
-            guard sameFile(destination, size: blob.size, hash: blob.hash) else {
-                try? fm.removeItem(at: destination)
-                return false
-            }
-            try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
-            return true
-        } catch {
-            try? fm.removeItem(at: destination)
-            return false
-        }
-    }
-
-    private static func cacheVerifiedBlob(_ file: URL, blob: IncrementalUpdateManifest.Blob, root: URL) {
-        let fm = FileManager.default
-        guard !Task.isCancelled,
-              root.resolvingSymlinksInPath().path == root.standardizedFileURL.path else { return }
-        let destination = root.appendingPathComponent(blob.hash + ".bin")
-        let temporary = root.appendingPathComponent("partial-" + UUID().uuidString + ".tmp")
-        defer { try? fm.removeItem(at: temporary) }
-        do {
-            // Do not overwrite an existing cache entry. An invalid entry
-            // can be removed only if it is a regular file, never a symlink.
-            if fm.fileExists(atPath: destination.path) {
-                if sameFile(destination, size: blob.size, hash: blob.hash) { return }
-                guard !Task.isCancelled,
-                      let values = try? destination.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
-                      values.isRegularFile == true, values.isSymbolicLink == false else { return }
-                try fm.removeItem(at: destination)
-            }
-            try fm.copyItem(at: file, to: temporary)
-            try Task.checkCancellation()
-            try fm.moveItem(at: temporary, to: destination)
-        } catch { /* Cache failure must not fail the update. */ }
-    }
-
     private static func responseOK(_ response: URLResponse, mirror: Bool = false) -> Bool {
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               http.url?.scheme == "https", let host = http.url?.host?.lowercased() else { return false }
@@ -227,7 +117,7 @@ enum IncrementalAppUpdater {
                     cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
                 let (file, response) = try await URLSession.shared.download(for: request)
                 guard responseOK(response, mirror: base.host == "git.wksite.cn"),
-                      sameFile(file, size: length, hash: hash) else {
+                      UpdateBlobCache.sameFile(file, size: length, hash: hash) else {
                     try? FileManager.default.removeItem(at: file)
                     throw AppUpdateFailure.invalidFile
                 }
@@ -330,7 +220,7 @@ enum IncrementalAppUpdater {
             try Task.checkCancellation()
             guard let hash = entry.sha256, let length = entry.size, reusable[hash] == nil else { continue }
             let old = original.appendingPathComponent(entry.path)
-            if old.resolvingSymlinksInPath().path == old.path && sameFile(old, size: length, hash: hash) {
+            if old.resolvingSymlinksInPath().path == old.path && UpdateBlobCache.sameFile(old, size: length, hash: hash) {
                 reusable[hash] = old
             }
         }
@@ -341,20 +231,23 @@ enum IncrementalAppUpdater {
         var keep = false
         defer { if !keep { try? fm.removeItem(at: workspace) } }
         try fm.createDirectory(at: candidate, withIntermediateDirectories: false)
-        let cache = updateCacheDirectory()
         let cachedStage = workspace.appendingPathComponent("CachedBlobs", isDirectory: true)
+        let cache: URL?
+        if let root = UpdateBlobCache.directory(),
+           (try? fm.createDirectory(at: cachedStage, withIntermediateDirectories: false)) != nil {
+            cache = root
+        } else { cache = nil }
         if let cache {
-            pruneCache(cache)
-            try fm.createDirectory(at: cachedStage, withIntermediateDirectories: false)
+            UpdateBlobCache.prune(cache)
             for blob in manifest.missingBlobs(reusableHashes: Set(reusable.keys)) {
                 try Task.checkCancellation()
                 let destination = cachedStage.appendingPathComponent(blob.hash)
-                if stageCachedBlob(blob, root: cache, destination: destination) {
+                if UpdateBlobCache.stage(blob, root: cache, destination: destination) {
                     reusable[blob.hash] = destination
                 }
             }
         }
-        defer { if let cache { pruneCache(cache) } }
+        defer { if let cache { UpdateBlobCache.prune(cache) } }
         let missing = manifest.missingBlobs(reusableHashes: Set(reusable.keys))
         let totalBytes = missing.reduce(0) { $0 + $1.size }
         await progress(.init(version: version, totalBytes: totalBytes, stage: "准备增量更新…"))
@@ -387,7 +280,7 @@ enum IncrementalAppUpdater {
                         try Task.checkCancellation()
                         let destination = staging.appendingPathComponent(blob.hash)
                         try FileManager.default.moveItem(at: result.file, to: destination)
-                        if let cache { cacheVerifiedBlob(destination, blob: blob, root: cache) }
+                        if let cache { UpdateBlobCache.store(destination, blob: blob, root: cache) }
                         return (blob, result.endpoint)
                     }
                 }
@@ -423,7 +316,7 @@ enum IncrementalAppUpdater {
             }
             try Task.checkCancellation()
             try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: destination.path)
-            guard sameFile(destination, size: length, hash: hash) else {
+            guard UpdateBlobCache.sameFile(destination, size: length, hash: hash) else {
                 try Task.checkCancellation()
                 throw AppUpdateFailure.invalidFile
             }
