@@ -5,7 +5,7 @@ import SIMAICore
 /// Explicit user-authorized recovery of local checkpoints from prior app
 /// launches. Never mixes unsynchronized channels, transcribes or forwards.
 enum EmergencyRecordingRecovery {
-    struct Candidate: Identifiable {
+    struct Candidate: Identifiable, Sendable {
         let id: String
         let date: Date
     }
