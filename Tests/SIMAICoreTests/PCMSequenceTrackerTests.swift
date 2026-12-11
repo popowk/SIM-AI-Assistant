@@ -10,6 +10,19 @@ final class PCMSequenceTrackerTests: XCTestCase {
         XCTAssertEqual(header?.elapsedMs, 772)
         XCTAssertNil(PCMSequenceTracker.header(Array(bytes.dropLast())))
     }
+    func testV3HeaderWithoutRepackingAndStrictPacketSize() {
+        var bytes = [UInt8](repeating: 0, count: PCMUplinkAckTracker.packetBytes)
+        bytes[2] = 1; bytes[3] = 2
+        bytes[6] = 3; bytes[7] = 4
+        bytes[11] = 99; bytes[12] = 255
+        let header = PCMSequenceTracker.header(bytes, protocolVersion: 3)
+        XCTAssertEqual(header?.sequence, 258)
+        XCTAssertEqual(header?.elapsedMs, 772)
+        XCTAssertEqual(PCMUplinkAckTracker.acknowledgedFrames(bytes), 99)
+        XCTAssertNil(PCMSequenceTracker.header(bytes))
+        XCTAssertNil(PCMSequenceTracker.header(Array(bytes.dropLast(4)), protocolVersion: 3))
+        XCTAssertNil(PCMSequenceTracker.header(bytes, protocolVersion: 4))
+    }
     func testContinuityAndReplay() {
         var tracker = PCMSequenceTracker()
         XCTAssertEqual(tracker.observe(sequence: 0, elapsedMs: 20), 0)

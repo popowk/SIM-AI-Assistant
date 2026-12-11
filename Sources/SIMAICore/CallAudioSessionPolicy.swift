@@ -12,6 +12,15 @@ public enum CallAudioSessionPolicy {
         return now - start >= Double(maxSeconds)
     }
 
+    /// Compare monotonic observation times, never wall-clock dates. Invalid
+    /// or reversed observations conservatively suppress automatic hang-up.
+    public static func recentlyAudible(last: TimeInterval?, now: TimeInterval) -> Bool {
+        guard now.isFinite, now >= 0 else { return true }
+        guard let last else { return false }
+        guard last.isFinite, last >= 0, now >= last else { return true }
+        return now - last < 1
+    }
+
     public static func isLimitReason(_ reason: String) -> Bool {
         reason == limitReason || reason == "SESSION_LIMIT_180S"
     }

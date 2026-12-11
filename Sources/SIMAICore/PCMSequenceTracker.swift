@@ -10,8 +10,11 @@ public struct PCMSequenceTracker {
     public private(set) var maxSourceIntervalMs = 0
     public init() {}
 
-    public static func header(_ packet: [UInt8]) -> (sequence: Int, elapsedMs: Int)? {
-        guard packet.count == packetBytes else { return nil }
+    /// Both sequenced protocols share the first eight bytes; V3 adds the
+    /// acknowledgment before PCM. Parse in place without rebuilding a V2 frame.
+    public static func header(_ packet: [UInt8], protocolVersion: Int = 2) -> (sequence: Int, elapsedMs: Int)? {
+        guard (protocolVersion == 2 && packet.count == packetBytes) ||
+              (protocolVersion == 3 && packet.count == PCMUplinkAckTracker.packetBytes) else { return nil }
         func number(_ offset: Int) -> Int {
             packet[offset..<(offset + 4)].reduce(0) { ($0 << 8) | Int($1) }
         }
