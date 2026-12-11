@@ -15,14 +15,16 @@ RUNTIME_SHA=f3e0cbd86cc3f38dad30c97921b40e9a8bcc6f2c943777eb76ad77176993e417
 verify_runtime() { printf '%s  %s\n' "$RUNTIME_SHA" "$1" | shasum -a 256 -c -; }
 CACHE_DIR="${SIMAI_RUNTIME_CACHE:-}"
 CACHE_FILE="$CACHE_DIR/$RUNTIME_SHA.tar.bz2"
+CACHE_HIT=false
 if [[ -n "$CACHE_DIR" && -f "$CACHE_FILE" ]] && verify_runtime "$CACHE_FILE"; then
   cp "$CACHE_FILE" "$WORK/runtime.tar.bz2"
+  CACHE_HIT=true
   echo "Using verified local ASR runtime cache"
 else
   download "$RUNTIME" "$WORK/runtime.tar.bz2"
 fi
 verify_runtime "$WORK/runtime.tar.bz2"
-if [[ -n "$CACHE_DIR" ]]; then
+if [[ -n "$CACHE_DIR" && "$CACHE_HIT" == false ]]; then
   mkdir -p "$CACHE_DIR"
   cp "$WORK/runtime.tar.bz2" "$CACHE_FILE.tmp"
   mv -f "$CACHE_FILE.tmp" "$CACHE_FILE"
@@ -52,6 +54,27 @@ xcrun clang++ -std=c++17 -O2 -arch arm64 -mmacosx-version-min=13.0 \
   -I"$(dirname "$HEADER")" "$ROOT/LocalReception/asr-main.cc" \
   -L"$OUT/lib" -lsherpa-onnx-c-api -Wl,-rpath,@loader_path/lib \
   -Wl,-headerpad_max_install_names -o "$OUT/simai-local-asr"
+# Our recognizer uses the C API, not the optional C++ wrapper.
+# Remove the wrapper only if no retained Mach-O or symlink references it.
+# Keep all other libraries and notices; real PCM recognition below is required.
+CXX_REQUIRED=false
+for binary in "$OUT/simai-local-asr" "$OUT/lib/"*.dylib; do
+  case "$(basename "$binary")" in libsherpa-onnx-cxx-api*.dylib) continue ;; esac
+  if [[ -L "$binary" ]]; then
+    target="$(readlink "$binary")"
+    case "$(basename "$target")" in libsherpa-onnx-cxx-api*.dylib) CXX_REQUIRED=true ;; esac
+    continue
+  fi
+  dependencies="$(otool -L "$binary")"
+  if [[ "$dependencies" == *libsherpa-onnx-cxx-api* ]]; then CXX_REQUIRED=true; fi
+done
+if [[ "$CXX_REQUIRED" == false ]]; then
+  for library in "$OUT/lib/"libsherpa-onnx-cxx-api*.dylib; do
+    [[ -e "$library" || -L "$library" ]] || continue
+    echo "Omitting unreferenced C++ API wrapper: $(basename "$library")"
+    rm -- "$library"
+  done
+fi
 # Make any absolute third-party install name relocatable.
 for binary in "$OUT/simai-local-asr" "$OUT/lib/"*.dylib; do
   [[ -L "$binary" ]] && continue
@@ -90,4 +113,13 @@ print('LOCAL_ASR_PCM_FIXTURE_OK')
 print('LOCAL_MODEL_BYTES=' + str(sum(x.stat().st_size for x in pathlib.Path(sys.argv[3]).glob('*') if x.is_file())))
 PY
 test ! -e "$OUT/models"
+# Print actual shipped sizes; do not infer compressed package savings from
+# library sizes or count symlink targets multiple times.
+python3 - "$OUT" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for path in sorted(root.rglob('*')):
+    if path.is_file() and not path.is_symlink():
+        print(f"ASR_COMPONENT_BYTES {path.stat().st_size} {path.relative_to(root)}")
+PY
 du -sh "$OUT"
