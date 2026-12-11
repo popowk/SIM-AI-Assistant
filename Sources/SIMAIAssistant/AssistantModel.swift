@@ -47,7 +47,7 @@ final class AssistantModel: ObservableObject {
     @Published var companionPermissions = CompanionPermissions()
 
     var webhookDrainBusy = false
-    var nextUpdateBackupMaintenance = Date.distantPast
+    var nextUpdateBackupMaintenance: TimeInterval = 0
     var updateBackupMaintenanceBusy = false
 
     @Published var apkInstallStatus = ""
@@ -363,7 +363,7 @@ final class AssistantModel: ObservableObject {
     }()
     @Published var recordingRetentionDays = RecordingMaintenancePolicy.normalized(
         UserDefaults.standard.integer(forKey: "SIMAI_RECORDING_RETENTION_DAYS"))
-    var nextRecordingMaintenance = Date.distantPast
+    var nextRecordingMaintenance: TimeInterval = 0
     @Published var recordingMaintenanceBusy = false
 
 
@@ -435,7 +435,7 @@ final class AssistantModel: ObservableObject {
     private(set) var gptTransportRecovering = false
     private var gptInputRebindAttempted = false
     private var gptInputRebindAt: TimeInterval = -.infinity
-    var nextCallWebhookDrainAt = Date.distantPast
+    var nextCallWebhookDrainAt: TimeInterval = 0
     private var voiceRecoveryStartedAt: TimeInterval = -.infinity
     private var ranBlackHoleInputProbe = false
     @Published var blackHoleActualInputStatus = "尚未验证 BlackHole 2ch 输入回环"
@@ -458,16 +458,16 @@ final class AssistantModel: ObservableObject {
     @Published var webhookSyncStatus = "尚未配置Webhook"
     // A one-shot restore after an explicitly requested APK installation.
     // Do not transfer old credentials to a newly paired phone.
-    var pendingWebhookRestore: (trustGeneration: Int, expires: Date)?
+    var pendingWebhookRestore: (trustGeneration: Int, expires: TimeInterval)?
     @Published var selectedADBPath = UserDefaults.standard.string(forKey: "SIMAI_ADB_PATH") ?? ""
     @Published var cleanupPreviewText = ""
     @Published var autoLogCleanupEnabled = UserDefaults.standard.object(forKey: "SIMAI_AUTO_LOG_CLEANUP") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(autoLogCleanupEnabled, forKey: "SIMAI_AUTO_LOG_CLEANUP")
-            nextLogCleanupAt = .distantPast
+            nextLogCleanupAt = 0
         }
     }
-    var nextLogCleanupAt = Date.distantPast
+    var nextLogCleanupAt: TimeInterval = 0
     @Published var isAudioTestRunning = false
     @Published var alertText: String?
     @Published var reproductionNotes = ""
@@ -486,7 +486,7 @@ final class AssistantModel: ObservableObject {
     let embeddedVoiceBrowser = EmbeddedChatGPTVoiceBrowser()
     private var embeddedVoiceWindow: NSWindow?
     var embeddedVoiceWindowOpenedByUser = false
-    var idleOwnedVoiceCleanupAfter: Date?
+    var idleOwnedVoiceCleanupAfter: TimeInterval?
 
     /// Application-owned browser window. Unlike the old Dashboard.onReceive,
     /// this stays available while the diagnostics window is closed or a
@@ -559,7 +559,7 @@ final class AssistantModel: ObservableObject {
         hideEmbeddedVoiceWindow(force: true)
         embeddedVoiceBrowser.preservePageAfterCall(reason: reason)
         embeddedVoiceBrowser.stopVoiceSessionIfActive()
-        idleOwnedVoiceCleanupAfter = Date().addingTimeInterval(8)
+        idleOwnedVoiceCleanupAfter = ProcessInfo.processInfo.systemUptime + 8
         log(.info, .audio, "已在手机通话结束后停止 Voice 采集并保留页面就绪状态",
             details: ["reason": reason])
     }
@@ -626,7 +626,7 @@ final class AssistantModel: ObservableObject {
     private(set) var voiceStreamStopping = false
     var pendingMicrophonePermission: CallMicrophonePermissionRequest?
     var pendingBlackHoleInstallChannels: Int?
-    var nextBlackHoleInstallCheck = Date.distantPast
+    var nextBlackHoleInstallCheck: TimeInterval = 0
     var bridgeTimer: Timer?
     var nextIdleMaintenanceAt: TimeInterval = 0
     var wakeObserver: NSObjectProtocol?
@@ -2034,7 +2034,7 @@ final class AssistantModel: ObservableObject {
             embeddedVoiceBrowser.preservePageAfterCall(reason: "USER_STOPPED_RECEPTION")
             hideEmbeddedVoiceWindow(force: true)
             embeddedVoiceBrowser.stopVoiceSessionIfActive()
-            idleOwnedVoiceCleanupAfter = Date().addingTimeInterval(8)
+            idleOwnedVoiceCleanupAfter = ProcessInfo.processInfo.systemUptime + 8
         }
         restoreAutomaticGPTOutput(forceInput: true)
         autoCallStatus = "已停止本次接待；下一通按原设置处理"

@@ -239,8 +239,8 @@ extension AssistantModel {
 
     func maintainUpdateBackupsIfNeeded() {
         guard !appUpdating, !updateBackupMaintenanceBusy, !liveVoiceActive, !liveVoiceStarting,
-              livePhoneState == "IDLE", Date() >= nextUpdateBackupMaintenance else { return }
-        nextUpdateBackupMaintenance = Date().addingTimeInterval(86400)
+              livePhoneState == "IDLE", ProcessInfo.processInfo.systemUptime >= nextUpdateBackupMaintenance else { return }
+        nextUpdateBackupMaintenance = ProcessInfo.processInfo.systemUptime + 86400
         updateBackupMaintenanceBusy = true
         Task { [weak self] in
             let moved = await Task.detached(priority: .utility) {

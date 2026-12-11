@@ -29,7 +29,7 @@ extension AssistantModel {
                 self.blackHoleInstallerBusy = false
                 if NSWorkspace.shared.open(file) {
                     self.pendingBlackHoleInstallChannels = channels
-                self.nextBlackHoleInstallCheck = .distantPast
+                self.nextBlackHoleInstallCheck = 0
                     self.blackHoleInstallerStatus = "BlackHole \(channels)ch 安装器已打开。请完成 macOS 管理员授权；程序会自动检测安装结果，可能仍需重启 Mac。"
                 } else {
                     self.blackHoleInstallerStatus = "安装包已通过校验但系统安装器未打开。请检查 macOS 安全提示并重试。"
@@ -55,8 +55,8 @@ extension AssistantModel {
     }
 
     func refreshPendingBlackHoleInstall() {
-        guard let channels = pendingBlackHoleInstallChannels, Date() >= nextBlackHoleInstallCheck else { return }
-        nextBlackHoleInstallCheck = Date().addingTimeInterval(5)
+        guard let channels = pendingBlackHoleInstallChannels, ProcessInfo.processInfo.systemUptime >= nextBlackHoleInstallCheck else { return }
+        nextBlackHoleInstallCheck = ProcessInfo.processInfo.systemUptime + 5
         let snapshot = audioInspector.inspect()
         guard snapshot.devices.contains(where: {
             $0.displayName.caseInsensitiveCompare("BlackHole \(channels)ch") == .orderedSame

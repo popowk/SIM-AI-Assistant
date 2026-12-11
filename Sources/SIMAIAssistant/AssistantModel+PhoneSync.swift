@@ -86,7 +86,7 @@ extension AssistantModel {
     }
 
     private func checkIdleOwnedVoiceCleanup() {
-        guard let deadline = idleOwnedVoiceCleanupAfter, Date() >= deadline,
+        guard let deadline = idleOwnedVoiceCleanupAfter, ProcessInfo.processInfo.systemUptime >= deadline,
               livePhoneState == "IDLE", !liveVoiceActive, !liveVoiceStarting,
               !incomingVoicePending, !incomingPreflightRunning else { return }
         idleOwnedVoiceCleanupAfter = nil
