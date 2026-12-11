@@ -148,6 +148,7 @@ struct DashboardView: View {
                     if model.availableAppUpdate {
                         Button("安装更新") { model.updateApplication() }
                             .disabled(callBusy || model.appUpdating || !model.canInstallAppUpdate)
+                            .help("手动安装 Mac 更新不要求手机在线；来电、通话和 APK 安装期间暂停。")
                     }
                     Button("下载") { NSWorkspace.shared.open(model.downloadSource.releasePage(channel: model.updateChannel)) }
                     Divider()

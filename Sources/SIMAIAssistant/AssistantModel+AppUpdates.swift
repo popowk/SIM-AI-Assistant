@@ -40,6 +40,15 @@ extension AssistantModel {
             snapshotAge: lastAdvancingPhoneObservation.map { Date().timeIntervalSince($0) })
     }
 
+    private func canReplacePreparedApplication(preparedAt: Date, automatic: Bool) -> Bool {
+        canInstallAppUpdate && ReceptionMaintenancePolicy.permitsPreparedReplacement(
+            monitoring: liveSyncEnabled, state: livePhoneState,
+            connected: phoneConnectedForAppUpdate,
+            snapshotAge: lastAdvancingPhoneObservation.map { Date().timeIntervalSince($0) },
+            observation: lastAdvancingPhoneObservation, preparedAt: preparedAt,
+            userInitiated: !automatic)
+    }
+
     func setAutomaticUpdateMode(_ mode: AutomaticUpdatePolicy) {
         guard !appUpdating, automaticUpdateMode != mode else { return }
         automaticUpdateMode = mode
@@ -116,11 +125,11 @@ extension AssistantModel {
                 var scheduled = false
                 defer { if !scheduled { prepared.discard() } }
                 try Task.checkCancellation()
-                self.appUpdateStatus = "校验完成，正在确认手机空闲…"
-                if self.liveSyncEnabled {
-                    // Allow bounded reconnection after preparation, without
-                    // weakening the advancing-heartbeat or call-priority gate.
-                    let after = Date()
+                let after = Date()
+                self.appUpdateStatus = "校验完成，正在确认安装条件…"
+                if self.liveSyncEnabled && !self.canReplacePreparedApplication(preparedAt: after, automatic: automatic) {
+                    // Connected phones must return a new idle heartbeat.
+                    // Explicit offline Mac updates skip the reconnection wait.
                     let deadline = ProcessInfo.processInfo.systemUptime + 30
                     var lastDisplayedStatus = ""
                     if !self.phoneConnectedForAppUpdate {
@@ -133,9 +142,7 @@ extension AssistantModel {
                             self.appUpdateStatus = "来电或通话优先，未安装更新"
                             return
                         }
-                        if self.canReplaceApplicationNow,
-                           ReceptionMaintenancePolicy.hasPostPreparationObservation(
-                               self.lastAdvancingPhoneObservation, preparedAt: after) { break }
+                        if self.canReplacePreparedApplication(preparedAt: after, automatic: automatic) { break }
                         if self.useShizukuWiFi { self.autoDiscoverWiFiCompanionIfNeeded() }
                         else { self.autoInspectADBIfNeeded() }
                         self.pollLiveBridge()
@@ -149,9 +156,7 @@ extension AssistantModel {
                         try await Task.sleep(nanoseconds: 250_000_000)
                     }
                     try Task.checkCancellation()
-                    guard self.canReplaceApplicationNow,
-                          ReceptionMaintenancePolicy.hasPostPreparationObservation(
-                              self.lastAdvancingPhoneObservation, preparedAt: after) else {
+                    guard self.canReplacePreparedApplication(preparedAt: after, automatic: automatic) else {
                         let reason: String
                         if !self.phoneConnectedForAppUpdate {
                             reason = "PHONE_DISCONNECTED"
@@ -170,11 +175,15 @@ extension AssistantModel {
                     }
                 }
                 try Task.checkCancellation()
-                guard self.canReplaceApplicationNow,
+                guard self.canReplacePreparedApplication(preparedAt: after, automatic: automatic),
                       !automatic || (self.automaticUpdateMode == .install && self.liveSyncEnabled &&
                                      self.livePhoneState == "IDLE" && self.phoneConnectedForAppUpdate) else {
                     self.appUpdateStatus = "当前接待或连接状态不允许重启，未安装更新"
                     return
+                }
+                if !automatic && self.liveSyncEnabled && !self.phoneConnectedForAppUpdate {
+                    self.log(.info, .system, "用户主动安装 Mac 更新，手机当前未连接",
+                        details: ["stage": "MANUAL_OFFLINE_MAC_UPDATE"])
                 }
                 let helper = try prepared.scheduleReplacement()
                 scheduled = true

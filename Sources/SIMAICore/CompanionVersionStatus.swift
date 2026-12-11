@@ -46,8 +46,7 @@ public enum ReceptionMaintenancePolicy {
         state != "RINGING" && state != "OFFHOOK"
     }
 
-    /// A restart requires a recently observed idle phone when live monitoring
-    /// is enabled. Unknown, disconnected and stale states are not idle.
+    /// The phone-side installation path always requires confirmed idle.
     public static func confirmedIdleRegistry(_ dump: String) -> Bool {
         let states = dump.split(whereSeparator: \.isNewline).map {
             $0.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -61,12 +60,29 @@ public enum ReceptionMaintenancePolicy {
     }
 
     public static func permitsReplacement(
-        monitoring: Bool, state: String, connected: Bool, snapshotAge: TimeInterval?
+        monitoring: Bool, state: String, connected: Bool, snapshotAge: TimeInterval?,
+        userInitiated: Bool = false
     ) -> Bool {
-        if !monitoring { return state != "RINGING" && state != "OFFHOOK" }
+        guard state != "RINGING", state != "OFFHOOK" else { return false }
+        // A deliberate Mac update must be able to repair a disconnected phone
+        // bridge. This does not authorize unattended replacement or APK install.
+        if !monitoring || (userInitiated && !connected) { return true }
         guard connected, state == "IDLE", let snapshotAge,
               snapshotAge >= 0, snapshotAge <= 3 else { return false }
         return true
+    }
+
+    /// Recheck at the actual replacement boundary, including a fresh phone
+    /// observation when connected. No phone heartbeat is required offline
+    /// for a user-initiated Mac-only replacement.
+    public static func permitsPreparedReplacement(
+        monitoring: Bool, state: String, connected: Bool, snapshotAge: TimeInterval?,
+        observation: Date?, preparedAt: Date, userInitiated: Bool
+    ) -> Bool {
+        guard permitsReplacement(monitoring: monitoring, state: state, connected: connected,
+            snapshotAge: snapshotAge, userInitiated: userInitiated) else { return false }
+        if !monitoring || (userInitiated && !connected) { return true }
+        return hasPostPreparationObservation(observation, preparedAt: preparedAt)
     }
 }
 
