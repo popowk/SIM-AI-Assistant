@@ -368,7 +368,7 @@ extension AssistantModel {
         // Resume state sync after the explicit audio preview ends.
         guard !liveVoiceStarting, !liveVoiceActive,
               liveSyncEnabled, !adbInstalling, !bridgeBusy,
-              Date() >= bridgeRetryAfter else { return }
+              ProcessInfo.processInfo.systemUptime >= bridgeRetryAfter else { return }
         bridgeBusy = true
         let generation = bridgeGeneration
         let since = bridgeCursor.lastSequence
@@ -404,8 +404,8 @@ extension AssistantModel {
                     guard self.liveSyncEnabled, generation == self.bridgeGeneration, self.useShizukuWiFi else { return }
                     self.bridgeBusy = false
                     self.consecutivePollFailures += 1
-                    self.bridgeRetryAfter = Date().addingTimeInterval(
-                        BridgeRetryPolicy.wirelessDelay(after: self.consecutivePollFailures))
+                    self.bridgeRetryAfter = ProcessInfo.processInfo.systemUptime +
+                        BridgeRetryPolicy.wirelessDelay(after: self.consecutivePollFailures)
                     if self.wifiDirectActive { self.wifiDirectActive = false }
                     if self.shizukuAudioReady { self.shizukuAudioReady = false }
                     if self.isShizukuReady { self.isShizukuReady = false }
@@ -423,7 +423,7 @@ extension AssistantModel {
                         // Do not keep presenting a previously authenticated call state
                         // or delete the user's stored trust on a transient response.
                         self.wifiPairStatus = status
-                        self.bridgeRetryAfter = Date().addingTimeInterval(15)
+                        self.bridgeRetryAfter = ProcessInfo.processInfo.systemUptime + 15
                     }
                     if self.liveBridgeStatus != status { self.liveBridgeStatus = status }
                     if self.consecutivePollFailures == 1 || self.consecutivePollFailures % 15 == 0 {

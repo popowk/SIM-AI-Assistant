@@ -643,7 +643,7 @@ final class AssistantModel: ObservableObject {
     var stateMismatch = CallStateMismatchTracker()
     var pendingAudioClose: (session: String, sequence: Int, at: TimeInterval, rx: Int, tx: Int)?
     var nextHTTPRecoveryAttempt = Date.distantPast
-    var bridgeRetryAfter = Date.distantPast
+    var bridgeRetryAfter: TimeInterval = 0
     var bridgeConsecutiveFailures = 0
     var adbTransientMissingScans = 0
     var nextBridgeForwardAttempt = Date.distantPast

@@ -109,7 +109,13 @@ extension AssistantModel {
                 let prepared = try await IncrementalAppUpdater.prepare(source: source, channel: channel) { [weak self] progress in
                     await MainActor.run { [weak self] in
                         guard let self, self.appUpdateTask?.isCancelled == false else { return }
-                        self.appUpdateVersion = progress.version
+                        // The updater emits a nonempty version only after
+                        // validating a newer manifest. Preserve it on failures
+                        // during file download or bundle verification.
+                        if !progress.version.isEmpty {
+                            self.appUpdateVersion = progress.version
+                            self.availableAppUpdate = true
+                        }
                         self.appUpdateStatus = progress.stage
                         self.appUpdateTotalBytes = progress.totalBytes
                         self.appUpdateDownloadedBytes = progress.downloadedBytes

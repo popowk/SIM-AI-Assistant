@@ -163,7 +163,7 @@ extension AssistantModel {
     }
 
     func resetBridgeRetry() {
-        bridgeRetryAfter = .distantPast
+        bridgeRetryAfter = 0
         bridgeConsecutiveFailures = 0
     }
 
@@ -211,7 +211,7 @@ extension AssistantModel {
         } else {
             delay = min(5, Int(BridgeRetryPolicy.delay(after: bridgeConsecutiveFailures)))
         }
-        bridgeRetryAfter = Date().addingTimeInterval(TimeInterval(delay))
+        bridgeRetryAfter = ProcessInfo.processInfo.systemUptime + TimeInterval(delay)
         let isStartup = Date() < startupBridgeGraceUntil &&
             bridgeConsecutiveFailures <= 5
         liveBridgeStatus = isStartup
