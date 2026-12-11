@@ -50,6 +50,7 @@ final class AssistantModel: ObservableObject {
     var updateBackupMaintenanceBusy = false
 
     @Published var apkInstallStatus = ""
+    @Published var pendingAPKVerification: CompanionInspectionPolicy.PendingVerification?
     @Published var liveSyncEnabled = UserDefaults.standard.object(forKey: "SIMAI_LIVE_SYNC") as? Bool ?? true
     @Published var liveBridgeStatus = "正在检查手机连接"
     @Published var livePhoneState = "未连接"

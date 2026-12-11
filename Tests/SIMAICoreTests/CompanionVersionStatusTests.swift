@@ -121,6 +121,25 @@ final class CompanionVersionStatusTests: XCTestCase {
         XCTAssertFalse(CompanionInspectionPolicy.confirmsInstallation(try inspection(101), expectedCode: 63, previousUpdateTime: 100))
     }
 
+    func testPendingWiFiInstallationVerificationIsBoundedAndTrustScoped() throws {
+        let pending = CompanionInspectionPolicy.PendingVerification(expectedCode: 62,
+            previousUpdateTime: 100, trustGeneration: 7, now: 10)
+        XCTAssertTrue(pending.isActive(wifi: true, trustGeneration: 7, now: 129))
+        XCTAssertFalse(pending.isActive(wifi: true, trustGeneration: 7, now: 130))
+        XCTAssertFalse(pending.isActive(wifi: true, trustGeneration: 8, now: 20))
+        XCTAssertFalse(pending.isActive(wifi: false, trustGeneration: 7, now: 20))
+        XCTAssertFalse(pending.isActive(wifi: true, trustGeneration: 7, now: .nan))
+        func observed(_ version: Int, _ timestamp: Int) throws -> CompanionInspectionPolicy.WiFiInspection {
+            let data = Data("""
+                {"packageName":"com.popowk.simai.companion","versionName":"0.3.57","versionCode":\(version),"lastUpdateTime":\(timestamp)}
+                """.utf8)
+            return try XCTUnwrap(CompanionInspectionPolicy.decodeWiFi(status: 200, data: data))
+        }
+        XCTAssertFalse(pending.confirms(try observed(62, 100)))
+        XCTAssertFalse(pending.confirms(try observed(63, 101)))
+        XCTAssertTrue(pending.confirms(try observed(62, 101)))
+    }
+
     func testManualInstallConfirmationIsOptionalAndExplicit() throws {
         let old = Data(#"{"packageName":"com.popowk.simai.companion","versionName":"0.3.60","versionCode":65}"#.utf8)
         let waiting = Data(#"{"packageName":"com.popowk.simai.companion","versionName":"0.3.61","versionCode":66,"manualInstallConfirmation":true}"#.utf8)

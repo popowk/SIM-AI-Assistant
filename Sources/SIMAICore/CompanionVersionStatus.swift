@@ -171,6 +171,31 @@ public enum CompanionInspectionPolicy {
         public let manualInstallConfirmation: Bool
     }
 
+    /// A bounded read-only follow-up after an ambiguous install response.
+    /// Never credit another phone or an unchanged same-version reinstall.
+    public struct PendingVerification: Equatable, Sendable {
+        public let expectedCode: Int
+        public let previousUpdateTime: Int64?
+        public let trustGeneration: Int
+        public let expiresAt: TimeInterval
+
+        public init(expectedCode: Int, previousUpdateTime: Int64?, trustGeneration: Int, now: TimeInterval) {
+            self.expectedCode = expectedCode
+            self.previousUpdateTime = previousUpdateTime
+            self.trustGeneration = trustGeneration
+            self.expiresAt = now + 120
+        }
+
+        public func isActive(wifi: Bool, trustGeneration: Int, now: TimeInterval) -> Bool {
+            wifi && self.trustGeneration == trustGeneration && now.isFinite && now < expiresAt
+        }
+
+        public func confirms(_ observed: WiFiInspection) -> Bool {
+            CompanionInspectionPolicy.confirmsInstallation(observed, expectedCode: expectedCode,
+                previousUpdateTime: previousUpdateTime)
+        }
+    }
+
     public static func confirmsInstallation(_ observed: WiFiInspection, expectedCode: Int,
                                             previousUpdateTime: Int64? = nil) -> Bool {
         guard observed.version.code == expectedCode else { return false }
