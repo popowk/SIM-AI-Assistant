@@ -8,7 +8,7 @@ import SIMAICore
 @MainActor
 extension AssistantModel {
     func recoverEmergencyRecording(_ candidate: EmergencyRecordingRecovery.Candidate) {
-        guard !recordingRecoveryBusy, !recordingMaintenanceBusy, !appUpdating, pendingCaptureFinalizations == 0,
+        guard !recordingRecoveryBusy, !recordingMaintenanceBusy, !appUpdating, !adbInstalling, pendingCaptureFinalizations == 0,
               !liveVoiceActive, !liveVoiceStarting, livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         recordingRecoveryBusy = true
         let cutoff = recordingRecoveryCutoff

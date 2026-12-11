@@ -38,6 +38,7 @@ struct CallRecordingsView: View {
         let callerNumber: String?
         let coverage: String
         let recovered: Bool
+        let channels: [String]
         var label: String { date.formatted(date: .abbreviated, time: .standard) + (recovered ? " · 应急恢复" : "") }
     }
     private var filtered: [Record] {
@@ -52,12 +53,13 @@ struct CallRecordingsView: View {
         recoveryDialogs
             .onChange(of: model.recordingRecoveryBusy) { busy in if !busy { reload() } }
             .onChange(of: model.recordingMaintenanceBusy) { busy in if !busy { reload() } }
+            .onChange(of: model.pendingCaptureFinalizations) { pending in if pending == 0 { reload() } }
             .onAppear { reload() }
             .onDisappear { stop() }
             .onChange(of: selected) { _ in
                 showCoverage = false
                 stop()
-                if current?.recovered == true && channel == "mixed" { channel = "caller" }
+                selectAvailableChannel()
                 loadTranscript()
             }
             .onChange(of: search) { _ in
@@ -65,6 +67,7 @@ struct CallRecordingsView: View {
                     selected = filtered.first?.id
                     stop()
                     showCoverage = false
+                    selectAvailableChannel()
                     loadTranscript()
                 }
             }
@@ -132,7 +135,8 @@ struct CallRecordingsView: View {
             }
             .frame(maxHeight: 100)
             .disabled(callActive || model.recordingRecoveryBusy ||
-                      model.pendingCaptureFinalizations > 0 || model.appUpdating)
+                      model.pendingCaptureFinalizations > 0 || model.appUpdating ||
+                      model.adbInstalling || model.recordingMaintenanceBusy)
         }
     }
 
@@ -178,9 +182,9 @@ struct CallRecordingsView: View {
                 Text(record.coverage).font(.caption).foregroundStyle(.secondary)
             }
             Picker("播放", selection: $channel) {
-                if !record.recovered { Text("双方").tag("mixed") }
-                Text("来电者").tag("caller")
-                Text("助理").tag("assistant")
+                if record.channels.contains("mixed") { Text("双方").tag("mixed") }
+                if record.channels.contains("caller") { Text("来电者").tag("caller") }
+                if record.channels.contains("assistant") { Text("助理").tag("assistant") }
             }.pickerStyle(.segmented)
             playbackControls(record)
             ScrollView {
@@ -195,7 +199,7 @@ struct CallRecordingsView: View {
         HStack {
             Button(playing ? "停止" : "播放") {
                 if playing { stop() } else { play(record) }
-            }.disabled(callActive || (record.recovered && channel == "mixed"))
+            }.disabled(callActive || !record.channels.contains(channel) || model.recordingMaintenanceBusy)
             if !message.isEmpty && !playing {
                 Text(message).font(.caption).foregroundStyle(.secondary)
             }
@@ -347,18 +351,26 @@ struct CallRecordingsView: View {
                     seconds = mixedMs / 1000
                 }
             }
+            let channels = (recovered ? ["caller", "assistant"] : ["mixed", "caller", "assistant"])
+                .filter { safeFile(folder, name: $0 + ".wav") != nil }
             if recovered {
-                guard safeFile(folder, name: "caller.wav") != nil || safeFile(folder, name: "assistant.wav") != nil else { return nil }
+                guard !channels.isEmpty else { return nil }
                 coverage = "异常退出后恢复的原始片段；可能缺失，双路时间对齐未知，不自动转发"
             } else {
-                guard safeFile(folder, name: "mixed.wav") != nil else { return nil }
+                guard channels.contains("mixed") else { return nil }
             }
-            return Record(id: folder.lastPathComponent, folder: folder, date: date, seconds: seconds, callerNumber: callerNumber, coverage: coverage, recovered: recovered)
+            return Record(id: folder.lastPathComponent, folder: folder, date: date, seconds: seconds, callerNumber: callerNumber, coverage: coverage, recovered: recovered, channels: channels)
         }.sorted { $0.date > $1.date }
         if !filtered.contains(where: { $0.id == selected }) { selected = filtered.first?.id }
-        if current?.recovered == true && channel == "mixed" { channel = "caller" }
+        selectAvailableChannel()
         loadTranscript()
     }
+    private func selectAvailableChannel() {
+        guard let current, !current.channels.contains(channel),
+              let first = current.channels.first else { return }
+        channel = first
+    }
+
     private func safeFile(_ folder: URL, name: String) -> URL? {
         let file = folder.appendingPathComponent(name)
         guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
@@ -378,7 +390,7 @@ struct CallRecordingsView: View {
     }
     private func play(_ record: Record) {
         stop()
-        guard !callActive, ["mixed", "caller", "assistant"].contains(channel),
+        guard !callActive, !model.recordingMaintenanceBusy, record.channels.contains(channel),
               let file = safeFile(record.folder, name: channel + ".wav") else { return }
         do {
             let audio = try AVAudioPlayer(contentsOf: file)
