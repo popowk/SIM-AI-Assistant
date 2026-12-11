@@ -10,6 +10,7 @@ import SIMAICore
 @MainActor
 final class AssistantModel: ObservableObject {
     @Published var audio = AudioSnapshot()
+    @Published var monitorOutputDevices: [AudioDeviceSnapshot] = []
     @Published var events: [DiagnosticEvent] = []
     @Published var probeStatus = "尚未测试"
     @Published var adbStatus = "未检测 ADB"
@@ -417,7 +418,7 @@ final class AssistantModel: ObservableObject {
         UserDefaults.standard.object(forKey: "SIMAI_AUTO_GPT_OUTPUT") as? Bool ?? true
     @Published var automaticGPTOutputStatus = "自动虚拟音频路由待命；GPT 输入 BlackHole 2ch、输出 BlackHole 16ch"
     @Published var blackHoleInstallerBusy = false
-    @Published var blackHoleInstallerStatus = "检测 BlackHole 2ch / 16ch 状态后可直接获取官方安装程序，无需 Homebrew"
+    @Published var blackHoleInstallerStatus = ""
     @Published var aiReplyMonitorEnabled = false
     @Published var allowCallerMonitorDuringAI =
         UserDefaults.standard.bool(forKey: "SIMAI_MIX_CALLER_AND_GPT_LOCAL")
@@ -639,6 +640,7 @@ final class AssistantModel: ObservableObject {
     var pendingMicrophonePermission: CallMicrophonePermissionRequest?
     var pendingBlackHoleInstallChannels: Int?
     var nextBlackHoleInstallCheck: TimeInterval = 0
+    var blackHoleInstallCheckDeadline: TimeInterval = 0
     var bridgeTimer: Timer?
     var nextIdleMaintenanceAt: TimeInterval = 0
     var wakeObserver: NSObjectProtocol?
