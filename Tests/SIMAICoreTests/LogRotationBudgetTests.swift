@@ -7,6 +7,18 @@ final class LogRotationBudgetTests: XCTestCase {
         DiagnosticEvent(sessionID: "rotation-test", level: .info, module: .system, message: message)
     }
 
+    func testDeferredDirectoryCreatesOnFirstAppendWithoutThrowingAtInitialization() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LogStore(deferredDirectory: directory)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        XCTAssertEqual(try store.readRecent(), [])
+        try store.append(event("first deferred write"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.path))
+        XCTAssertEqual(try store.readRecent().map(\\.message), ["first deferred write"])
+    }
+
     func testAppendRespectsConfiguredByteCap() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
