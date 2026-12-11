@@ -89,19 +89,24 @@ public enum UpdateBlobCache {
         let file = root.appendingPathComponent(blob.hash + ".bin")
         guard validHash(blob.hash), root.resolvingSymlinksInPath().path == root.standardizedFileURL.path,
               sameFile(file, size: blob.size, hash: blob.hash) else { return false }
+        // Copy into an exclusively created private sibling directory.
+        // A failed copy or move must never remove a pre-existing destination.
+        let work = destination.deletingLastPathComponent()
+            .appendingPathComponent(".cache-stage-" + UUID().uuidString, isDirectory: true)
         do {
             try Task.checkCancellation()
-            try fm.copyItem(at: file, to: destination)
-            guard sameFile(destination, size: blob.size, hash: blob.hash) else {
-                try? fm.removeItem(at: destination)
-                return false
-            }
+            try fm.createDirectory(at: work, withIntermediateDirectories: false,
+                                   attributes: [.posixPermissions: 0o700])
+            defer { try? fm.removeItem(at: work) }
+            let copy = work.appendingPathComponent("payload")
+            try fm.copyItem(at: file, to: copy)
+            guard sameFile(copy, size: blob.size, hash: blob.hash) else { return false }
+            try Task.checkCancellation()
+            // Same-volume move refuses an existing destination, including links.
+            try fm.moveItem(at: copy, to: destination)
             try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
             return true
-        } catch {
-            try? fm.removeItem(at: destination)
-            return false
-        }
+        } catch { return false }
     }
 
     public static func store(_ file: URL, blob: IncrementalUpdateManifest.Blob, root: URL) {
@@ -112,24 +117,26 @@ public enum UpdateBlobCache {
         let temporary = root.appendingPathComponent("partial-" + UUID().uuidString + ".tmp")
         defer { try? fm.removeItem(at: temporary) }
         do {
-            // Do not overwrite an existing cache entry. An invalid entry
-            // can be removed only if it is a regular file, never a symlink.
+            // Refresh an already verified entry without copying it again.
+            if sameFile(destination, size: blob.size, hash: blob.hash) {
+                try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)
+                return
+            }
+            guard let source = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  source.isRegularFile == true, source.isSymbolicLink == false,
+                  source.fileSize == blob.size else { return }
+            try fm.copyItem(at: file, to: temporary)
+            guard sameFile(temporary, size: blob.size, hash: blob.hash) else { return }
+            // Validate the replacement before removing a damaged old entry.
+            try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: temporary.path)
+            try Task.checkCancellation()
             if fm.fileExists(atPath: destination.path) {
-                if sameFile(destination, size: blob.size, hash: blob.hash) {
-                    try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)
-                    return
-                }
+                if sameFile(destination, size: blob.size, hash: blob.hash) { return }
                 guard !Task.isCancelled,
                       let values = try? destination.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
                       values.isRegularFile == true, values.isSymbolicLink == false else { return }
                 try fm.removeItem(at: destination)
             }
-            try fm.copyItem(at: file, to: temporary)
-            guard sameFile(temporary, size: blob.size, hash: blob.hash) else { return }
-            // Copying preserves the source timestamp. Cache age must instead
-            // reflect when verified content was last admitted or reused.
-            try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: temporary.path)
-            try Task.checkCancellation()
             try fm.moveItem(at: temporary, to: destination)
         } catch { /* Cache failure must not fail the update. */ }
     }
