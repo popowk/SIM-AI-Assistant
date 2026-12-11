@@ -45,39 +45,7 @@ enum EmergencyRecordingRecovery {
         let destination = target(root: root, id: candidate.id)
         let stage = root.appendingPathComponent(".restore-" + UUID().uuidString, isDirectory: true)
         do {
-            let children = try fm.contentsOfDirectory(at: source, includingPropertiesForKeys: Array(keys))
-            guard children.count <= 1221 else { return false }
-            var channels: [String: [(Int, URL)]] = ["caller": [], "assistant": []]
-            for file in children {
-                let values = try file.resourceValues(forKeys: keys)
-                guard values.isRegularFile == true, values.isSymbolicLink == false,
-                      let date = values.contentModificationDate, date < before,
-                      let size = values.fileSize else { return false }
-                let name = file.lastPathComponent
-                if name == "README.txt" { guard size <= 4096 else { return false }; continue }
-                guard (684...32044).contains(size), name.hasSuffix(".wav") else { return false }
-                let stem = String(name.dropLast(4))
-                let parts = stem.split(separator: "-", omittingEmptySubsequences: false)
-                guard parts.count == 2, ["caller", "assistant"].contains(String(parts[0])),
-                      parts[1].count == 4, let n = Int(parts[1]), (1...610).contains(n),
-                      name == String(format: "%@-%04d.wav", String(parts[0]), n) else { return false }
-                channels[String(parts[0]), default: []].append((n, file))
-            }
-            var pcm: [String: Data] = [:]
-            for name in ["caller", "assistant"] {
-                let chunks = (channels[name] ?? []).sorted { $0.0 < $1.0 }
-                var data = Data()
-                // Checkpoints are written in order. Reject holes rather than
-                // silently joining unknown gaps or inventing missing audio.
-                for (index, chunk) in chunks.enumerated() {
-                    guard chunk.0 == index + 1,
-                          let decoded = EmergencyPCMChunk.decode(try Data(contentsOf: chunk.1)),
-                          index == chunks.count - 1 || decoded.count == 32000 else { return false }
-                    data.append(decoded)
-                }
-                if !data.isEmpty { pcm[name] = data }
-            }
-            guard !pcm.isEmpty else { return false }
+            guard let pcm = try EmergencyCheckpointReader.read(source, before: before) else { return false }
             try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             defer { try? fm.removeItem(at: stage) }
             func write(_ data: Data, _ name: String) throws {
