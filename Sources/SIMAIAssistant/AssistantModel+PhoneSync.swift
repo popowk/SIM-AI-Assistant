@@ -2,6 +2,7 @@
 import Foundation
 import AppKit
 import AVFoundation
+import Network
 import SIMAICore
 
 @MainActor
@@ -19,6 +20,7 @@ extension AssistantModel {
         bridgeTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.bridgeTimer != nil else { return }
+                self.consumeNetworkRecoveryIfNeeded()
                 if self.useShizukuWiFi {
                     self.autoDiscoverWiFiCompanionIfNeeded()
                 } else {
@@ -44,6 +46,16 @@ extension AssistantModel {
             }
         }
         bridgeTimer?.tolerance = 0.1
+        let monitor = NWPathMonitor()
+        networkPathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            let available = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                guard let self, self.bridgeTimer != nil else { return }
+                self.networkRecoverySignal.observe(available: available)
+            }
+        }
+        monitor.start(queue: .main)
         // Never race two independent "adb devices" launches on startup.
         // Bridge connection begins once the initial authorized-device scan
         // returns, after the Android monitor gets one bounded warm-up.
@@ -55,8 +67,26 @@ extension AssistantModel {
     }
 
 
+    /// A path change is a retry hint, never proof of phone connectivity.
+    /// Defer while a call or bridge request owns the transport; the normal
+    /// one-second tick consumes the signal once the disconnected bridge is idle.
+    private func consumeNetworkRecoveryIfNeeded() {
+        guard useShizukuWiFi, liveSyncEnabled, wifiCredentials != nil else {
+            networkRecoverySignal.clearPending()
+            return
+        }
+        let eligible = !wifiDirectActive && !bridgeBusy && !liveVoiceStarting && !liveVoiceActive &&
+            !answerCallBusy && !adbInstalling && !wifiTrustImporting &&
+            livePhoneState != "RINGING" && livePhoneState != "OFFHOOK"
+        guard networkRecoverySignal.takeIfReady(eligible: eligible) else { return }
+        resetBridgeRetry()
+        nextWiFiDiscoveryAttempt = 0
+        wifiDiscovery.refreshWhileDisconnected(networkRestored: true)
+        log(.info, .call, "Mac 网络已恢复，立即重新探测已信任手机")
+    }
+
     private func checkIdleOwnedVoiceCleanup() {
-        guard let deadline = idleOwnedVoiceCleanupAfter, Date() >= deadline,
+        guard let deadline = idleOwnedVoiceCleanupAfter, ProcessInfo.processInfo.systemUptime >= deadline,
               livePhoneState == "IDLE", !liveVoiceActive, !liveVoiceStarting,
               !incomingVoicePending, !incomingPreflightRunning else { return }
         idleOwnedVoiceCleanupAfter = nil
@@ -71,7 +101,7 @@ extension AssistantModel {
     }
 
     private func recoverAfterMacWake() {
-        nextADBScanAt = .distantPast
+        nextADBScanAt = 0
         let stale = liveBridgeLastSync.map { Date().timeIntervalSince($0) > 20 } ?? true
         if stale && liveSyncEnabled && (liveVoiceStarting || liveVoiceActive) {
             // PCM recovery owns the existing session and bridge credentials.
@@ -256,6 +286,7 @@ extension AssistantModel {
             }
         }
         if source == "WIFI_DIRECT" {
+            networkRecoverySignal.clearPending()
             if !wifiDirectActive {
                 nextCompanionVersionCheck = 0
                 wifiDirectActive = true
@@ -301,7 +332,7 @@ extension AssistantModel {
                           "transport": source])
         }
         resetBridgeRetry()
-        startupBridgeGraceUntil = .distantPast
+        startupBridgeGraceUntil = 0
         let bridgeStatus: String
         if source == "WIFI_DIRECT" {
             if !isShizukuReady {
@@ -345,8 +376,8 @@ extension AssistantModel {
             } else {
                 let reason = result.snapshot == nil ? result.reason : "SNAPSHOT_INVALID_OR_STALE"
                 self.bridgeUsingFileFallback = true
-                if self.nextHTTPRecoveryAttempt <= Date() {
-                    self.nextHTTPRecoveryAttempt = Date().addingTimeInterval(20)
+                if self.nextHTTPRecoveryAttempt <= ProcessInfo.processInfo.systemUptime {
+                    self.nextHTTPRecoveryAttempt = ProcessInfo.processInfo.systemUptime + 20
                 }
                 self.consecutivePollFailures += 1
                 if self.consecutivePollFailures >= self.maxPollFailuresBeforeDisconnect {
@@ -368,7 +399,7 @@ extension AssistantModel {
         // Resume state sync after the explicit audio preview ends.
         guard !liveVoiceStarting, !liveVoiceActive,
               liveSyncEnabled, !adbInstalling, !bridgeBusy,
-              Date() >= bridgeRetryAfter else { return }
+              ProcessInfo.processInfo.systemUptime >= bridgeRetryAfter else { return }
         bridgeBusy = true
         let generation = bridgeGeneration
         let since = bridgeCursor.lastSequence
@@ -404,8 +435,8 @@ extension AssistantModel {
                     guard self.liveSyncEnabled, generation == self.bridgeGeneration, self.useShizukuWiFi else { return }
                     self.bridgeBusy = false
                     self.consecutivePollFailures += 1
-                    self.bridgeRetryAfter = Date().addingTimeInterval(
-                        BridgeRetryPolicy.wirelessDelay(after: self.consecutivePollFailures))
+                    self.bridgeRetryAfter = ProcessInfo.processInfo.systemUptime +
+                        BridgeRetryPolicy.wirelessDelay(after: self.consecutivePollFailures)
                     if self.wifiDirectActive { self.wifiDirectActive = false }
                     if self.shizukuAudioReady { self.shizukuAudioReady = false }
                     if self.isShizukuReady { self.isShizukuReady = false }
@@ -423,7 +454,7 @@ extension AssistantModel {
                         // Do not keep presenting a previously authenticated call state
                         // or delete the user's stored trust on a transient response.
                         self.wifiPairStatus = status
-                        self.bridgeRetryAfter = Date().addingTimeInterval(15)
+                        self.bridgeRetryAfter = ProcessInfo.processInfo.systemUptime + 15
                     }
                     if self.liveBridgeStatus != status { self.liveBridgeStatus = status }
                     if self.consecutivePollFailures == 1 || self.consecutivePollFailures % 15 == 0 {
@@ -440,7 +471,7 @@ extension AssistantModel {
 
         // Use a working file snapshot without spending 2.5 seconds on a
         // known-broken HTTP forward every poll; periodically probe HTTP again.
-        if bridgeUsingFileFallback, bridgeLink != nil, Date() < nextHTTPRecoveryAttempt {
+        if bridgeUsingFileFallback, bridgeLink != nil, ProcessInfo.processInfo.systemUptime < nextHTTPRecoveryAttempt {
             pollPrivateSnapshot(generation: generation)
         } else {
             pollLiveBridgeViaADB(generation: generation, since: since)
@@ -486,7 +517,7 @@ extension AssistantModel {
                     }
                     if let snapshot = fallback.snapshot, self.applyBridgeSnapshot(snapshot, source: "ADB_FILE") {
                         self.bridgeUsingFileFallback = true
-                        self.nextHTTPRecoveryAttempt = Date().addingTimeInterval(8)
+                        self.nextHTTPRecoveryAttempt = ProcessInfo.processInfo.systemUptime + 8
                     } else {
                         let reason = fallback.snapshot == nil ? fallback.reason : "SNAPSHOT_INVALID_OR_STALE"
                         self.consecutivePollFailures += 1
@@ -512,11 +543,11 @@ extension AssistantModel {
                 self.bridgeBusy = false
             }
         } else {
-            guard Date() >= nextBridgeForwardAttempt else {
+            guard ProcessInfo.processInfo.systemUptime >= nextBridgeForwardAttempt else {
                 bridgeBusy = false
                 return
             }
-            nextBridgeForwardAttempt = Date().addingTimeInterval(2)
+            nextBridgeForwardAttempt = ProcessInfo.processInfo.systemUptime + 2
             let path = selectedADBPath
             Task { [weak self] in
                 let result = await Task.detached(priority: .userInitiated) {
@@ -627,7 +658,7 @@ extension AssistantModel {
         resetBridgeRetry()
         adbWasAuthorized = false
         adbTransientMissingScans = 0
-        nextADBScanAt = .distantPast
+        nextADBScanAt = 0
         liveBridgeStatus = "正在重启 ADB 并重新扫描已授权设备……"
         Task { [weak self] in
             await Task.detached(priority: .userInitiated) {
@@ -637,7 +668,7 @@ extension AssistantModel {
             }.value
             guard let self else { return }
             self.resetBridgeRetry()
-            self.nextADBScanAt = .distantPast
+            self.nextADBScanAt = 0
             self.inspectADB()
         }
     }

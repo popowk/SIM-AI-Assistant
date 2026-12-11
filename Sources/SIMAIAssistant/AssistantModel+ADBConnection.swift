@@ -10,7 +10,7 @@ extension AssistantModel {
         autoADBDetectionEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: "SIMAI_AUTO_ADB")
         if enabled {
-            nextADBScanAt = .distantPast
+            nextADBScanAt = 0
             autoInspectADBIfNeeded(force: true)
         }
     }
@@ -18,11 +18,11 @@ extension AssistantModel {
     func autoInspectADBIfNeeded(force: Bool = false) {
         guard !useShizukuWiFi, autoADBDetectionEnabled, !adbChecking, !adbInstalling,
               !liveVoiceStarting, !liveVoiceActive,
-              force || Date() >= nextADBScanAt else { return }
+              force || ProcessInfo.processInfo.systemUptime >= nextADBScanAt else { return }
         adbChecking = true
         let path = selectedADBPath
         let scanGeneration = adbScanGeneration
-        nextADBScanAt = Date().addingTimeInterval(bridgeLink == nil ? 2.5 : 12)
+        nextADBScanAt = ProcessInfo.processInfo.systemUptime + (bridgeLink == nil ? 2.5 : 12)
         Task { [weak self] in
             let (found, description) = await Task.detached(priority: .userInitiated) {
                 let found = ADBInspector.inspect(at: path)
@@ -38,7 +38,7 @@ extension AssistantModel {
             self.lastADBScanAt = Date()
             let connected = found.authorized == 1
             let hasOfflineDevice = found.offline > 0
-            self.nextADBScanAt = Date().addingTimeInterval(
+            self.nextADBScanAt = ProcessInfo.processInfo.systemUptime + (
                 self.bridgeLink == nil ? (hasOfflineDevice ? 1.0 : 2.5) :
                 BridgeRetryPolicy.adbScanInterval(
                     authorizedDevices: found.authorized,
@@ -122,8 +122,8 @@ extension AssistantModel {
         bridgeLink = nil
         bridgeBusy = false
         bridgeUsingFileFallback = false
-        nextHTTPRecoveryAttempt = .distantPast
-        nextBridgeForwardAttempt = .distantPast
+        nextHTTPRecoveryAttempt = 0
+        nextBridgeForwardAttempt = 0
         bridgeGeneration += 1
         // Preserve cursor on temporary USB disconnect to avoid replaying old call events.
     }
@@ -163,38 +163,40 @@ extension AssistantModel {
     }
 
     func resetBridgeRetry() {
-        bridgeRetryAfter = .distantPast
+        bridgeRetryAfter = 0
         bridgeConsecutiveFailures = 0
     }
 
     func schedulePhoneMonitorWakeIfNeeded(reason: String) {
         guard ["SNAPSHOT_INVALID_OR_STALE", "SNAPSHOT_UNAVAILABLE"].contains(reason),
               liveSyncEnabled, !adbInstalling,
-              Date() >= nextPhoneMonitorWakeAt else { return }
+              ProcessInfo.processInfo.systemUptime >= nextPhoneMonitorWakeAt else { return }
         // Repeated background FGS wake requests can be rejected by vivo.
         // Avoid hammering ADB and triggering more competing adb commands.
-        nextPhoneMonitorWakeAt = Date().addingTimeInterval(25)
+        nextPhoneMonitorWakeAt = ProcessInfo.processInfo.systemUptime + 25
         let adb = selectedADBPath
+        let generation = bridgeGeneration
         Task { [weak self] in
             let code = await Task.detached(priority: .utility) {
                 let code = ADBInspector.wakePhoneMonitorIfDesired(at: adb)
                 return code
             }.value
-            guard let self, self.liveSyncEnabled else { return }
+            guard let self, self.liveSyncEnabled, !self.useShizukuWiFi,
+                  self.bridgeGeneration == generation, self.selectedADBPath == adb else { return }
             let requested = ["PHONE_MONITOR_WAKE_REQUESTED",
                              "PHONE_MONITOR_ACTIVITY_WAKE_REQUESTED"].contains(code)
             self.log(requested ? .info : .warn,
                      .call, "已检查 Android 电话监听服务自动恢复",
                      details: ["recovery": code])
             if !requested && code != "PHONE_MONITOR_USER_DISABLED" {
-                self.nextPhoneMonitorWakeAt = Date().addingTimeInterval(60)
+                self.nextPhoneMonitorWakeAt = ProcessInfo.processInfo.systemUptime + 60
             }
             if requested {
                 // ADB remains authorized. Prefer fresh file snapshots
                 // while the phone's HTTP listener is starting.
                 self.resetBridgeRetry()
                 self.bridgeUsingFileFallback = true
-                self.nextHTTPRecoveryAttempt = Date().addingTimeInterval(12)
+                self.nextHTTPRecoveryAttempt = ProcessInfo.processInfo.systemUptime + 12
                 self.pollLiveBridge()
             }
         }
@@ -211,8 +213,8 @@ extension AssistantModel {
         } else {
             delay = min(5, Int(BridgeRetryPolicy.delay(after: bridgeConsecutiveFailures)))
         }
-        bridgeRetryAfter = Date().addingTimeInterval(TimeInterval(delay))
-        let isStartup = Date() < startupBridgeGraceUntil &&
+        bridgeRetryAfter = ProcessInfo.processInfo.systemUptime + TimeInterval(delay)
+        let isStartup = ProcessInfo.processInfo.systemUptime < startupBridgeGraceUntil &&
             bridgeConsecutiveFailures <= 5
         liveBridgeStatus = isStartup
             ? "手机启动同步中 · 正在自动恢复电话监听（无需手动重连）"

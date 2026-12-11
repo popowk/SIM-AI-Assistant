@@ -43,16 +43,16 @@ extension AssistantModel {
     func setRecordingRetentionDays(_ days: Int) {
         recordingRetentionDays = RecordingMaintenancePolicy.normalized(days)
         UserDefaults.standard.set(recordingRetentionDays, forKey: "SIMAI_RECORDING_RETENTION_DAYS")
-        nextRecordingMaintenance = .distantPast
+        nextRecordingMaintenance = 0
     }
 
     func maintainRecordingsIfNeeded() {
         guard recordingRetentionDays > 0, !recordingMaintenanceBusy, !appUpdating,
               !recordingRecoveryBusy, pendingCaptureFinalizations == 0, !phoneDiagnosticsCollecting,
-              Date() >= nextRecordingMaintenance, !liveVoiceActive, !liveVoiceStarting,
+              ProcessInfo.processInfo.systemUptime >= nextRecordingMaintenance, !liveVoiceActive, !liveVoiceStarting,
               livePhoneState == "IDLE" else { return }
         let days = recordingRetentionDays
-        nextRecordingMaintenance = Date().addingTimeInterval(3600)
+        nextRecordingMaintenance = ProcessInfo.processInfo.systemUptime + 3600
         recordingMaintenanceBusy = true
         Task { [weak self] in
             let result = await Task.detached(priority: .utility) {

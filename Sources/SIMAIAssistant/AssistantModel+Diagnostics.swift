@@ -28,10 +28,11 @@ extension AssistantModel {
     }
     // Reuse the idle maintenance tick; never clear all logs or contact the phone automatically.
     func maintainLogsIfNeeded(now: Date = Date()) {
-        guard autoLogCleanupEnabled, now >= nextLogCleanupAt,
+        let uptime = ProcessInfo.processInfo.systemUptime
+        guard autoLogCleanupEnabled, uptime >= nextLogCleanupAt,
               !callInProgress, !answerCallBusy, !phoneDiagnosticsCollecting,
               !adbInstalling, !appUpdating else { return }
-        nextLogCleanupAt = now.addingTimeInterval(3600)
+        nextLogCleanupAt = uptime + 3600
         do {
             let deleted = try logs.cleanup(olderThanDays: 7, referenceDate: now)
             if deleted.fileCount > 0 {

@@ -45,6 +45,9 @@ final class IncrementalUpdateManifestTests: XCTestCase {
         XCTAssertEqual(m.requiredDownloadBytes(reusableHashes: []), 32)
         XCTAssertEqual(m.requiredDownloadBytes(reusableHashes: [a]), 20)
         XCTAssertEqual(m.requiredDownloadBytes(reusableHashes: [a, b]), 0)
+        XCTAssertEqual(m.missingBlobs(reusableHashes: []).map(\.hash), [a, b])
+        XCTAssertEqual(m.missingBlobs(reusableHashes: [a]).map(\.size), [20])
+        XCTAssertTrue(m.missingBlobs(reusableHashes: [a, b]).isEmpty)
     }
 
 }

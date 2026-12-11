@@ -9,8 +9,8 @@ extension AssistantModel {
     func drainCallWebhookIfNeeded() {
         guard localSendTranscript, !webhookDrainBusy, !appUpdating, !liveVoiceActive, !liveVoiceStarting,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK",
-              Date() >= nextCallWebhookDrainAt else { return }
-        nextCallWebhookDrainAt = Date().addingTimeInterval(60)
+              ProcessInfo.processInfo.systemUptime >= nextCallWebhookDrainAt else { return }
+        nextCallWebhookDrainAt = ProcessInfo.processInfo.systemUptime + 60
         guard let settings = WebhookStore.load() else { return }
         webhookDrainBusy = true
         Task { [weak self] in
@@ -192,7 +192,7 @@ extension AssistantModel {
         if !useShizukuWiFi {
             syncWebhookSettings()
         } else if wifiCredentials != nil {
-            pendingWebhookRestore = (wifiTrustGeneration, Date().addingTimeInterval(120))
+            pendingWebhookRestore = (wifiTrustGeneration, ProcessInfo.processInfo.systemUptime + 120)
             webhookSyncStatus = "等待已信任手机恢复 Wi-Fi，随后同步 Webhook 配置"
         } else {
             webhookSyncStatus = "Mac 已保存；请先重新建立手机信任，再手动同步 Webhook 配置"
@@ -201,7 +201,7 @@ extension AssistantModel {
 
     func expirePendingWebhookRestore() {
         guard let pending = pendingWebhookRestore else { return }
-        if !useShizukuWiFi || pending.trustGeneration != wifiTrustGeneration || Date() >= pending.expires {
+        if !useShizukuWiFi || pending.trustGeneration != wifiTrustGeneration || ProcessInfo.processInfo.systemUptime >= pending.expires {
             pendingWebhookRestore = nil
             webhookSyncStatus = "未自动恢复 Webhook 配置；请确认手机连接后手动同步"
         }

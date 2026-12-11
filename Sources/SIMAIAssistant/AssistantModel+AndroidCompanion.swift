@@ -7,25 +7,21 @@ import SIMAICore
 /// All user-visible state remains owned by AssistantModel.
 @MainActor
 extension AssistantModel {
-    var embeddedAPKVersionLabel: String {
-        guard let path = Bundle.main.resourceURL?
-                .appendingPathComponent("SIMAI-Companion-version.txt"),
+    // Bundle metadata is immutable for the lifetime of this process.
+    // Avoid reading and regex-parsing the same file on every SwiftUI refresh.
+    private static let embeddedAPKMetadata: (label: String, code: Int?) = {
+        guard let path = Bundle.main.resourceURL?.appendingPathComponent("SIMAI-Companion-version.txt"),
               let text = try? String(contentsOf: path, encoding: .utf8)
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-              !text.isEmpty else { return "版本未知（安装包未带版本元数据）" }
-        return text.replacingOccurrences(of: "versionCode ", with: "Build ")
-    }
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else { return ("版本未知（安装包未带版本元数据）", nil) }
+        let code = text.range(of: #"versionCode\s+([0-9]+)"#, options: .regularExpression)
+            .flatMap { String(text[$0]).split(whereSeparator: { !$0.isNumber }).last }
+            .flatMap { Int($0) }
+        return (text.replacingOccurrences(of: "versionCode ", with: "Build "), code)
+    }()
 
-    var embeddedAPKVersionCode: Int? {
-        guard let path = Bundle.main.resourceURL?
-                .appendingPathComponent("SIMAI-Companion-version.txt"),
-              let text = try? String(contentsOf: path, encoding: .utf8),
-              let range = text.range(of: #"versionCode\s+([0-9]+)"#, options: .regularExpression) else {
-            return nil
-        }
-        let value = String(text[range]).split(whereSeparator: { !$0.isNumber }).last
-        return value.flatMap { Int($0) }
-    }
+    var embeddedAPKVersionLabel: String { Self.embeddedAPKMetadata.label }
+    var embeddedAPKVersionCode: Int? { Self.embeddedAPKMetadata.code }
 
     var embeddedAPKSigningStatus: String {
         guard let resource = Bundle.main.resourceURL?
@@ -118,7 +114,7 @@ extension AssistantModel {
                 self.companionPermissions = .init()
             }
             self.adbScanSignature = "\(result.installed)/\(result.authorized)/\(result.unauthorized)/\(result.offline)/\(description)"
-            self.nextADBScanAt = Date().addingTimeInterval(
+            self.nextADBScanAt = ProcessInfo.processInfo.systemUptime + (
                 self.bridgeLink == nil ? (result.offline > 0 ? 1.0 : 2.5) :
                 BridgeRetryPolicy.adbScanInterval(authorizedDevices: result.authorized,
                                                    recentlySynced: false))
@@ -231,7 +227,7 @@ extension AssistantModel {
             resetBridgeRetry()
             adbScanGeneration += 1
             adbChecking = false
-            nextADBScanAt = .distantPast
+            nextADBScanAt = 0
             selectedADBPath = url.path
             UserDefaults.standard.set(url.path, forKey: "SIMAI_ADB_PATH")
             log(.info, .system, "用户手动设置 ADB 路径（路径不写入诊断日志）")
@@ -246,7 +242,7 @@ extension AssistantModel {
         resetBridgeRetry()
         adbScanGeneration += 1
         adbChecking = false
-        nextADBScanAt = .distantPast
+        nextADBScanAt = 0
         selectedADBPath = ""
         UserDefaults.standard.removeObject(forKey: "SIMAI_ADB_PATH")
         log(.info, .system, "ADB 切换为自动路径检测")
@@ -346,18 +342,21 @@ extension AssistantModel {
                         now: ProcessInfo.processInfo.systemUptime)
                     self.nextCompanionVersionCheck = 0
                 }
-                if !outcome.didInstall { self.inspectInstalledCompanionVersion() }
-                if outcome.didInstall {
+                if outcome.didInstall || self.pendingAPKVerification != nil {
                     // App replacement may restart the Android listener. Keep
                     // the paired TLS credentials; only re-discover the same phone.
                     self.wifiDirectActive = false
-                    // phoneAudioTransportReady also requires wifiDirectActive;
-                    // the next authenticated snapshot refreshes this private state.
+                    self.shizukuAudioReady = false
                     self.isShizukuReady = false
+                    self.lastAdvancingPhoneObservation = nil
                     self.connectionTransport = "DISCONNECTED"
-                    self.liveBridgeStatus = "APK 已更新，正在重新连接手机……"
+                    self.liveBridgeStatus = outcome.didInstall ? "APK 已更新，正在重新连接手机……" : "正在重新连接手机并确认 APK 安装结果……"
+                    self.nextWiFiDiscoveryAttempt = 0
                     self.resetBridgeRetry()
+                    self.autoDiscoverWiFiCompanionIfNeeded()
                     self.pollLiveBridge()
+                } else {
+                    self.inspectInstalledCompanionVersion()
                 }
             }
             return
