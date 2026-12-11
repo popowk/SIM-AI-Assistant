@@ -2,7 +2,6 @@
 import Foundation
 import SwiftUI
 import AVFoundation
-import Combine
 import SIMAICore
 
 /// Browses completed local archives only. Never auto-uploads or opens
@@ -28,7 +27,6 @@ struct CallRecordingsView: View {
     @State private var recoverable: [EmergencyRecordingRecovery.Candidate] = []
     @State private var recoverySelection: EmergencyRecordingRecovery.Candidate?
     @State private var confirmRecovery = false
-    private let tick = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
     private var callActive: Bool {
         model.callInProgress
     }
@@ -73,7 +71,16 @@ struct CallRecordingsView: View {
             .onChange(of: historyTab) { _ in stop() }
             .onChange(of: channel) { _ in stop() }
             .onChange(of: callActive) { active in if active { stop() } }
-            .onReceive(tick) { _ in if playing && player?.isPlaying != true { stop() } }
+            // Poll only during playback; the recordings window stays idle without
+            // a permanently connected half-second timer.
+            .task(id: playing) {
+                guard playing else { return }
+                while !Task.isCancelled {
+                    guard player?.isPlaying == true else { stop(); return }
+                    do { try await Task.sleep(nanoseconds: 1_000_000_000) }
+                    catch { return }
+                }
+            }
     }
 
     private var content: some View {

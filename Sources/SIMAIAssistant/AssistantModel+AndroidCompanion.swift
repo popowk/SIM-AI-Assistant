@@ -271,7 +271,7 @@ extension AssistantModel {
     }
 
     var canTestAPKReinstall: Bool {
-        canPerformPhoneMaintenance && useShizukuWiFi && wifiDirectActive &&
+        pendingAPKVerification == nil && canPerformPhoneMaintenance && useShizukuWiFi && wifiDirectActive &&
         livePhoneState == "IDLE" && companionAction == .current &&
         (embeddedAPKVersionCode ?? 0) >= 62 && embeddedAPKAvailable
     }
