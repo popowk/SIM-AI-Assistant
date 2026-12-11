@@ -345,8 +345,8 @@ extension AssistantModel {
             } else {
                 let reason = result.snapshot == nil ? result.reason : "SNAPSHOT_INVALID_OR_STALE"
                 self.bridgeUsingFileFallback = true
-                if self.nextHTTPRecoveryAttempt <= Date() {
-                    self.nextHTTPRecoveryAttempt = Date().addingTimeInterval(20)
+                if self.nextHTTPRecoveryAttempt <= ProcessInfo.processInfo.systemUptime {
+                    self.nextHTTPRecoveryAttempt = ProcessInfo.processInfo.systemUptime + 20
                 }
                 self.consecutivePollFailures += 1
                 if self.consecutivePollFailures >= self.maxPollFailuresBeforeDisconnect {
@@ -440,7 +440,7 @@ extension AssistantModel {
 
         // Use a working file snapshot without spending 2.5 seconds on a
         // known-broken HTTP forward every poll; periodically probe HTTP again.
-        if bridgeUsingFileFallback, bridgeLink != nil, Date() < nextHTTPRecoveryAttempt {
+        if bridgeUsingFileFallback, bridgeLink != nil, ProcessInfo.processInfo.systemUptime < nextHTTPRecoveryAttempt {
             pollPrivateSnapshot(generation: generation)
         } else {
             pollLiveBridgeViaADB(generation: generation, since: since)
@@ -486,7 +486,7 @@ extension AssistantModel {
                     }
                     if let snapshot = fallback.snapshot, self.applyBridgeSnapshot(snapshot, source: "ADB_FILE") {
                         self.bridgeUsingFileFallback = true
-                        self.nextHTTPRecoveryAttempt = Date().addingTimeInterval(8)
+                        self.nextHTTPRecoveryAttempt = ProcessInfo.processInfo.systemUptime + 8
                     } else {
                         let reason = fallback.snapshot == nil ? fallback.reason : "SNAPSHOT_INVALID_OR_STALE"
                         self.consecutivePollFailures += 1
@@ -512,11 +512,11 @@ extension AssistantModel {
                 self.bridgeBusy = false
             }
         } else {
-            guard Date() >= nextBridgeForwardAttempt else {
+            guard ProcessInfo.processInfo.systemUptime >= nextBridgeForwardAttempt else {
                 bridgeBusy = false
                 return
             }
-            nextBridgeForwardAttempt = Date().addingTimeInterval(2)
+            nextBridgeForwardAttempt = ProcessInfo.processInfo.systemUptime + 2
             let path = selectedADBPath
             Task { [weak self] in
                 let result = await Task.detached(priority: .userInitiated) {

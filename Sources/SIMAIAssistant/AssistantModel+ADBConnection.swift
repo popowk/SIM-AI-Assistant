@@ -122,8 +122,8 @@ extension AssistantModel {
         bridgeLink = nil
         bridgeBusy = false
         bridgeUsingFileFallback = false
-        nextHTTPRecoveryAttempt = .distantPast
-        nextBridgeForwardAttempt = .distantPast
+        nextHTTPRecoveryAttempt = 0
+        nextBridgeForwardAttempt = 0
         bridgeGeneration += 1
         // Preserve cursor on temporary USB disconnect to avoid replaying old call events.
     }
@@ -194,7 +194,7 @@ extension AssistantModel {
                 // while the phone's HTTP listener is starting.
                 self.resetBridgeRetry()
                 self.bridgeUsingFileFallback = true
-                self.nextHTTPRecoveryAttempt = Date().addingTimeInterval(12)
+                self.nextHTTPRecoveryAttempt = ProcessInfo.processInfo.systemUptime + 12
                 self.pollLiveBridge()
             }
         }

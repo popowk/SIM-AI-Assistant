@@ -642,11 +642,11 @@ final class AssistantModel: ObservableObject {
     var lastAndroidAnswerDiagnostic = ""
     var stateMismatch = CallStateMismatchTracker()
     var pendingAudioClose: (session: String, sequence: Int, at: TimeInterval, rx: Int, tx: Int)?
-    var nextHTTPRecoveryAttempt = Date.distantPast
+    var nextHTTPRecoveryAttempt: TimeInterval = 0
     var bridgeRetryAfter: TimeInterval = 0
     var bridgeConsecutiveFailures = 0
     var adbTransientMissingScans = 0
-    var nextBridgeForwardAttempt = Date.distantPast
+    var nextBridgeForwardAttempt: TimeInterval = 0
     var lastDefaultOutputID = ""
     var nextPhoneMonitorWakeAt = Date.distantPast
     var startupBridgeGraceUntil = Date().addingTimeInterval(30)
