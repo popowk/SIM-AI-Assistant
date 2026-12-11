@@ -49,7 +49,7 @@ struct ShizukuWiFiCredentials: Codable, Sendable {
 }
 
 enum WiFiControlError: String, LocalizedError {
-    case invalidRequest, networkUnavailable, certificateMismatch, tlsHandshakeFailed, timedOut, invalidResponse
+    case invalidRequest, networkUnavailable, certificateMismatch, tlsHandshakeFailed, timedOut, invalidResponse, authenticationRejected
     var errorDescription: String? {
         switch self {
         case .invalidRequest: return "无线请求无效"
@@ -58,6 +58,7 @@ enum WiFiControlError: String, LocalizedError {
         case .tlsHandshakeFailed: return "手机 TLS 握手失败，请查看手机诊断"
         case .timedOut: return "手机安全连接超时"
         case .invalidResponse: return "手机返回的状态数据无效"
+        case .authenticationRejected: return "手机拒绝无线认证，请重新无线配对"
         }
     }
 }

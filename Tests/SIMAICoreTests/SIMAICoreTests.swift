@@ -431,6 +431,36 @@ final class SIMAICoreTests: XCTestCase {
         XCTAssertEqual(cursor.lastSequence, 4)
     }
 
+    func testBridgeCursorRejectsConflictingStateAtSameSequence() {
+        var cursor = PhoneBridgeCursor()
+        let ring = PhoneBridgeSnapshot(schema: 1, session: "same", running: true,
+            state: "RINGING", seq: 2, events: [], updatedAt: 1000)
+        _ = cursor.consume(ring)
+        let contradiction = PhoneBridgeSnapshot(schema: 1, session: "same", running: true,
+            state: "IDLE", seq: 2, events: [], updatedAt: 2000)
+        XCTAssertFalse(cursor.accepts(contradiction))
+        XCTAssertFalse(cursor.advancesHeartbeat(contradiction))
+        XCTAssertTrue(cursor.consume(contradiction).isEmpty)
+        XCTAssertEqual(cursor.lastState, "RINGING")
+        XCTAssertEqual(cursor.lastUpdatedAt, 1000)
+        let heartbeat = PhoneBridgeSnapshot(schema: 1, session: "same", running: true,
+            state: "RINGING", seq: 2, events: [], updatedAt: 3000, callerNumber: "12345")
+        XCTAssertTrue(cursor.accepts(heartbeat))
+        XCTAssertTrue(cursor.advancesHeartbeat(heartbeat))
+        _ = cursor.consume(heartbeat)
+        XCTAssertEqual(cursor.lastUpdatedAt, 3000)
+        let connected = PhoneBridgeSnapshot(schema: 1, session: "same", running: true,
+            state: "OFFHOOK", seq: 3, events: [], updatedAt: 4000)
+        XCTAssertTrue(cursor.accepts(connected))
+        _ = cursor.consume(connected)
+        XCTAssertEqual(cursor.lastState, "OFFHOOK")
+        let restart = PhoneBridgeSnapshot(schema: 1, session: "new", running: true,
+            state: "IDLE", seq: 0, events: [], updatedAt: 5000)
+        XCTAssertTrue(cursor.accepts(restart))
+        _ = cursor.consume(restart)
+        XCTAssertEqual(cursor.lastState, "IDLE")
+    }
+
     func testBridgeCursorResetsOnlyWhenPhoneStartsNewServiceSession() throws {
         let decoder = JSONDecoder()
         let old = try decoder.decode(PhoneBridgeSnapshot.self,
