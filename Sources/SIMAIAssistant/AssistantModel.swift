@@ -24,7 +24,7 @@ final class AssistantModel: ObservableObject {
     @Published var appUpdateVersion = ""
     @Published var availableAppUpdate = false
     @Published var automaticUpdateMode = AutomaticUpdatePolicy.selected(UserDefaults.standard.string(forKey: AutomaticUpdatePolicy.preferenceKey))
-    var nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.startupDelay)
+    var nextAutomaticUpdateCheck = ProcessInfo.processInfo.systemUptime + AutomaticUpdatePolicy.startupDelay
     @Published var downloadSource = DownloadSource(rawValue: UserDefaults.standard.string(forKey: DownloadSource.preferenceKey) ?? "") ?? .official {
         didSet { UserDefaults.standard.set(downloadSource.rawValue, forKey: DownloadSource.preferenceKey) }
     }
@@ -35,7 +35,7 @@ final class AssistantModel: ObservableObject {
                 appUpdateStatus = ""
                 appUpdateVersion = ""
                 availableAppUpdate = false
-                nextAutomaticUpdateCheck = Date().addingTimeInterval(AutomaticUpdatePolicy.startupDelay)
+                nextAutomaticUpdateCheck = ProcessInfo.processInfo.systemUptime + AutomaticUpdatePolicy.startupDelay
             }
         }
     }
@@ -623,7 +623,7 @@ final class AssistantModel: ObservableObject {
     var pendingBlackHoleInstallChannels: Int?
     var nextBlackHoleInstallCheck = Date.distantPast
     var bridgeTimer: Timer?
-    var nextIdleMaintenanceAt = Date.distantPast
+    var nextIdleMaintenanceAt: TimeInterval = 0
     var wakeObserver: NSObjectProtocol?
     var nextADBScanAt = Date.distantPast
     var adbScanGeneration = 0

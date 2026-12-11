@@ -43,7 +43,7 @@ final class PhoneAudioStream {
     private let localReception: LocalReceptionEngine?
     private var takeoverEngine: LocalReceptionEngine?
     private var takeoverPending = false
-    private var lastAudibleUplink = Date.distantPast
+    private var lastAudibleUplink: TimeInterval?
     private var localReceptionExclusive: Bool {
         gate.lock(); defer { gate.unlock() }
         return localReception != nil || takeoverEngine != nil || takeoverPending
@@ -73,7 +73,7 @@ final class PhoneAudioStream {
         return active && !closed && !transportRecovering && !takeoverPending &&
             takeoverEngine == nil && aiReplyToPhone && gptReplySent && gptQuietEligible &&
             chatGPTVirtualMic != nil && aiReplyCapture != nil &&
-            Date().timeIntervalSince(lastAudibleUplink) >= 1.0
+            !CallAudioSessionPolicy.recentlyAudible(last: lastAudibleUplink, now: ProcessInfo.processInfo.systemUptime)
     }
     private var setup: ADBAudioStreamSetup?
     private var active = false
@@ -406,8 +406,8 @@ final class PhoneAudioStream {
                 reason = "SHIZUKU_AUDIO_REQUEST_FAILED"; return
             }
             var partial: [UInt8] = []
-            let deadline = Date().addingTimeInterval(16)
-            wifiHandshake: while Date() < deadline && !isClosed {
+            let deadline = ProcessInfo.processInfo.systemUptime + 16
+            wifiHandshake: while ProcessInfo.processInfo.systemUptime < deadline && !isClosed {
                 switch Self.readHandshake(candidate, partial: &partial) {
                 case .line(let response):
                     reason = PhoneAudioProtocol.handshakeStatus(response)
@@ -451,7 +451,7 @@ final class PhoneAudioStream {
 
         report(.status("Android 音频进程已启动，正在等待服务就绪……"))
         let hello = Array("SIMAI_AUDIO_3 \(target.secret)\n".utf8)
-        let deadline = Date().addingTimeInterval(16)
+        let deadline = ProcessInfo.processInfo.systemUptime + 16
         reason = "AUDIO_HANDSHAKE_NO_RESPONSE"
 
         // An ADB forward can accept a local TCP connection *before* the Android
@@ -459,7 +459,7 @@ final class PhoneAudioStream {
         // is closed immediately. Retry the whole handshake, not just connect().
         // Once a socket stays open, however, wait for its response: Android
         // may still be creating VOICE_DOWNLINK / injection audio tracks.
-        while Date() < deadline && !isClosed {
+        while ProcessInfo.processInfo.systemUptime < deadline && !isClosed {
             if !process.isRunning {
                 let data = helperOutput.fileHandleForReading.readDataToEndOfFile()
                 let output = String(data: data.prefix(4096), encoding: .utf8) ?? ""
@@ -480,7 +480,7 @@ final class PhoneAudioStream {
                 _ = Darwin.shutdown(candidate, Int32(SHUT_RDWR))
             } else if Self.sendAll(candidate, hello) {
                 var partial: [UInt8] = []
-                attemptHandshake: while Date() < deadline && !isClosed {
+                attemptHandshake: while ProcessInfo.processInfo.systemUptime < deadline && !isClosed {
                     switch Self.readHandshake(candidate, partial: &partial) {
                     case .line(let response):
                         let parsed = PhoneAudioProtocol.handshakeStatus(response)
@@ -593,8 +593,7 @@ final class PhoneAudioStream {
             }
             let frame: [UInt8]
             if sequenced {
-                let v2Header = protocolVersion == 3 ? Array(packet.prefix(8)) + Array(packet.dropFirst(12)) : packet
-                guard let header = PCMSequenceTracker.header(v2Header),
+                guard let header = PCMSequenceTracker.header(packet, protocolVersion: protocolVersion),
                       let gap = sequenceTracker.observe(sequence: header.sequence, elapsedMs: header.elapsedMs) else {
                     reason = "AUDIO_SEQUENCE_INVALID"
                     break
@@ -632,7 +631,7 @@ final class PhoneAudioStream {
             // PCM level heuristic (not semantic VAD). Count received 20ms frames,
             // not network downtime, and require consecutive audible frames to reset.
             gate.lock()
-            let assistantSpeaking = Date().timeIntervalSince(lastAudibleUplink) < 1.0
+            let assistantSpeaking = CallAudioSessionPolicy.recentlyAudible(last: lastAudibleUplink, now: ProcessInfo.processInfo.systemUptime)
             let switching = takeoverPending || transportRecovering
             let suppressSilence = switching || awaitingFreshGPTForward
             let currentLocal = takeoverEngine ?? localReception
@@ -995,7 +994,7 @@ final class PhoneAudioStream {
             if hasAudio && !switching { currentLocal?.noteAudibleReplySent() }
             gate.lock()
             if hasAudio {
-                lastAudibleUplink = Date()
+                lastAudibleUplink = ProcessInfo.processInfo.systemUptime
                 gptQuietEligible = false
                 if forwardAI && capture != nil && currentLocal == nil && !switching &&
                     gptRouteEpoch == gptEpoch && aiReplyToPhone && aiReplyCapture === capture {

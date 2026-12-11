@@ -34,7 +34,10 @@ extension AssistantModel {
         // Ignore deliberate maintenance, pairing, and polling suspended by
         // active PCM. Do not infer a fault from transient startup.
         guard !callInProgress, !appUpdating, !adbInstalling, !wifiTrustImporting,
-              !webhookSyncBusy, !webhookDrainBusy, !healthAlertBusy else { return }
+              !webhookSyncBusy, !webhookDrainBusy, !healthAlertBusy else {
+            healthAlertPolicy.pause()
+            return
+        }
         let issue: String?
         if connectionTransport == "DISCONNECTED" || livePhoneState == "未连接" {
             issue = "PHONE_DISCONNECTED"

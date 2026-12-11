@@ -16,4 +16,12 @@ final class CallAudioSessionPolicyTests: XCTestCase {
         XCTAssertTrue(CallAudioSessionPolicy.isLimitReason(CallAudioSessionPolicy.limitReason))
         XCTAssertFalse(CallAudioSessionPolicy.isLimitReason("AUDIO_REMOTE_CLOSED"))
     }
+    func testAudibleWindowUsesMonotonicTimeAndFailsClosed() {
+        XCTAssertFalse(CallAudioSessionPolicy.recentlyAudible(last: nil, now: 100))
+        XCTAssertTrue(CallAudioSessionPolicy.recentlyAudible(last: 100, now: 100.99))
+        XCTAssertFalse(CallAudioSessionPolicy.recentlyAudible(last: 100, now: 101))
+        XCTAssertTrue(CallAudioSessionPolicy.recentlyAudible(last: 100, now: 99))
+        XCTAssertTrue(CallAudioSessionPolicy.recentlyAudible(last: .nan, now: 100))
+        XCTAssertTrue(CallAudioSessionPolicy.recentlyAudible(last: 100, now: .infinity))
+    }
 }

@@ -29,8 +29,9 @@ extension AssistantModel {
                 self.checkEmbeddedVoiceHealth()
                 self.checkIsolatedReturnSafety()
                 self.expirePendingWebhookRestore()
-                if Date() >= self.nextIdleMaintenanceAt {
-                    self.nextIdleMaintenanceAt = Date().addingTimeInterval(5)
+                let uptime = ProcessInfo.processInfo.systemUptime
+                if uptime >= self.nextIdleMaintenanceAt {
+                    self.nextIdleMaintenanceAt = uptime + 5
                     self.checkHealthAlerts()
                     self.drainCallWebhookIfNeeded()
                     self.maintainRecordingsIfNeeded()

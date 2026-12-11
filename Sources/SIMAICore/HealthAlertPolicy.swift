@@ -7,7 +7,17 @@ public struct HealthAlertPolicy {
     private var notified: String?
     public init() {}
     public mutating func reset() { self = Self() }
+
+    /// Maintenance and active calls are not observations. Discard any
+    /// unfinished debounce while retaining the last reported state.
+    public mutating func pause() {
+        candidate = notified
+        candidateSince = 0
+    }
+
     public mutating func observe(_ issue: String?, now: TimeInterval) -> String? {
+        guard now.isFinite, now >= 0 else { pause(); return nil }
+        if now < candidateSince { pause() }
         if candidate != issue {
             candidate = issue
             candidateSince = now
