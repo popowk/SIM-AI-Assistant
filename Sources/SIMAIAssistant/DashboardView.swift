@@ -509,6 +509,11 @@ struct DashboardView: View {
                 Button("麦克风测试") { model.runMicrophoneTest() }
                     .disabled(model.isAudioTestRunning)
                 Button("刷新设备") { model.refresh() }
+                Button("恢复 GPT 音频") {
+                    model.restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
+                }
+                .disabled(!model.canPerformPhoneMaintenance)
+                .help("恢复 GPT 输入和输出设备路由")
             }
         }
         .padding(12)
@@ -703,9 +708,6 @@ struct DashboardView: View {
                                 Button("手机权限") { model.openPhonePermissionSettings() }
                                 Button("打开 Shizuku") { model.launchShizukuOnPhone() }
                                     .disabled(model.shizukuLaunching)
-                            }
-                            Button("恢复系统声音") {
-                                model.restoreAutomaticGPTOutput(forceInput: true, userRequested: true)
                             }
                         }
                         if !model.useShizukuWiFi {
