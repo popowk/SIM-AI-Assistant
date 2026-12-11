@@ -56,7 +56,7 @@
 
 ### 4. 录音、转写与 Webhook
 
-- 经授权测试 caller.wav、assistant.wav、mixed.wav、transcript.txt 和 recording-info.json；GPT 模式当前仅转写来电者。检查开头、尾部、重连、混合时间及撤销授权。原始音频不补造；混合间隔为估算。
+- 经授权测试 caller.wav、assistant.wav、mixed.wav、transcript.txt 和 recording-info.json；GPT 模式当前仅转写来电者。检查开头、尾部、重连、混合时间及撤销授权。原始音频不补造；混合间隔为估算。完整录音在同卷私有暂存目录写齐五个文件后原子发布；普通写入失败不留下最终目录，保留已有应急片段；不可覆盖同名归档。模拟写入失败、目标已存在及恢复后清理，确认不破坏原记录。
 - CALL_RECORDING_QUALITY、LOCAL_REPLY_TIMING、LOCAL_TTS_PREPARED 及 AUDIO_END_* 仅记录匿名观测统计；手机 AudioTrack 确认计数不证明对方听到声音，最后确认值可能缺少尾帧，事件与 PCM 时长差不是实测漏录量。
 - 强制退出后验证应急录音人工恢复：仅恢复经确认的旧连续片段，不覆盖已完成档案、不猜测跨路对齐、不自动转发，保留原片段。录音默认永久保留；启用保留期限后只将到期档案移入废纸篓。
 - 验证单一输入自动识别飞书/Lark 与企业微信、飞书可选签名、企微清除旧签名、非官方 URL 拒绝、旧配置兼容、Unicode 字节上限、机器人实际投递、切换地址及 USB/Wi-Fi 同步。企微文本上限 2048 字节，超长截断标识，不改变原始本地文字。
