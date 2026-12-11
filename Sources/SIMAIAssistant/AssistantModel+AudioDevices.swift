@@ -10,7 +10,7 @@ extension AssistantModel {
     /// The macOS Installer—not this application—requests administrator
     /// approval. No silent installation or privileged shell command.
     func openOfficialBlackHoleInstaller(channels: Int) {
-        guard !blackHoleInstallerBusy, channels == 2 || channels == 16 else { return }
+        guard !blackHoleInstallerBusy, canPerformPhoneMaintenance, channels == 2 || channels == 16 else { return }
         refresh()
         if audio.devices.contains(where: {
             $0.displayName.caseInsensitiveCompare("BlackHole \(channels)ch") == .orderedSame
@@ -29,7 +29,8 @@ extension AssistantModel {
                 self.blackHoleInstallerBusy = false
                 if NSWorkspace.shared.open(file) {
                     self.pendingBlackHoleInstallChannels = channels
-                self.nextBlackHoleInstallCheck = 0
+                    self.nextBlackHoleInstallCheck = 0
+                    self.blackHoleInstallCheckDeadline = ProcessInfo.processInfo.systemUptime + 600
                     self.blackHoleInstallerStatus = "BlackHole \(channels)ch 安装器已打开。请完成 macOS 管理员授权；程序会自动检测安装结果，可能仍需重启 Mac。"
                 } else {
                     self.blackHoleInstallerStatus = "安装包已通过校验但系统安装器未打开。请检查 macOS 安全提示并重试。"
@@ -55,21 +56,39 @@ extension AssistantModel {
     }
 
     func refreshPendingBlackHoleInstall() {
-        guard let channels = pendingBlackHoleInstallChannels, ProcessInfo.processInfo.systemUptime >= nextBlackHoleInstallCheck else { return }
-        nextBlackHoleInstallCheck = ProcessInfo.processInfo.systemUptime + 5
+        guard let channels = pendingBlackHoleInstallChannels else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now < blackHoleInstallCheckDeadline else {
+            pendingBlackHoleInstallChannels = nil
+            blackHoleInstallerStatus = "自动检测已结束；安装完成后可刷新设备"
+            return
+        }
+        guard canPerformPhoneMaintenance, now >= nextBlackHoleInstallCheck else { return }
+        nextBlackHoleInstallCheck = now + 5
         let snapshot = audioInspector.inspect()
         guard snapshot.devices.contains(where: {
             $0.displayName.caseInsensitiveCompare("BlackHole \(channels)ch") == .orderedSame
         }) else { return }
         pendingBlackHoleInstallChannels = nil
-        audio = snapshot
+        applyAudioSnapshot(snapshot)
         blackHoleInstallerStatus = "BlackHole \(channels)ch 已被 macOS 识别，可直接使用自动声音路由"
         log(.info, .audio, "已检测到新安装的虚拟音频设备",
             details: ["channels": "\(channels)"])
     }
 
     func refresh() {
-        audio = audioInspector.inspect()
+        applyAudioSnapshot(audioInspector.inspect())
+    }
+
+    private func applyAudioSnapshot(_ observed: AudioSnapshot) {
+        let oldPermission = audio.microphonePermission
+        let snapshot = observed.preservingProbe(from: audio)
+        if audio.lastProbePeak != nil && snapshot.lastProbePeak == nil {
+            probeStatus = "输入设备或权限已变化，请重新测试"
+        }
+        let candidates = AudioInspector.monitorOutputs(from: snapshot)
+        if audio != snapshot { audio = snapshot }
+        if monitorOutputDevices != candidates { monitorOutputDevices = candidates }
         // A playback device can change while watching video (Bluetooth,
         // HDMI, AirPlay). CoreAudio numeric IDs are not stable. Prefer the
         // saved physical hardware UID, otherwise use a real output device
@@ -81,21 +100,25 @@ extension AssistantModel {
             }
             lastDefaultOutputID = newOutput
         }
-        if let recommended = AudioInspector.recommendedMonitorOutput(
-            from: audio, previousID: selectedVoiceMonitorOutputID
-        ), recommended != selectedVoiceMonitorOutputID {
+        let recommended = AudioInspector.recommendedMonitorOutput(
+            from: candidates, previousID: selectedVoiceMonitorOutputID
+        ) ?? ""
+        if recommended != selectedVoiceMonitorOutputID {
             monitorSelectionIsAutomatic = true
             selectedVoiceMonitorOutputID = recommended
             monitorSelectionIsAutomatic = false
-            log(.info, .audio, "已自动恢复有效的 Mac 通话监听设备",
-                details: ["selection": "PHYSICAL_OUTPUT_UID_OR_FALLBACK"])
+            if !recommended.isEmpty {
+                log(.info, .audio, "已自动恢复有效的 Mac 通话监听设备",
+                    details: ["selection": "PHYSICAL_OUTPUT_UID_OR_FALLBACK"])
+            }
         }
-        if audio.microphonePermission == "已拒绝" {
+        if oldPermission != audio.microphonePermission && audio.microphonePermission == "已拒绝" {
             log(.warn, .audio, "麦克风权限被拒绝", code: .microphoneDenied)
         }
     }
 
     func runMicrophoneTest() {
+        guard !isAudioTestRunning, canPerformPhoneMaintenance else { return }
         let state = AVCaptureDevice.authorizationStatus(for: .audio)
         switch state {
         case .authorized: startProbe()
@@ -113,13 +136,18 @@ extension AssistantModel {
 
     func handleMicDenied() {
         probeStatus = "麦克风权限未授权"
-        audio.microphonePermission = AudioInspector.microphonePermission()
+        var snapshot = audio
+        snapshot.microphonePermission = AudioInspector.microphonePermission()
+        snapshot.lastProbePeak = nil
+        if snapshot != audio { audio = snapshot }
         log(.error, .audio, "用户未授权麦克风输入测试", code: .microphoneDenied)
     }
 
     private func startProbe() {
-        guard !isAudioTestRunning else { return }
+        guard !isAudioTestRunning, canPerformPhoneMaintenance else { return }
         isAudioTestRunning = true
+        refresh()
+        let testedInput = audio.devices.first(where: { $0.isDefaultInput })
         probeStatus = "测量中（1.5 秒，不录音）"
         log(.info, .audio, "用户发起麦克风电平测试（不会保存音频）")
         microphoneProbe.run { [weak self] result in
@@ -128,8 +156,14 @@ extension AssistantModel {
                 self.isAudioTestRunning = false
                 switch result {
                 case .success(let value):
+                    self.refresh()
+                    guard let testedInput,
+                          self.audio.microphonePermission == "已授权",
+                          self.audio.devices.first(where: { $0.isDefaultInput }) == testedInput else {
+                        self.probeStatus = "输入设备或权限已变化，请重新测试"
+                        return
+                    }
                     self.audio.lastProbePeak = value
-                    self.audio.microphonePermission = "已授权"
                     self.probeStatus = String(format: "麦克风峰值 RMS %.4f（非 HFP 验证）", value)
                     self.log(.info, .audio, "麦克风电平测试完成", details: ["peakRMS": String(format: "%.4f", value)])
                 case .failure(let error):

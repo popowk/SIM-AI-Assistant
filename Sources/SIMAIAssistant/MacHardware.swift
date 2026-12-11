@@ -48,11 +48,12 @@ final class AudioInspector {
             size >= UInt32(MemoryLayout<AudioStreamID>.size)
     }
 
-    static func recommendedMonitorOutput(from snapshot: AudioSnapshot,
+    static func monitorOutputs(from snapshot: AudioSnapshot) -> [AudioDeviceSnapshot] {
+        snapshot.devices.filter { isUsableMonitorOutput($0.id) }
+    }
+
+    static func recommendedMonitorOutput(from candidates: [AudioDeviceSnapshot],
                                          previousID: String) -> String? {
-        let candidates = snapshot.devices.filter {
-            isUsableMonitorOutput($0.id)
-        }
         if candidates.contains(where: { $0.id == previousID }) {
             return previousID
         }
