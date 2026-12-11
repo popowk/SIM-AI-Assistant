@@ -71,18 +71,24 @@ public struct IncrementalUpdateManifest: Decodable {
             entries.contains { $0.path == "Contents/_CodeSignature/CodeResources" && $0.kind == "file" }
     }
 
-    /// Content-addressed downloads are counted once even if several paths use
-    /// the same hash. A validated manifest is required by the caller.
-    public func requiredDownloadBytes(reusableHashes: Set<String>) -> Int {
-        guard isValid else { return 0 }
+    public struct Blob: Equatable, Sendable {
+        public let hash: String
+        public let size: Int
+    }
+
+    /// Stable manifest order, with one request per distinct missing hash.
+    public func missingBlobs(reusableHashes: Set<String>) -> [Blob] {
+        guard isValid else { return [] }
         var seen = reusableHashes
-        var total = 0
-        for entry in entries where entry.kind == "file" {
-            if let hash = entry.sha256, let size = entry.size, seen.insert(hash).inserted {
-                total += size
-            }
+        return entries.compactMap { entry in
+            guard entry.kind == "file", let hash = entry.sha256, let size = entry.size,
+                  seen.insert(hash).inserted else { return nil }
+            return Blob(hash: hash, size: size)
         }
-        return total
+    }
+
+    public func requiredDownloadBytes(reusableHashes: Set<String>) -> Int {
+        missingBlobs(reusableHashes: reusableHashes).reduce(0) { $0 + $1.size }
     }
 
 }

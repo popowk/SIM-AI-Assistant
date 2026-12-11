@@ -243,7 +243,8 @@ enum IncrementalAppUpdater {
                 reusable[hash] = old
             }
         }
-        let totalBytes = manifest.requiredDownloadBytes(reusableHashes: Set(reusable.keys))
+        let missing = manifest.missingBlobs(reusableHashes: Set(reusable.keys))
+        let totalBytes = missing.reduce(0) { $0 + $1.size }
         await progress(.init(version: version, totalBytes: totalBytes, stage: "准备增量更新…"))
         try Task.checkCancellation()
         let workspace = original.deletingLastPathComponent().appendingPathComponent(".SIMAI-update-" + UUID().uuidString, isDirectory: true)
@@ -257,6 +258,45 @@ enum IncrementalAppUpdater {
         // Copy rather than hard-link: each destination owns its mode bits.
         var verifiedFiles: [String: URL] = [:]
         var downloadOrder = DownloadAttemptOrder(source.assetBases(channel: channel))
+        // Stage unique missing blobs inside the private update workspace.
+        // Probe one file first so a verified fallback can guide later batches.
+        // Limit parallel work to three files, including verification.
+        let staging = workspace.appendingPathComponent("Blobs", isDirectory: true)
+        if !missing.isEmpty {
+            try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        }
+        var offset = 0
+        while offset < missing.count {
+            try Task.checkCancellation()
+            let end = min(missing.count, offset + (offset == 0 ? 1 : 3))
+            let order = downloadOrder
+            await progress(.init(version: version, totalBytes: totalBytes, downloadedBytes: bytes,
+                                 stage: "正在下载增量文件…"))
+            var verifiedFallback: URL?
+            try await withThrowingTaskGroup(of: (IncrementalUpdateManifest.Blob, URL).self) { group in
+                for blob in missing[offset..<end] {
+                    group.addTask {
+                        let result = try await fetchBlob(hash: blob.hash, length: blob.size, order: order)
+                        defer { try? FileManager.default.removeItem(at: result.file) }
+                        try Task.checkCancellation()
+                        try FileManager.default.moveItem(at: result.file,
+                            to: staging.appendingPathComponent(blob.hash))
+                        return (blob, result.endpoint)
+                    }
+                }
+                for try await (blob, endpoint) in group {
+                    count += 1
+                    bytes += blob.size
+                    if endpoint != order.endpoints.first { verifiedFallback = endpoint }
+                    await progress(.init(version: version, totalBytes: totalBytes, downloadedBytes: bytes,
+                                         stage: "正在下载并校验增量文件…"))
+                }
+            }
+            if let verifiedFallback { downloadOrder.verified(verifiedFallback) }
+            offset = end
+        }
+        await progress(.init(version: version, totalBytes: totalBytes, downloadedBytes: bytes,
+                             stage: "正在重组并校验应用…"))
         for entry in manifest.entries where entry.kind == "file" {
             try Task.checkCancellation()
             guard let hash = entry.sha256, let length = entry.size, let mode = entry.mode else {
@@ -270,20 +310,9 @@ enum IncrementalAppUpdater {
             } else if let currentFile = reusable[hash] {
                 try fm.copyItem(at: currentFile, to: destination)
             } else {
-                await progress(.init(version: version, totalBytes: totalBytes, downloadedBytes: bytes,
-                                     stage: "正在下载增量文件…"))
-                let result = try await fetchBlob(hash: hash, length: length, order: downloadOrder)
-                let downloaded = result.file
-                defer { try? fm.removeItem(at: downloaded) }
-                downloadOrder.verified(result.endpoint)
-                // fetchBlob already verified the temporary file. The final
-                // destination is independently hashed below after copying.
-                // Do not read the entire temporary blob a second time.
-                try Task.checkCancellation()
-                try fm.copyItem(at: downloaded, to: destination)
-                count += 1; bytes += length
-                await progress(.init(version: version, totalBytes: totalBytes, downloadedBytes: bytes,
-                                     stage: "已下载并校验增量文件"))
+                // Move the verified staged blob into its first destination.
+                // Further destinations reuse the independently checked copy.
+                try fm.moveItem(at: staging.appendingPathComponent(hash), to: destination)
             }
             try Task.checkCancellation()
             try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: destination.path)
@@ -293,6 +322,7 @@ enum IncrementalAppUpdater {
             }
             verifiedFiles[hash] = destination
         }
+        if !missing.isEmpty { try fm.removeItem(at: staging) }
         for entry in manifest.entries where entry.kind == "symlink" {
             try Task.checkCancellation()
             guard let target = entry.target else { throw AppUpdateFailure.invalidManifest }
