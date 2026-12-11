@@ -614,7 +614,8 @@ final class AssistantModel: ObservableObject {
     var automaticOffhookSequence = 0
     var autoVoiceCaptureObserved = false
     var voiceStopCheckGeneration = 0
-    var autoHangupBusy = false
+    @Published var autoHangupBusy = false
+    @Published var manualTerminationRequest: ManualCallTermination?
     var autoHangupRequestID: UUID?
     var scheduledVoiceEndGeneration: Int?
     var autoHangupAttempted = false

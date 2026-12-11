@@ -199,6 +199,10 @@ extension AssistantModel {
             estimatedConnectionUptime = nil
         }
         if livePhoneState != snapshot.state { livePhoneState = snapshot.state }
+        if let pending = manualTerminationRequest,
+           !pending.matches(state: snapshot.state, session: snapshot.session, sequence: snapshot.seq) {
+            manualTerminationRequest = nil
+        }
         liveBridgeLastSync = Date()
         if let granted = snapshot.answerPermissionGranted,
            lastAndroidAnswerPermission != granted {
