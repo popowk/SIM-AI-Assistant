@@ -573,7 +573,7 @@ struct DashboardView: View {
                 Text(model.wifiPingStatus).font(.caption).foregroundStyle(.secondary)
             }
             HStack {
-                if model.adbInstalling {
+                if model.adbInstalling || model.pendingAPKVerification != nil {
                     ProgressView().controlSize(.small)
                     Text(model.companionActionTitle)
                 } else {
@@ -591,7 +591,7 @@ struct DashboardView: View {
                         EmptyView()
                     }
                 }
-                if model.adbInstalling || model.companionAction == .install ||
+                if model.adbInstalling || model.pendingAPKVerification != nil || model.companionAction == .install ||
                     model.companionAction == .update || model.companionAction == .newer {
                     Spacer(minLength: 0)
                 }
