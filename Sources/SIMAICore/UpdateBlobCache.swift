@@ -31,13 +31,15 @@ public enum UpdateBlobCache {
 
     // Cache is optional and never authoritative. Only the current official
     // manifest can authorize reuse; the staged and final copies are verified.
-    public static func directory() -> URL? {
+    public static func directory(createIfNeeded: Bool = true) -> URL? {
         let fm = FileManager.default
         guard let base = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
         let root = base.appendingPathComponent("com.simai.assistant-update-blobs-v1", isDirectory: true)
         do {
-            try fm.createDirectory(at: root, withIntermediateDirectories: true,
-                                   attributes: [.posixPermissions: 0o700])
+            if createIfNeeded {
+                try fm.createDirectory(at: root, withIntermediateDirectories: true,
+                                       attributes: [.posixPermissions: 0o700])
+            }
             guard root.resolvingSymlinksInPath().path == root.standardizedFileURL.path,
                   let values = try? root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
                   values.isDirectory == true, values.isSymbolicLink == false,
@@ -46,6 +48,11 @@ public enum UpdateBlobCache {
                   permissions.intValue & 0o077 == 0 else { return nil }
             return root
         } catch { return nil }
+    }
+
+    /// Reuse the idle maintenance worker without creating an unused cache.
+    public static func pruneExisting() {
+        if let root = directory(createIfNeeded: false) { prune(root) }
     }
 
     public static func prune(_ root: URL, now: Date = Date(), maxBytes: Int64 = 512 * 1024 * 1024) {
@@ -68,7 +75,7 @@ public enum UpdateBlobCache {
             total += Int64(size)
             retained.append((file, Int64(size), modified))
         }
-        // At most 512 MiB of recognized cache files after maintenance.
+        // Target 512 MiB; leave active temporary files and deletion failures alone.
         for (file, size, _) in retained.sorted(by: { $0.2 < $1.2 }) where total > max(0, maxBytes) {
             // Another instance may be writing a temporary file; leave it alone
             // until it expires. Normal operation publishes only complete blobs.
@@ -108,7 +115,10 @@ public enum UpdateBlobCache {
             // Do not overwrite an existing cache entry. An invalid entry
             // can be removed only if it is a regular file, never a symlink.
             if fm.fileExists(atPath: destination.path) {
-                if sameFile(destination, size: blob.size, hash: blob.hash) { return }
+                if sameFile(destination, size: blob.size, hash: blob.hash) {
+                    try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)
+                    return
+                }
                 guard !Task.isCancelled,
                       let values = try? destination.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
                       values.isRegularFile == true, values.isSymbolicLink == false else { return }
@@ -116,6 +126,9 @@ public enum UpdateBlobCache {
             }
             try fm.copyItem(at: file, to: temporary)
             guard sameFile(temporary, size: blob.size, hash: blob.hash) else { return }
+            // Copying preserves the source timestamp. Cache age must instead
+            // reflect when verified content was last admitted or reused.
+            try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: temporary.path)
             try Task.checkCancellation()
             try fm.moveItem(at: temporary, to: destination)
         } catch { /* Cache failure must not fail the update. */ }
