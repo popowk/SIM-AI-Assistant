@@ -2,6 +2,7 @@
 import Foundation
 import AppKit
 import AVFoundation
+import Network
 import SIMAICore
 
 @MainActor
@@ -19,6 +20,7 @@ extension AssistantModel {
         bridgeTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.bridgeTimer != nil else { return }
+                self.consumeNetworkRecoveryIfNeeded()
                 if self.useShizukuWiFi {
                     self.autoDiscoverWiFiCompanionIfNeeded()
                 } else {
@@ -44,6 +46,16 @@ extension AssistantModel {
             }
         }
         bridgeTimer?.tolerance = 0.1
+        let monitor = NWPathMonitor()
+        networkPathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            let available = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                guard let self, self.bridgeTimer != nil else { return }
+                self.networkRecoverySignal.observe(available: available)
+            }
+        }
+        monitor.start(queue: .main)
         // Never race two independent "adb devices" launches on startup.
         // Bridge connection begins once the initial authorized-device scan
         // returns, after the Android monitor gets one bounded warm-up.
@@ -54,6 +66,24 @@ extension AssistantModel {
         }
     }
 
+
+    /// A path change is a retry hint, never proof of phone connectivity.
+    /// Defer while a call or bridge request owns the transport; the normal
+    /// one-second tick consumes the signal once the disconnected bridge is idle.
+    private func consumeNetworkRecoveryIfNeeded() {
+        guard useShizukuWiFi, liveSyncEnabled, wifiCredentials != nil else {
+            networkRecoverySignal.clearPending()
+            return
+        }
+        let eligible = !wifiDirectActive && !bridgeBusy && !liveVoiceStarting && !liveVoiceActive &&
+            !answerCallBusy && !adbInstalling && !wifiTrustImporting &&
+            livePhoneState != "RINGING" && livePhoneState != "OFFHOOK"
+        guard networkRecoverySignal.takeIfReady(eligible: eligible) else { return }
+        resetBridgeRetry()
+        nextWiFiDiscoveryAttempt = 0
+        wifiDiscovery.refreshWhileDisconnected(networkRestored: true)
+        log(.info, .call, "Mac 网络已恢复，立即重新探测已信任手机")
+    }
 
     private func checkIdleOwnedVoiceCleanup() {
         guard let deadline = idleOwnedVoiceCleanupAfter, Date() >= deadline,
@@ -256,6 +286,7 @@ extension AssistantModel {
             }
         }
         if source == "WIFI_DIRECT" {
+            networkRecoverySignal.clearPending()
             if !wifiDirectActive {
                 nextCompanionVersionCheck = 0
                 wifiDirectActive = true

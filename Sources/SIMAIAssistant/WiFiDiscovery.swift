@@ -49,9 +49,9 @@ final class BonjourWiFiScanner: ObservableObject {
 
     /// Only called while disconnected. Recover a dead browser or stale
     /// discovery cache even when macOS never reports a terminal failure.
-    func refreshWhileDisconnected() {
+    func refreshWhileDisconnected(networkRestored: Bool = false) {
         let elapsed = ProcessInfo.processInfo.systemUptime - lastStartedAt
-        guard elapsed >= (browser == nil ? 5 : 20) else { return }
+        guard elapsed >= (browser == nil || networkRestored ? 5 : 20) else { return }
         invalidate()
         start()
     }

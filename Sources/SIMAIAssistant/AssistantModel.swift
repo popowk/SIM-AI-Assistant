@@ -3,6 +3,7 @@ import Foundation
 import AppKit
 import AVFoundation
 import OSLog
+import Network
 import SwiftUI
 import SIMAICore
 
@@ -629,6 +630,8 @@ final class AssistantModel: ObservableObject {
     var bridgeTimer: Timer?
     var nextIdleMaintenanceAt: TimeInterval = 0
     var wakeObserver: NSObjectProtocol?
+    var networkPathMonitor: NWPathMonitor?
+    var networkRecoverySignal = NetworkRecoverySignal()
     var nextADBScanAt = Date.distantPast
     var adbScanGeneration = 0
     var adbScanSignature = ""
@@ -1174,6 +1177,9 @@ final class AssistantModel: ObservableObject {
         // only our own dynamic port synchronously before termination.
         bridgeTimer?.invalidate()
         bridgeTimer = nil
+        networkPathMonitor?.cancel()
+        networkPathMonitor = nil
+        networkRecoverySignal = NetworkRecoverySignal()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
             self.wakeObserver = nil
