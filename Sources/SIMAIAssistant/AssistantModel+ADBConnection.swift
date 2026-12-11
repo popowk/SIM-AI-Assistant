@@ -35,7 +35,6 @@ extension AssistantModel {
             self.adbChecking = false
             if self.adbStatus != found.status { self.adbStatus = found.status }
             if self.adbDiscoveryDescription != description { self.adbDiscoveryDescription = description }
-            self.lastADBScanAt = Date()
             let connected = found.authorized == 1
             let hasOfflineDevice = found.offline > 0
             self.nextADBScanAt = ProcessInfo.processInfo.systemUptime + (
