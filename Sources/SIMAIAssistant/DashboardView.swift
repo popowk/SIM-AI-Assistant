@@ -169,7 +169,7 @@ struct DashboardView: View {
                         get: { model.automaticUpdateMode == .install },
                         set: { model.setAutomaticUpdateMode($0 ? .install : .check) }
                     )).disabled(model.appUpdating)
-                        .help("仅手机连接正常且空闲时自动安装，来电优先；安装后重启 Mac 应用。")
+                        .help("断线仍检查版本，可手动安装；后台自动安装仅在手机在线空闲时执行。")
                 } label: {
                     Label(model.appUpdating ? "更新中" : (model.availableAppUpdate ? "有更新" : (model.appUpdateStatus == "已是当前发布版本" ? "最新版" : "更新")),
                           systemImage: model.appUpdateStatus == "已是当前发布版本" && !model.appUpdating
@@ -195,6 +195,11 @@ struct DashboardView: View {
                     if model.appUpdating {
                         Button("取消") { model.cancelAppUpdate() }
                     } else {
+                        if model.availableAppUpdate {
+                            Button("安装") { model.updateApplication() }
+                                .disabled(callBusy || !model.canInstallAppUpdate)
+                                .help("主动安装 Mac 更新，手机未连接时也可进行")
+                        }
                         Button {
                             model.appUpdateStatus = ""
                         } label: { Image(systemName: "xmark.circle") }
