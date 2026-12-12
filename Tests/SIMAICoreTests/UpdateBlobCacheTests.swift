@@ -76,6 +76,46 @@ final class UpdateBlobCacheTests: XCTestCase {
         }
     }
 
+    func testStageNeverDeletesExistingDestination() throws {
+        try fixture { root, cache in
+            let fm = FileManager.default
+            let data = Data("verified payload".utf8)
+            let item = blob(data)
+            let source = root.appendingPathComponent("source")
+            let staged = root.appendingPathComponent("staged")
+            let original = Data("existing file".utf8)
+            try data.write(to: source)
+            UpdateBlobCache.store(source, blob: item, root: cache)
+            try original.write(to: staged)
+            XCTAssertFalse(UpdateBlobCache.stage(item, root: cache, destination: staged))
+            XCTAssertEqual(try Data(contentsOf: staged), original)
+            try fm.removeItem(at: staged)
+            let missing = root.appendingPathComponent("missing")
+            try fm.createSymbolicLink(at: staged, withDestinationURL: missing)
+            XCTAssertFalse(UpdateBlobCache.stage(item, root: cache, destination: staged))
+            XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: staged.path), missing.path)
+            XCTAssertFalse(fm.fileExists(atPath: missing.path))
+            XCTAssertFalse(try fm.contentsOfDirectory(atPath: root.path).contains { $0.hasPrefix(".cache-stage-") })
+        }
+    }
+
+    func testInvalidReplacementDoesNotRemoveExistingCacheFile() throws {
+        try fixture { root, cache in
+            let expected = Data("right".utf8)
+            let item = blob(expected)
+            let source = root.appendingPathComponent("source")
+            let cached = cache.appendingPathComponent(item.hash + ".bin")
+            let damaged = Data("wrong".utf8)
+            try damaged.write(to: cached)
+            try damaged.write(to: source)
+            UpdateBlobCache.store(source, blob: item, root: cache)
+            XCTAssertEqual(try Data(contentsOf: cached), damaged)
+            try expected.write(to: source)
+            UpdateBlobCache.store(source, blob: item, root: cache)
+            XCTAssertEqual(try Data(contentsOf: cached), expected)
+        }
+    }
+
     func testPruneOnlyManagedFilesAndOldestFirst() throws {
         try fixture { root, cache in
             let fm = FileManager.default
