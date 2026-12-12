@@ -232,7 +232,8 @@ public final class CallMonitorService extends Service {
                     if (state == TelephonyManager.CALL_STATE_RINGING) updateCallerNumber(intent.getStringExtra("system_caller_number"));
                 }
             }
-            applyKeepAwakeSetting();
+            // Initial startup already applied this setting before MONITOR_READY.
+            if (alreadyRunning) applyKeepAwakeSetting();
         }
         return START_STICKY;
     }
