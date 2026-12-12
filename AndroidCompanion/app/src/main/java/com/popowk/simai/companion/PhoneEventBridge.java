@@ -69,6 +69,8 @@ final class PhoneEventBridge {
     private ScheduledExecutorService privateAnswerPoller;
     private ScheduledExecutorService stateQueryWorker;
     private final Object snapshotWriteLock = new Object();
+    // Only the snapshot writer updates this monotonic timestamp.
+    private volatile long lastSuccessfulSnapshotAt = -1;
     private long lastSnapshotDiagnostic = 0;
     private long lastSnapshotErrorDiagnostic = 0;
     private final java.util.concurrent.atomic.AtomicBoolean snapshotQueued = new java.util.concurrent.atomic.AtomicBoolean();
@@ -173,7 +175,10 @@ final class PhoneEventBridge {
         });
         writeSnapshot();
         heartbeat.scheduleWithFixedDelay(() -> {
-            if (active) writeSnapshot();
+            if (active && SnapshotWritePolicy.periodicWriteDue(lastState, lastRealPhoneState,
+                    lastSuccessfulSnapshotAt, android.os.SystemClock.elapsedRealtime())) {
+                writeSnapshot();
+            }
         }, 1, 1, TimeUnit.SECONDS);
         wirelessWorker = Executors.newSingleThreadScheduledExecutor(job -> {
             Thread thread = new Thread(job, "SIMAI-Wireless-Health");
@@ -305,7 +310,7 @@ final class PhoneEventBridge {
      */
     private void reconcileRealCallState() {
         if (!active) return;
-        long now = System.currentTimeMillis();
+        long now = android.os.SystemClock.elapsedRealtime();
         if (now - lastTelephonyReconcileAt < 900) return;
         lastTelephonyReconcileAt = now;
         try {
@@ -323,8 +328,10 @@ final class PhoneEventBridge {
             // The Android documentation explicitly allows this query to
             // differ from the subscription callback. Never overwrite live
             // cellular events with this potentially stale aggregate value.
+            boolean changed = !current.equals(lastRealPhoneState);
             lastRealPhoneState = current;
             lastRealPhoneStateAt = System.currentTimeMillis();
+            if (changed) persistSnapshot();
         } catch (SecurityException ignored) {
             // Permission may have been revoked by Android system settings.
         } catch (Exception ignored) {
@@ -1069,12 +1076,15 @@ final class PhoneEventBridge {
                 out.write(bytes);
                 snapshotFile.finishWrite(out);
                 long now = android.os.SystemClock.elapsedRealtime();
+                lastSuccessfulSnapshotAt = now;
                 if (lastSnapshotDiagnostic == 0 || now - lastSnapshotDiagnostic >= 30_000) {
                     lastSnapshotDiagnostic = now;
                     AndroidDiagnostics.event(context, "SNAPSHOT_HEARTBEAT", "active=" + active + " state=" + lastState + " actual=" + lastRealPhoneState);
                 }
             } catch (Exception error) {
                 if (out != null) snapshotFile.failWrite(out);
+                // Retry at the next heartbeat after a failed write.
+                lastSuccessfulSnapshotAt = -1;
                 long now = android.os.SystemClock.elapsedRealtime();
                 if (lastSnapshotErrorDiagnostic == 0 || now - lastSnapshotErrorDiagnostic >= 30_000) {
                     lastSnapshotErrorDiagnostic = now;

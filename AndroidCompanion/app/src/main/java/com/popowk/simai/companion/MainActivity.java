@@ -481,12 +481,12 @@ public final class MainActivity extends Activity {
                     : DirectWiFiPairing.armed(this) ? "等待 Mac 配对（点击取消）" : "配对 Mac");
         }
 
-        String ip = getLocalIpAddress();
         if (wifiStatus != null) {
-            wifiStatus.setText(!SecurePhoneBridge.isEnabled(this) ? "Wi-Fi 已关闭；可重新启用" :
+            String value = !SecurePhoneBridge.isEnabled(this) ? "Wi-Fi 已关闭；可重新启用" :
                 ShizukuTelephonyBridge.isReady() ?
-                "Wi-Fi 已启用 · " + ip :
-                "Wi-Fi 等待 Shizuku");
+                "Wi-Fi 已启用 · " + getLocalIpAddress() :
+                "Wi-Fi 等待 Shizuku";
+            if (!android.text.TextUtils.equals(wifiStatus.getText(), value)) wifiStatus.setText(value);
         }
 
         if (shizukuStatus != null) {
@@ -527,8 +527,9 @@ public final class MainActivity extends Activity {
                     "最近结果: " + SmsWebhookForwarder.status(this));
         }
 
-        if (log != null) {
-            log.setText(String.join("\n", CallMonitorService.eventSnapshot()));
+        if (log != null && log.isShown()) {
+            String value = String.join("\n", CallMonitorService.eventSnapshot());
+            if (!android.text.TextUtils.equals(log.getText(), value)) log.setText(value);
         }
     }
 
