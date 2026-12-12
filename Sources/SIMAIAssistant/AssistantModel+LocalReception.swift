@@ -102,7 +102,7 @@ extension AssistantModel {
                 guard let self else { return }
                 self.localModelDownloading = false
                 self.localModelStatus = "模型已下载并校验，升级时保留"
-                if self.localReceptionEnabled || self.localFallbackEnabled || self.gptCaptureEnabled { self.prepareLocalReception() }
+                if self.localReceptionEnabled || self.localFallbackEnabled || self.gptCaptureEnabled { self.prepareLocalReception(force: true) }
             } catch {
                 guard let self else { return }
                 self.localModelDownloading = false
@@ -112,7 +112,7 @@ extension AssistantModel {
         }
     }
 
-    func prepareLocalReception() {
+    func prepareLocalReception(force: Bool = false) {
         guard localReceptionEnabled || localFallbackEnabled || gptCaptureEnabled else { return }
         guard !liveVoiceActive, !liveVoiceStarting,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
@@ -123,16 +123,19 @@ extension AssistantModel {
             if localReceptionEnabled { autoCallStatus = "本地模型未下载，暂停自动接待" }
             return
         }
+        let phrases = localSpeechPhrases
+        let customPhrases = Dictionary(uniqueKeysWithValues: LocalReceptionPolicy.Reply.allCases.map {
+            ($0, LocalSpeechPhrases.text(for: $0, custom: phrases[$0.rawValue]))
+        })
+        // Enabling another consumer of the same engine or approving unchanged
+        // phrases should not restart ASR or render all fixed replies again.
+        if !force, localReceptionEngine?.canReuse(phrases: customPhrases) == true { return }
         localEngineGeneration = UUID()
         let generation = localEngineGeneration
         localReceptionEngine?.stop()
         localReceptionReady = false
         localReceptionPreparing = true
         localReceptionStatus = "正在加载本地语音引擎…"
-        let phrases = localSpeechPhrases
-        let customPhrases = Dictionary(uniqueKeysWithValues: LocalReceptionPolicy.Reply.allCases.map {
-            ($0, LocalSpeechPhrases.text(for: $0, custom: phrases[$0.rawValue]))
-        })
         let engine = LocalReceptionEngine(customPhrases: customPhrases) { [weak self] event in
             Task { @MainActor in
                 guard let self, self.localEngineGeneration == generation,

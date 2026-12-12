@@ -23,6 +23,7 @@ final class LocalReceptionEngine {
     private var output: Pipe?
     private var outputBytes = Data()
     private var disposed = false
+    private var preparationStarted = false
     private var ready = false
     private var active = false
     private var generation = 0
@@ -56,15 +57,30 @@ final class LocalReceptionEngine {
         self.onEvent = onEvent
     }
     var isReady: Bool { gate.lock(); defer { gate.unlock() }; return ready && !disposed }
+    func canReuse(phrases: [LocalReceptionPolicy.Reply: String]) -> Bool {
+        gate.lock(); defer { gate.unlock() }
+        return !disposed && customPhrases == phrases && (preparationStarted || ready)
+    }
+
+    private var isDisposed: Bool {
+        gate.lock(); defer { gate.unlock() }; return disposed
+    }
+
     func prepare() {
+        gate.lock()
+        guard !disposed, !preparationStarted else { gate.unlock(); return }
+        preparationStarted = true
+        gate.unlock()
         prepareQueue.async { [weak self] in self?.load() }
     }
     private func load() {
+        guard !isDisposed else { return }
         guard let root = Bundle.main.resourceURL?.appendingPathComponent("LocalReception"),
               FileManager.default.isExecutableFile(atPath: root.appendingPathComponent("simai-local-asr").path) else {
             fail("LOCAL_ASR_NOT_BUNDLED"); return
         }
         guard LocalModelStore.validate() else { fail("LOCAL_MODEL_MISSING_OR_INVALID"); return }
+        guard !isDisposed else { return }
         onEvent(.status("正在准备系统中文语音及本地识别模型…"))
         let preparationStarted = ProcessInfo.processInfo.systemUptime
         var rendered: [LocalReceptionPolicy.Reply: [UInt8]] = [:]
@@ -72,11 +88,14 @@ final class LocalReceptionEngine {
             gate.lock(); let canceled = disposed; gate.unlock()
             if canceled { return }
             let text = customPhrases[phrase]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard let bytes = Self.renderFixedPhrase(text.isEmpty ? phrase.text : String(text.prefix(100))) else {
-                fail("LOCAL_CHINESE_VOICE_UNAVAILABLE"); return
+            guard let bytes = Self.renderFixedPhrase(text.isEmpty ? phrase.text : String(text.prefix(100)),
+                                                     canceled: { self.isDisposed }) else {
+                if !isDisposed { fail("LOCAL_CHINESE_VOICE_UNAVAILABLE") }
+                return
             }
             rendered[phrase] = bytes
         }
+        guard !isDisposed else { return }
         if let elapsed = CallQualityDiagnostics.milliseconds(from: preparationStarted,
                 to: ProcessInfo.processInfo.systemUptime) {
             onEvent(.phrasePreparation(milliseconds: elapsed))
@@ -301,6 +320,8 @@ final class LocalReceptionEngine {
         guard !disposed else { gate.unlock(); return }
         disposed = true; ready = false; active = false
         speaking.removeAll(); replyPCM.removeAll(); outputBytes.removeAll()
+        capture = nil
+        resetReplyTiming()
         let child = process; let stdout = output; let stdin = input
         process = nil; input = nil; output = nil
         gate.unlock()
@@ -313,7 +334,8 @@ final class LocalReceptionEngine {
 
     /// Synthesize only fixed, non-private phrases into temporary AIFF files.
     /// The system voice never receives any caller transcript or raw audio.
-    private static func renderFixedPhrase(_ text: String) -> [UInt8]? {
+    private static func renderFixedPhrase(_ text: String, canceled: () -> Bool) -> [UInt8]? {
+        guard !canceled() else { return nil }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("simai-tts-\(UUID().uuidString)")
         do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
         catch { return nil }
@@ -324,10 +346,12 @@ final class LocalReceptionEngine {
         say.arguments = ["-v", "Tingting", "-r", "190", "-o", url.path, text]
         say.standardOutput = FileHandle.nullDevice; say.standardError = FileHandle.nullDevice
         do { try say.run() } catch { return nil }
-        let until = Date().addingTimeInterval(8)
-        while say.isRunning && Date() < until { Thread.sleep(forTimeInterval: 0.05) }
+        let until = ProcessInfo.processInfo.systemUptime + 8
+        while say.isRunning && ProcessInfo.processInfo.systemUptime < until && !canceled() {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
         if say.isRunning { say.terminate(); return nil }
-        guard say.terminationStatus == 0,
+        guard !canceled(), say.terminationStatus == 0,
               let file = try? AVAudioFile(forReading: url),
               file.length > 0, file.processingFormat.sampleRate > 0,
               Double(file.length) / file.processingFormat.sampleRate <= 15,
