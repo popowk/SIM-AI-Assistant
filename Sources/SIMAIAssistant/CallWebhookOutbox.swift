@@ -30,18 +30,15 @@ actor CallWebhookOutbox {
     }
     private func file(_ id: String) -> URL { directory.appendingPathComponent(id + ".json") }
     private func load(_ url: URL) -> Item? {
-        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
-              values.isRegularFile == true, values.isSymbolicLink == false,
-              let size = values.fileSize, (1...131072).contains(size),
-              let data = try? Data(contentsOf: url),
+        guard BoundedLocalFile.isRealDirectory(directory),
+              let data = BoundedLocalFile.read(url, limit: 131_072), !data.isEmpty,
               let item = try? JSONDecoder().decode(Item.self, from: data),
               UUID(uuidString: item.id) != nil, url.lastPathComponent == item.id + ".json",
               item.attempts >= 0, item.attempts <= 1000 else { return nil }
         return item
     }
     private func files() -> [URL] {
-        (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
-                                     options: [.skipsHiddenFiles]))?.filter { $0.pathExtension == "json" } ?? []
+        BoundedLocalFile.regularFiles(in: directory, pathExtension: "json")
     }
     private func save(_ item: Item) throws {
         try fm.createDirectory(at: directory, withIntermediateDirectories: true,
@@ -67,6 +64,10 @@ actor CallWebhookOutbox {
             return "Webhook配置无效，未发送"
         }
         let url = file(id)
+        // Refuse a redirected queue before inspecting any existing record.
+        if fm.fileExists(atPath: directory.path), !BoundedLocalFile.isRealDirectory(directory) {
+            return "Webhook待发送目录不安全，未发送"
+        }
         // Duplicate finalization must not replace a previous send marker or
         // reset its attempts, even while the actor awaits network I/O.
         if fm.fileExists(atPath: url.path) {
@@ -81,14 +82,24 @@ actor CallWebhookOutbox {
         _ = await drain(settings: settings)
         return load(url).map(status) ?? "Webhook消息状态无法确认，请检查Webhook"
     }
+    /// Check local files before accessing the Keychain. No saved credentials
+    /// are read on an empty-queue maintenance tick.
+    func drainSavedSettings() async -> (confirmed: Int, uncertain: Int, retried: Int) {
+        guard !busy else { return (0, 0, 0) }
+        let urls = files()
+        guard !urls.isEmpty, let settings = WebhookStore.load() else { return (0, 0, 0) }
+        return await drain(settings: settings, urls: urls)
+    }
+
     @discardableResult
-    func drain(settings: WebhookSettings) async -> (confirmed: Int, uncertain: Int, retried: Int) {
+    private func drain(settings: WebhookSettings, urls: [URL]? = nil) async -> (confirmed: Int, uncertain: Int, retried: Int) {
         guard !busy, WebhookSettings.validWebhook(settings.webhook) else { return (0, 0, 0) }
         busy = true
         defer { busy = false }
         var confirmed = 0, uncertain = 0, retried = 0, sends = 0
         let now = Date()
-        let items = files().compactMap { url -> Item? in
+        let destinationID = destination(settings)
+        let items = (urls ?? files()).compactMap { url -> Item? in
             guard let item = load(url) else { return nil }
             if now.timeIntervalSince(item.created) >= 86400 {
                 try? fm.removeItem(at: url)
@@ -105,7 +116,7 @@ actor CallWebhookOutbox {
                 continue
             }
             guard sends < 4, CallWebhookRetryPolicy.mayAttempt(state: item.deliveryState,
-                  attempts: item.attempts), item.destination == destination(settings),
+                  attempts: item.attempts), item.destination == destinationID,
                   item.nextAttempt <= Date() else { continue }
             // Never redirect an old transcript to a different robot.
             guard let current = WebhookStore.load(),

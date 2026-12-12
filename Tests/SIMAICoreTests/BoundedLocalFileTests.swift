@@ -19,6 +19,25 @@ final class BoundedLocalFileTests: XCTestCase {
         XCTAssertNil(BoundedLocalFile.read(link, limit: bytes.count))
     }
 
+    func testDirectoryEnumerationDoesNotFollowSymbolicLinks() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let queue = root.appendingPathComponent("queue")
+        try fm.createDirectory(at: queue, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let regular = queue.appendingPathComponent("record.json")
+        try Data("record".utf8).write(to: regular)
+        try Data().write(to: queue.appendingPathComponent("other.txt"))
+        try fm.createDirectory(at: queue.appendingPathComponent("folder.json"), withIntermediateDirectories: false)
+        try fm.createSymbolicLink(at: queue.appendingPathComponent("link.json"), withDestinationURL: regular)
+        let redirected = root.appendingPathComponent("redirected")
+        try fm.createSymbolicLink(at: redirected, withDestinationURL: queue)
+        XCTAssertEqual(BoundedLocalFile.regularFiles(in: queue, pathExtension: "json").map(\.lastPathComponent), ["record.json"])
+        XCTAssertFalse(BoundedLocalFile.isRealDirectory(redirected))
+        XCTAssertTrue(BoundedLocalFile.regularFiles(in: redirected, pathExtension: "json").isEmpty)
+        XCTAssertTrue(BoundedLocalFile.regularFiles(in: root.appendingPathComponent("absent"), pathExtension: "json").isEmpty)
+    }
+
     func testEmptyAndMissingFiles() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

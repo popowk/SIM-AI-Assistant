@@ -11,10 +11,9 @@ extension AssistantModel {
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK",
               ProcessInfo.processInfo.systemUptime >= nextCallWebhookDrainAt else { return }
         nextCallWebhookDrainAt = ProcessInfo.processInfo.systemUptime + 60
-        guard let settings = WebhookStore.load() else { return }
         webhookDrainBusy = true
         Task { [weak self] in
-            let result = await CallWebhookOutbox.shared.drain(settings: settings)
+            let result = await CallWebhookOutbox.shared.drainSavedSettings()
             guard let self else { return }
             self.webhookDrainBusy = false
             if result.uncertain > 0 || result.confirmed > 0 {

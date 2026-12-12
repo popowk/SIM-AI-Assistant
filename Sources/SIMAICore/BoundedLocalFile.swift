@@ -3,6 +3,24 @@ import Foundation
 /// Read small local metadata and transcript files without allocating the
 /// entire contents of an unexpectedly large or growing file.
 public enum BoundedLocalFile {
+    public static func isRealDirectory(_ directory: URL) -> Bool {
+        guard let values = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+        return values.isDirectory == true && values.isSymbolicLink == false
+    }
+
+    /// Enumerate ordinary files without following a symlinked directory or entries.
+    public static func regularFiles(in directory: URL, pathExtension: String) -> [URL] {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+        guard isRealDirectory(directory),
+              let files = try? FileManager.default.contentsOfDirectory(at: directory,
+                  includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]) else { return [] }
+        return files.filter { file in
+            guard file.pathExtension == pathExtension,
+                  let values = try? file.resourceValues(forKeys: keys) else { return false }
+            return values.isRegularFile == true && values.isSymbolicLink == false
+        }
+    }
+
     public static func read(_ file: URL, limit: Int) -> Data? {
         guard limit >= 0, limit < Int.max,
               let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
