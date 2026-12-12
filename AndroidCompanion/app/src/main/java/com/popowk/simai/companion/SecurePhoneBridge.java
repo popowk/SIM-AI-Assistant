@@ -22,6 +22,8 @@ final class SecurePhoneBridge {
     private volatile String serverPin = "";
     private volatile String stage = "WAITING";
     private long nextStatusLog;
+    private String lastSampledStage = "";
+    private final WirelessStatusLogPolicy statusLogPolicy = new WirelessStatusLogPolicy();
     private long nextHandshakeLog;
     private long nextStartAttempt;
     interface Handler { void handle(Socket socket) throws Exception; }
@@ -98,12 +100,20 @@ final class SecurePhoneBridge {
 
     private void reportStatus() {
         long now = android.os.SystemClock.elapsedRealtime();
-        if (now < nextStatusLog) return;
+        String currentStage = stage;
+        if (now < nextStatusLog && currentStage.equals(lastSampledStage)) return;
         nextStatusLog = now + 15000;
-        AndroidDiagnostics.event(context, "WIFI_TLS_STATUS", "enabled=" + isEnabled(context) +
-            " shizuku=" + ShizukuTelephonyBridge.isReady() + " listening=" + listening() +
-            " audio=" + audioReady() + " trust=" + new File(context.getFilesDir(), BOOTSTRAP).isFile() +
-            " stage=" + stage);
+        lastSampledStage = currentStage;
+        boolean wanted = isEnabled(context);
+        boolean shizukuReady = ShizukuTelephonyBridge.isReady();
+        boolean listening = listening();
+        boolean audioReady = audioReady();
+        boolean trust = new File(context.getFilesDir(), BOOTSTRAP).isFile();
+        String detail = "enabled=" + wanted + " shizuku=" + shizukuReady +
+            " listening=" + listening + " audio=" + audioReady + " trust=" + trust +
+            " stage=" + currentStage;
+        if (statusLogPolicy.shouldLog(detail, wanted && shizukuReady && listening && audioReady && trust, now))
+            AndroidDiagnostics.event(context, "WIFI_TLS_STATUS", detail);
     }
 
     // Prove the phone's own provider can present the exact certificate and

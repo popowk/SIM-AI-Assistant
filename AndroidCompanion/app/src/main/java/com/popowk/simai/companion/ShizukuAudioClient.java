@@ -20,6 +20,7 @@ final class ShizukuAudioClient {
     private final AtomicInteger probeWorkers = new AtomicInteger();
     private final Context context;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final java.util.concurrent.atomic.AtomicBoolean reconcileQueued = new java.util.concurrent.atomic.AtomicBoolean();
     // Independent audio implementation revision: change only when the
     // UserService, AIDL or AudioProbe implementation changes.
     private static final int AUDIO_SERVICE_VERSION = 1;
@@ -209,7 +210,11 @@ final class ShizukuAudioClient {
 
     void reconcile(boolean wanted) {
         enabled = wanted;
-        main.post(() -> {
+        // Keep only one queued reconciliation, using the latest requested state.
+        // Release the queue slot on entry so a newer request can follow a running task.
+        if (!reconcileQueued.compareAndSet(false, true)) return;
+        if (!main.post(() -> {
+            reconcileQueued.set(false);
             if (!enabled || !ShizukuTelephonyBridge.isReady()) {
                 shellVerified = false;
                 shellProbing = false;
@@ -289,7 +294,7 @@ final class ShizukuAudioClient {
                 AndroidDiagnostics.event(context, "SHIZUKU_AUDIO_BIND_FAILURE", "error=" + failure.getClass().getSimpleName());
                 probeShellFallback();
             }
-        });
+        })) reconcileQueued.set(false);
     }
     private void unbind() {
         ServiceConnection old = connection;
