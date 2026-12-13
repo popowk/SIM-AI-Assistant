@@ -237,6 +237,9 @@ extension AssistantModel {
         }
         let cards = PhoneSIMCard.validated(snapshot.simCards)
         if phoneSIMCards != cards { phoneSIMCards = cards }
+        simRoutingSupported = snapshot.simRoutingSupported == true || cards.count > 1
+        let slot = snapshot.confirmedSIMSlot
+        if confirmedSIMSlot != slot { confirmedSIMSlot = slot }
         if livePhoneState != snapshot.state { livePhoneState = snapshot.state }
         if let pending = manualTerminationRequest,
            !pending.matches(state: snapshot.state, session: snapshot.session, sequence: snapshot.seq) {

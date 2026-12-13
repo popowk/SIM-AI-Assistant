@@ -33,6 +33,15 @@ public struct PhoneSIMCard: Codable, Equatable, Sendable, Identifiable {
         return cards.sorted { $0.slot < $1.slot }
     }
 
+    public static func confirmedSlot(cards: [Self], trackedSubscription: Int?, state: String) -> Int? {
+        let valid = validated(cards)
+        guard !valid.isEmpty, activeLabel(cards: valid, state: state) != nil,
+              let card = valid.first(where: { $0.state == state }) else { return nil }
+        if let trackedSubscription, trackedSubscription != card.subscriptionId { return nil }
+        if valid.count > 1 && trackedSubscription == nil { return nil }
+        return card.slot
+    }
+
     /// A display hint only, never authorization to control a call.
     public static func activeLabel(cards: [Self], state: String) -> String? {
         guard state == "RINGING" || state == "OFFHOOK", !cards.isEmpty,
@@ -68,6 +77,10 @@ public struct PhoneBridgeSnapshot: Codable, Equatable {
     public var wifiListening: Bool? = nil
     public var simCards: [PhoneSIMCard]? = nil
     public var activeSubscriptionId: Int? = nil
+    public var simRoutingSupported: Bool? = nil
+    public var confirmedSIMSlot: Int? {
+        PhoneSIMCard.confirmedSlot(cards: simCards ?? [], trackedSubscription: activeSubscriptionId, state: state)
+    }
 
     /// Private-file transport uses a periodically refreshed timestamp; this
     /// prevents a killed Android service's last snapshot appearing online.

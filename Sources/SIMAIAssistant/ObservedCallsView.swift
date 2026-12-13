@@ -6,6 +6,7 @@ struct ObservedCallsView: View {
     @EnvironmentObject private var model: AssistantModel
     @State private var search = ""
     @State private var filter = "all"
+    @State private var simFilter = -1
     @State private var selected: String?
     @State private var note = ""
     @State private var confirmEnable = false
@@ -16,6 +17,7 @@ struct ObservedCallsView: View {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return model.observedCalls.reversed().filter { r in
             (filter == "all" || r.outcome.rawValue == filter) &&
+            (simFilter == -1 || r.simSlot == simFilter) &&
             (query.isEmpty || (r.number ?? "").localizedCaseInsensitiveContains(query) ||
              r.note.localizedCaseInsensitiveContains(query) || r.began.formatted().localizedCaseInsensitiveContains(query))
         }
@@ -40,6 +42,11 @@ struct ObservedCallsView: View {
                 Text("未接").tag("unanswered")
                 Text("未确认").tag("uncertain")
             }.pickerStyle(.segmented).labelsHidden()
+            Picker("SIM", selection: $simFilter) {
+                Text("全部卡").tag(-1)
+                Text("SIM 1").tag(0)
+                Text("SIM 2").tag(1)
+            }.pickerStyle(.segmented).labelsHidden()
             List(selection: $selected) {
                 ForEach(filtered) { r in
                     VStack(alignment: .leading, spacing: 3) {
@@ -49,7 +56,7 @@ struct ObservedCallsView: View {
                             Text(title(r.outcome)).font(.caption)
                         }
                         Text(r.began.formatted(date: .abbreviated, time: .shortened) +
-                             (r.seconds.map { " · \($0) 秒" } ?? "")).font(.caption).foregroundStyle(.secondary)
+                             (r.seconds.map { " · \($0) 秒" } ?? "") + (r.simSlot.map { " · SIM \($0 + 1)" } ?? "")).font(.caption).foregroundStyle(.secondary)
                         if !r.note.isEmpty { Text(r.note).font(.caption).lineLimit(1) }
                     }.tag(r.id)
                 }
@@ -67,6 +74,7 @@ struct ObservedCallsView: View {
         .onChange(of: selected) { _ in note = current?.note ?? "" }
         .onChange(of: search) { _ in resetSelection() }
         .onChange(of: filter) { _ in resetSelection() }
+        .onChange(of: simFilter) { _ in resetSelection() }
         .confirmationDialog("启用本地来电记录？", isPresented: $confirmEnable, titleVisibility: .visible) {
             Button("启用") { model.setCallHistoryEnabled(true) }
             Button("取消", role: .cancel) {}

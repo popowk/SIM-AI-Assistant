@@ -317,14 +317,13 @@ public final class CallMonitorService extends Service {
     }
 
     private synchronized void publishState(String next, int subscription) {
-        if (!next.equals(lastState) || (subscription >= 0 && subscription != lastSubscription)) {
+        if (!next.equals(lastState) || subscription != lastSubscription) {
             lastState = next;
             note("电话状态：" + next);
             AndroidDiagnostics.event(this, "CALL_STATE", "state=" + next);
             if (bridge != null) bridge.recordState(next, subscription);
         }
-        if ("IDLE".equals(next)) lastSubscription = -1;
-        else if (subscription >= 0) lastSubscription = subscription;
+        lastSubscription = "IDLE".equals(next) ? -1 : subscription;
     }
 
     private synchronized void reconcileSubscriptionState(org.json.JSONArray cards) {

@@ -38,10 +38,11 @@ struct CallRecordingsView: View {
         let date: Date
         let seconds: Double?
         let callerNumber: String?
+        let simSlot: Int?
         let coverage: String
         let recovered: Bool
         let channels: [String]
-        var label: String { date.formatted(date: .abbreviated, time: .standard) + (recovered ? " · 应急恢复" : "") }
+        var label: String { date.formatted(date: .abbreviated, time: .standard) + (simSlot.map { " · SIM \($0 + 1)" } ?? "") + (recovered ? " · 应急恢复" : "") }
     }
     private var filtered: [Record] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -338,6 +339,7 @@ struct CallRecordingsView: View {
                   let date = values.creationDate ?? values.contentModificationDate else { return nil }
             var seconds: Double?
             var callerNumber: String?
+            var simSlot: Int?
             var recovered = false
             var coverage = "录音完整性未知"
             if let file = safeFile(folder, name: "recording-info.json"),
@@ -345,6 +347,7 @@ struct CallRecordingsView: View {
                let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
                 recovered = info["recoveredEmergency"] as? Bool == true
                 callerNumber = CallRecordNumber.validated(info["callerNumber"] as? String)
+                if let slot = info["simSlot"] as? Int, (0..<8).contains(slot) { simSlot = slot }
                 if let rx = info["callerDurationMs"] as? Double, let tx = info["assistantDurationMs"] as? Double {
                     seconds = max(rx, tx) / 1000
                 }
@@ -395,7 +398,7 @@ struct CallRecordingsView: View {
             } else {
                 guard channels.contains("mixed") else { return nil }
             }
-            return Record(id: folder.lastPathComponent, folder: folder, date: date, seconds: seconds, callerNumber: callerNumber, coverage: coverage, recovered: recovered, channels: channels)
+            return Record(id: folder.lastPathComponent, folder: folder, date: date, seconds: seconds, callerNumber: callerNumber, simSlot: simSlot, coverage: coverage, recovered: recovered, channels: channels)
         }.sorted { $0.date > $1.date }
         return (records, recoverable)
     }
