@@ -21,6 +21,7 @@ public final class SimCallPolicyTest {
     @Test public void knownCallCannotFallBackToDifferentOrMissingSubscription() {
         assertFalse(SimCallPolicy.observe(new int[]{8},new String[]{"RINGING"}).allowsControl("RINGING",4));
         assertFalse(SimCallPolicy.observe(new int[0],new String[0]).allowsControl("RINGING",4));
+        assertFalse(SimCallPolicy.observe(new int[0],new String[0]).allowsControl("RINGING",-1));
         assertTrue(SimCallPolicy.observe(new int[]{4},new String[]{"RINGING"}).allowsControl("RINGING",4));
         assertTrue(SimCallPolicy.observe(new int[]{4},new String[]{"RINGING"}).allowsControl("RINGING",-1));
     }

@@ -19,7 +19,7 @@ final class SimCallPolicy {
         boolean allowsControl(String required, int tracked) {
             // Preserve the existing single-SIM/legacy path only when no
             // subscription identity has been established for this call.
-            if (count <= 1 && tracked < 0) return true;
+            if (count == 1 && tracked < 0) return true;
             return complete && tracked >= 0 && uniqueSubscription == tracked && required.equals(state);
         }
     }
