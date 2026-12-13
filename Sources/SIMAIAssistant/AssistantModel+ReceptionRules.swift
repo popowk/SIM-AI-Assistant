@@ -22,6 +22,17 @@ extension AssistantModel {
         return true
     }
 
+    func saveSIMSpeech(slot: Int, draft: [String: String]?) -> Bool {
+        guard canSaveLocalSpeech else { return false }
+        var settings = simReceptionSettings
+        guard settings.saveSpeech(slot: slot, draft: draft),
+              let data = try? JSONEncoder().encode(settings) else { return false }
+        UserDefaults.standard.set(data, forKey: "SIMAI_SIM_RECEPTION_V1")
+        simReceptionSettings = settings
+        if localReceptionEnabled || localFallbackEnabled || gptCaptureEnabled { prepareLocalReception() }
+        return true
+    }
+
     func automaticReceptionAllowed() -> Bool {
         if (simRoutingSupported || simReceptionSettings.hasCustomSettings) && confirmedSIMSlot == nil {
             autoCallStatus = "等待确认来电 SIM · 不自动接听"

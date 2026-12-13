@@ -146,6 +146,8 @@ extension AssistantModel {
                                maxAgeMilliseconds: 20_000, maxFutureSkewMilliseconds: 5_000) else { return false }
         consecutivePollFailures = 0
         let priorSession = bridgeCursor.session
+        let priorSequence = bridgeCursor.lastSequence
+        let priorPhoneState = livePhoneState
         let advancesHeartbeat = bridgeCursor.advancesHeartbeat(snapshot)
         let received = bridgeCursor.consume(snapshot)
         if priorSession != bridgeCursor.session { lastAdvancingPhoneObservation = nil }
@@ -170,6 +172,7 @@ extension AssistantModel {
                           "source": source])
         }
         if priorSession != snapshot.session || snapshot.state == "IDLE" ||
+            (priorPhoneState == "OFFHOOK" && snapshot.state == "OFFHOOK" && priorSequence != snapshot.seq) ||
             received.contains(where: { $0.state == "IDLE" || $0.state == "RINGING" }) ||
             (snapshot.state == "RINGING" && (observedRingingSession != snapshot.session || observedRingingSequence != snapshot.seq)) {
             currentCallerNumber = nil
@@ -329,6 +332,12 @@ extension AssistantModel {
             if wifiPairStatus != pairStatus { wifiPairStatus = pairStatus }
         }
         observeCallHistory(snapshot, events: received)
+        if (liveVoiceActive || liveVoiceStarting) && simRoutingSupported && snapshot.state != "IDLE" &&
+           ((cards.count > 1 && snapshot.activeSubscriptionId == nil) ||
+            (priorPhoneState == "OFFHOOK" && snapshot.state == "OFFHOOK" && priorSequence != snapshot.seq)) {
+            stopReceptionForCurrentCall()
+            autoCallStatus = "双卡通话身份变化，已停止 AI 接待，请在手机处理"
+        }
         reactToAutomaticCallState(snapshot.state)
         if source == "WIFI_DIRECT" { tryPendingWebhookRestore() }
         let transportHealth = source == "WIFI_DIRECT" ? "Shizuku Wi-Fi 模式不使用 ADB" : "ADB 已授权"

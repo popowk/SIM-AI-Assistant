@@ -18,6 +18,10 @@ final class LocalReceptionEngine {
     private let prepareQueue = DispatchQueue(label: "simai.local.prepare", qos: .userInitiated)
     private let onEvent: (Event) -> Void
     private let customPhrases: [LocalReceptionPolicy.Reply: String]
+    private let simPhrases: [Int: [LocalReceptionPolicy.Reply: String]]
+    private var activePhrases: [LocalReceptionPolicy.Reply: String] = [:]
+    private var defaultPCM: [LocalReceptionPolicy.Reply: [UInt8]] = [:]
+    private var simPCM: [Int: [LocalReceptionPolicy.Reply: [UInt8]]] = [:]
     private var process: Process?
     private var input: Pipe?
     private var output: Pipe?
@@ -52,14 +56,30 @@ final class LocalReceptionEngine {
         onEvent(.status("GPT 音频不可用，已由本地接待接管"))
         return true
     }
-    init(customPhrases: [LocalReceptionPolicy.Reply: String] = [:], onEvent: @escaping (Event) -> Void) {
+    init(customPhrases: [LocalReceptionPolicy.Reply: String] = [:], simPhrases: [Int: [LocalReceptionPolicy.Reply: String]] = [:], onEvent: @escaping (Event) -> Void) {
         self.customPhrases = customPhrases
+        self.simPhrases = simPhrases
         self.onEvent = onEvent
     }
     var isReady: Bool { gate.lock(); defer { gate.unlock() }; return ready && !disposed }
-    func canReuse(phrases: [LocalReceptionPolicy.Reply: String]) -> Bool {
+    func canReuse(phrases: [LocalReceptionPolicy.Reply: String], variants: [Int: [LocalReceptionPolicy.Reply: String]] = [:]) -> Bool {
         gate.lock(); defer { gate.unlock() }
-        return !disposed && customPhrases == phrases && (preparationStarted || ready)
+        return !disposed && customPhrases == phrases && simPhrases == variants && (preparationStarted || ready)
+    }
+
+    /// Select a pre-rendered bank only while no call owns the recognizer.
+    func selectSpeech(slot: Int?) -> Bool {
+        gate.lock(); defer { gate.unlock() }
+        guard ready, !disposed, !active else { return false }
+        if let slot, let custom = simPhrases[slot] {
+            guard let bank = simPCM[slot] else { return false }
+            activePhrases = custom
+            replyPCM = bank
+        } else {
+            activePhrases = customPhrases
+            replyPCM = defaultPCM
+        }
+        return true
     }
 
     private var isDisposed: Bool {
@@ -95,6 +115,20 @@ final class LocalReceptionEngine {
             }
             rendered[phrase] = bytes
         }
+        var variants: [Int: [LocalReceptionPolicy.Reply: [UInt8]]] = [:]
+        for (slot, phrases) in simPhrases {
+            var bank = rendered
+            for phrase in LocalReceptionPolicy.Reply.allCases where phrases[phrase] != customPhrases[phrase] {
+                guard !isDisposed else { return }
+                let text = phrases[phrase] ?? phrase.text
+                guard let bytes = Self.renderFixedPhrase(text, canceled: { self.isDisposed }) else {
+                    if !isDisposed { fail("LOCAL_CHINESE_VOICE_UNAVAILABLE") }
+                    return
+                }
+                bank[phrase] = bytes
+            }
+            variants[slot] = bank
+        }
         guard !isDisposed else { return }
         if let elapsed = CallQualityDiagnostics.milliseconds(from: preparationStarted,
                 to: ProcessInfo.processInfo.systemUptime) {
@@ -115,7 +149,8 @@ final class LocalReceptionEngine {
         child.terminationHandler = { [weak self] _ in self?.fail("LOCAL_ASR_EXITED") }
         gate.lock()
         guard !disposed else { gate.unlock(); return }
-        replyPCM = rendered; process = child; input = stdin; output = stdout
+        defaultPCM = rendered; simPCM = variants; replyPCM = rendered; activePhrases = customPhrases
+        process = child; input = stdin; output = stdout
         gate.unlock()
         do { try child.run() }
         catch { fail("LOCAL_ASR_LAUNCH_FAILED"); return }
@@ -170,7 +205,7 @@ final class LocalReceptionEngine {
                     continue
                 }
                 let reply = policy.reply(to: text)
-                capture?.addTurn(text, reply: reply, spokenText: customPhrases[reply])
+                capture?.addTurn(text, reply: reply, spokenText: activePhrases[reply])
                 speaking = replyPCM[reply] ?? []
                 replyEndpoint = speaking.isEmpty ? nil : ProcessInfo.processInfo.systemUptime
                 replyLastAudible = lastAudibleCaller
@@ -319,7 +354,7 @@ final class LocalReceptionEngine {
         gate.lock()
         guard !disposed else { gate.unlock(); return }
         disposed = true; ready = false; active = false
-        speaking.removeAll(); replyPCM.removeAll(); outputBytes.removeAll()
+        speaking.removeAll(); replyPCM.removeAll(); defaultPCM.removeAll(); simPCM.removeAll(); outputBytes.removeAll()
         capture = nil
         resetReplyTiming()
         let child = process; let stdout = output; let stdin = input

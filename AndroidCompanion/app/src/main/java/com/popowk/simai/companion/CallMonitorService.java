@@ -183,7 +183,7 @@ public final class CallMonitorService extends Service {
                 if (initialState == TelephonyManager.CALL_STATE_RINGING && intent != null &&
                         intent.getIntExtra("system_phone_state", -1) == initialState) {
                     long age = android.os.SystemClock.elapsedRealtime() - intent.getLongExtra("system_phone_state_elapsed", -1);
-                    if (age >= 0 && age <= 5000) updateCallerNumber(intent.getStringExtra("system_caller_number"));
+                    if (age >= 0 && age <= 5000) updateCallerNumber(intent.getStringExtra("system_caller_number"), intent.getIntExtra("system_subscription_id", -1));
                 }
                 if (Build.VERSION.SDK_INT >= 31) {
                     StateCallback callback = new StateCallback();
@@ -197,7 +197,7 @@ public final class CallMonitorService extends Service {
                     legacyListener = new PhoneStateListener() {
                         @Override public void onCallStateChanged(int state, String incomingNumber) {
                             handleState(state);
-                            if (state == TelephonyManager.CALL_STATE_RINGING) updateCallerNumber(incomingNumber);
+                            if (state == TelephonyManager.CALL_STATE_RINGING) updateCallerNumber(incomingNumber, -1);
                         }
                     };
                     telephonyManager.listen(legacyListener, PhoneStateListener.LISTEN_CALL_STATE);
@@ -234,7 +234,7 @@ public final class CallMonitorService extends Service {
                          state == TelephonyManager.CALL_STATE_OFFHOOK ||
                          state == TelephonyManager.CALL_STATE_IDLE)) {
                     handleState(state);
-                    if (state == TelephonyManager.CALL_STATE_RINGING) updateCallerNumber(intent.getStringExtra("system_caller_number"));
+                    if (state == TelephonyManager.CALL_STATE_RINGING) updateCallerNumber(intent.getStringExtra("system_caller_number"), intent.getIntExtra("system_subscription_id", -1));
                 }
             }
             // Initial startup already applied this setting before MONITOR_READY.
@@ -338,19 +338,20 @@ public final class CallMonitorService extends Service {
         if (monitor != null && running) monitor.reconcileSubscriptionState(cards);
     }
 
-    private synchronized void updateCallerNumber(String number) {
-        if (bridge != null && checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED) {
-            // Generic broadcasts have no portable subscription identity.
-            if (Build.VERSION.SDK_INT >= 31 && SimCardInventory.observe(SimCardInventory.read(this)).count > 1) return;
-            bridge.updateCallerNumber(number);
+    private synchronized void updateCallerNumber(String number, int subscription) {
+        if (number == null || bridge == null || checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) return;
+        if (Build.VERSION.SDK_INT >= 31) {
+            SimCallPolicy.Observation observation = SimCardInventory.observe(SimCardInventory.read(this));
+            if (!observation.allowsCallerNumber(subscription, lastSubscription)) return;
         }
+        bridge.updateCallerNumber(number, lastSubscription);
     }
 
-    static void deliverSystemPhoneState(int state, String number) {
+    static void deliverSystemPhoneState(int state, String number, int subscription) {
         CallMonitorService monitor = activeMonitor;
         if (monitor != null && running) {
             monitor.handleState(state);
-            if (state == TelephonyManager.CALL_STATE_RINGING) monitor.updateCallerNumber(number);
+            if (state == TelephonyManager.CALL_STATE_RINGING) monitor.updateCallerNumber(number, subscription);
         }
     }
 

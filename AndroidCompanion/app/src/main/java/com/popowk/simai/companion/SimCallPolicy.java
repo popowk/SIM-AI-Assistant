@@ -16,6 +16,11 @@ final class SimCallPolicy {
             this.state = state;
             this.uniqueSubscription = uniqueSubscription;
         }
+        boolean allowsCallerNumber(int broadcastSubscription, int tracked) {
+            if (!complete || !"RINGING".equals(state) || uniqueSubscription < 0) return false;
+            if (count == 1 && tracked < 0) return broadcastSubscription < 0 || broadcastSubscription == uniqueSubscription;
+            return broadcastSubscription >= 0 && broadcastSubscription == tracked && uniqueSubscription == tracked;
+        }
         boolean allowsControl(String required, int tracked) {
             // Preserve the existing single-SIM/legacy path only when no
             // subscription identity has been established for this call.

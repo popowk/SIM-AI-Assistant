@@ -20,6 +20,23 @@ final class SIMReceptionSettingsTests: XCTestCase {
         XCTAssertEqual(SIMReceptionSettings.load(try JSONEncoder().encode(settings)), settings)
         XCTAssertFalse(SIMReceptionSettings.load(Data("broken".utf8)).enabled(slot: 0))
     }
+    func testApprovedSpeechIsIndependentAndRestoresInheritedPhrases() throws {
+        var settings = SIMReceptionSettings()
+        let inherited = LocalSpeechPhrases.effective(["greeting": "共用开场"])
+        var draft = inherited
+        draft["greeting"] = "二号卡接待"
+        draft["noSensitive"] = "不允许修改的内容"
+        XCTAssertTrue(settings.saveSpeech(slot: 1, draft: draft))
+        XCTAssertEqual(settings.phrases(slot: 1, inherited: inherited)["greeting"], "二号卡接待")
+        XCTAssertEqual(settings.phrases(slot: 0, inherited: inherited)["greeting"], "共用开场")
+        XCTAssertEqual(settings.phrases(slot: 1, inherited: inherited)["noSensitive"], LocalReceptionPolicy.Reply.noSensitive.text)
+        XCTAssertEqual(SIMReceptionSettings.load(try JSONEncoder().encode(settings)), settings)
+        draft["greeting"] = String(repeating: "字", count: 101)
+        XCTAssertFalse(settings.saveSpeech(slot: 1, draft: draft))
+        XCTAssertTrue(settings.saveSpeech(slot: 1, draft: nil))
+        XCTAssertEqual(settings.phrases(slot: 1, inherited: inherited), inherited)
+    }
+
     func testConfirmedSlotRequiresUniqueMatchingSubscription() {
         let one = PhoneSIMCard(subscriptionId: 7, slot: 0, state: "IDLE")
         let two = PhoneSIMCard(subscriptionId: 8, slot: 1, state: "RINGING")

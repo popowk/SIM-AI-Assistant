@@ -18,6 +18,17 @@ public final class SimCallPolicyTest {
         assertFalse(SimCallPolicy.observe(new int[]{4,8}, new String[]{"RINGING","UNKNOWN"}).allowsControl("RINGING",4));
         assertFalse(SimCallPolicy.observe(new int[]{4,4}, new String[]{"IDLE","RINGING"}).allowsControl("RINGING",4));
     }
+    @Test public void callerNumberRequiresMatchingRingingSubscription() {
+        SimCallPolicy.Observation x = SimCallPolicy.observe(new int[]{4,8}, new String[]{"IDLE","RINGING"});
+        assertTrue(x.allowsCallerNumber(8,8));
+        assertFalse(x.allowsCallerNumber(4,8));
+        assertFalse(x.allowsCallerNumber(-1,8));
+        assertFalse(x.allowsCallerNumber(8,4));
+        assertFalse(SimCallPolicy.observe(new int[]{4,8},new String[]{"RINGING","RINGING"}).allowsCallerNumber(8,8));
+        assertTrue(SimCallPolicy.observe(new int[]{4},new String[]{"RINGING"}).allowsCallerNumber(-1,-1));
+        assertFalse(SimCallPolicy.observe(new int[]{4},new String[]{"RINGING"}).allowsCallerNumber(8,-1));
+    }
+
     @Test public void knownCallCannotFallBackToDifferentOrMissingSubscription() {
         assertFalse(SimCallPolicy.observe(new int[]{8},new String[]{"RINGING"}).allowsControl("RINGING",4));
         assertFalse(SimCallPolicy.observe(new int[0],new String[0]).allowsControl("RINGING",4));

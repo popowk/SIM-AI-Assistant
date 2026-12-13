@@ -23,6 +23,9 @@ public final class PhoneStateWakeReceiver extends BroadcastReceiver {
                 context.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED) {
             caller = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER);
         }
+        // Only use the platform subscription extra when actually supplied;
+        // never infer it from default SIM or a vendor-specific slot field.
+        int subscription = intent.getIntExtra(android.telephony.SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX, -1);
         int value;
         if (TelephonyManager.EXTRA_STATE_RINGING.equals(state)) value = TelephonyManager.CALL_STATE_RINGING;
         else if (TelephonyManager.EXTRA_STATE_OFFHOOK.equals(state)) value = TelephonyManager.CALL_STATE_OFFHOOK;
@@ -30,7 +33,7 @@ public final class PhoneStateWakeReceiver extends BroadcastReceiver {
         else return;
         AndroidDiagnostics.event(context, "PHONE_BROADCAST", "state=" + state + " running=" + CallMonitorService.running);
         if (CallMonitorService.running) {
-            CallMonitorService.deliverSystemPhoneState(value, caller);
+            CallMonitorService.deliverSystemPhoneState(value, caller, subscription);
             return;
         }
         // Only request a restart of the user's existing foreground service.
@@ -39,6 +42,7 @@ public final class PhoneStateWakeReceiver extends BroadcastReceiver {
             Intent start = new Intent(context, CallMonitorService.class);
             start.putExtra("system_phone_state", value);
             if (caller != null) start.putExtra("system_caller_number", caller);
+            start.putExtra("system_subscription_id", subscription);
             start.putExtra("system_phone_state_elapsed", android.os.SystemClock.elapsedRealtime());
             context.startForegroundService(start);
             CallMonitorService.note("系统电话广播请求恢复前台监听");

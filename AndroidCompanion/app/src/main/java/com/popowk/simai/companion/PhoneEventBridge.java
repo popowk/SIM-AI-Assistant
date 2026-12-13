@@ -137,7 +137,7 @@ final class PhoneEventBridge {
             lastState = state;
             trackedSubscription = "IDLE".equals(state) ? -1 : subscription;
             simCards = null;
-            if ("RINGING".equals(state) || "IDLE".equals(state)) currentCallerNumber = null;
+            if (differentCard || "RINGING".equals(state) || "IDLE".equals(state)) currentCallerNumber = null;
             events.add(new CallEvent(++sequence, state, System.currentTimeMillis()));
             while (events.size() > MAX_EVENTS) events.remove(0);
         }
@@ -145,10 +145,10 @@ final class PhoneEventBridge {
         persistSnapshot();
     }
 
-    void updateCallerNumber(String number) {
+    void updateCallerNumber(String number, int expectedSubscription) {
         if (number == null || !number.matches("[+0-9*#() .-]{1,40}") || !number.matches(".*[0-9].*")) return;
         synchronized (events) {
-            if ("RINGING".equals(lastState)) currentCallerNumber = number;
+            if ("RINGING".equals(lastState) && trackedSubscription == expectedSubscription) currentCallerNumber = number;
         }
     }
 

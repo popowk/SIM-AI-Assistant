@@ -295,6 +295,13 @@ struct DashboardView: View {
                 if model.localReceptionEnabled || model.localFallbackEnabled {
                     DisclosureGroup("本地播放话术") {
                         LocalSpeechEditor(phrases: model.localSpeechPhrases)
+                        if model.phoneSIMCards.count > 1 || model.simReceptionSettings.hasCustomSettings {
+                            ForEach(0..<2, id: \.self) { slot in
+                                DisclosureGroup("SIM \(slot + 1) 独立话术") {
+                                    LocalSpeechEditor(phrases: model.simReceptionSettings.phrases(slot: slot, inherited: model.localSpeechPhrases), simSlot: slot)
+                                }
+                            }
+                        }
                     }
                 }
                 if !model.localReceptionEnabled {
@@ -435,6 +442,9 @@ struct DashboardView: View {
                 Label(PhoneSIMCard.activeLabel(cards: model.phoneSIMCards, state: "OFFHOOK").map { "\($0) · 通话中" } ?? "通话中", systemImage: "phone.fill")
                     .font(.headline)
                     .foregroundStyle(.green)
+                if model.simRoutingSupported && model.confirmedSIMSlot == nil {
+                    Text("SIM 未确认或通话冲突，请在手机处理").font(.caption).foregroundStyle(.orange)
+                }
                 HStack(spacing: 6) {
                     if model.liveVoiceActive || model.liveVoiceStarting {
                         Button("停止接待") { model.stopReceptionForCurrentCall() }
@@ -457,6 +467,9 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Label(PhoneSIMCard.activeLabel(cards: model.phoneSIMCards, state: "RINGING").map { "\($0) · 来电" } ?? "来电", systemImage: "phone.arrow.down.left.fill")
                     .font(.headline).foregroundStyle(.orange)
+                if model.simRoutingSupported && model.confirmedSIMSlot == nil {
+                    Text("SIM 未确认或来电冲突，请在手机接听").font(.caption).foregroundStyle(.orange)
+                }
                 if !model.answerCallStatus.isEmpty {
                     Text(model.answerCallStatus).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -469,7 +482,7 @@ struct DashboardView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.green)
-                    .disabled(model.answerCallBusy || model.manualTerminationBusy)
+                    .disabled(model.answerCallBusy || model.manualTerminationBusy || (model.simRoutingSupported && model.confirmedSIMSlot == nil))
 
                     Button(role: .destructive) {
                         model.hangupCurrentCall()
@@ -826,13 +839,19 @@ private struct LocalSpeechEditor: View {
     @EnvironmentObject private var model: AssistantModel
     @State private var draft: [String: String]
 
-    init(phrases: [String: String]) {
+    private let simSlot: Int?
+
+    init(phrases: [String: String], simSlot: Int? = nil) {
+        self.simSlot = simSlot
         _draft = State(initialValue: phrases)
     }
 
+    private var savedPhrases: [String: String] {
+        simSlot.map { model.simReceptionSettings.phrases(slot: $0, inherited: model.localSpeechPhrases) } ?? model.localSpeechPhrases
+    }
     private var validDraft: [String: String]? { LocalSpeechPhrases.validated(draft) }
-    private var changed: Bool { draft != model.localSpeechPhrases }
-    private var canRevoke: Bool { model.localSpeechApproved && !changed }
+    private var changed: Bool { draft != savedPhrases }
+    private var canRevoke: Bool { simSlot == nil && model.localSpeechApproved && !changed }
 
     private func title(_ reply: LocalReceptionPolicy.Reply) -> String {
         switch reply {
@@ -876,14 +895,19 @@ private struct LocalSpeechEditor: View {
                 Button(canRevoke ? "撤回授权" : "保存并授权播报") {
                     if canRevoke {
                         model.revokeLocalSpeechApproval()
-                    } else if model.saveLocalSpeech(draft) {
-                        draft = model.localSpeechPhrases
+                    } else {
+                        let saved = simSlot.map { model.saveSIMSpeech(slot: $0, draft: draft) } ?? model.saveLocalSpeech(draft)
+                        if saved { draft = savedPhrases }
                     }
                 }
                 .buttonStyle(.bordered)
                 .disabled(!model.canSaveLocalSpeech || (!canRevoke && validDraft == nil))
                 if changed {
-                    Button("取消修改") { draft = model.localSpeechPhrases }
+                    Button("取消修改") { draft = savedPhrases }
+                }
+                if let slot = simSlot, model.simReceptionSettings.approvedSpeech[slot] != nil {
+                    Button("恢复共用") { if model.saveSIMSpeech(slot: slot, draft: nil) { draft = savedPhrases } }
+                        .disabled(!model.canSaveLocalSpeech)
                 }
             }
         }
