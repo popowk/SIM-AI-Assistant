@@ -12,8 +12,27 @@ extension AssistantModel {
         return true
     }
 
+    func saveSIMReception(_ slot: Int, enabled: Bool? = nil, rules: ReceptionRules? = nil) -> Bool {
+        guard !callInProgress, !appUpdating, (0..<2).contains(slot) else { return false }
+        var settings = simReceptionSettings
+        guard settings.update(slot: slot, enabled: enabled, rules: rules),
+              let data = try? JSONEncoder().encode(settings) else { return false }
+        UserDefaults.standard.set(data, forKey: "SIMAI_SIM_RECEPTION_V1")
+        simReceptionSettings = settings
+        return true
+    }
+
     func automaticReceptionAllowed() -> Bool {
-        let decision = receptionRules.decision(number: currentCallerNumber, at: Date())
+        if (simRoutingSupported || simReceptionSettings.hasCustomSettings) && confirmedSIMSlot == nil {
+            autoCallStatus = "等待确认来电 SIM · 不自动接听"
+            return false
+        }
+        if let slot = confirmedSIMSlot, !simReceptionSettings.enabled(slot: slot) {
+            autoCallStatus = "SIM \(slot + 1) 已关闭自动接待"
+            return false
+        }
+        let now = Date()
+        let decision = simReceptionSettings.decision(global: receptionRules, slot: confirmedSIMSlot, number: currentCallerNumber, at: now)
         switch decision {
         case .allow: return true
         case .blacklisted: autoCallStatus = "黑名单 · 不自动接听"

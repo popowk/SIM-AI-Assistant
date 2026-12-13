@@ -108,12 +108,13 @@ extension AssistantModel {
                     } else {
                         if automatic { self.automaticAnswerRequested = http == 202 }
                         let raw = parsed?["error"] as? String ?? ""
-                        let known = ["shizuku_audio_not_ready", "PERMISSION_REQUIRED", "RING_CHANGED", "RING_EXPIRED", "ANSWER_IN_PROGRESS", "ANSWER_UNAVAILABLE", "SHIZUKU_ANSWER_FAILED", "forbidden", "missing_call_guard"]
+                        let known = ["shizuku_audio_not_ready", "PERMISSION_REQUIRED", "RING_CHANGED", "RING_EXPIRED", "SIM_CALL_CONFLICT", "ANSWER_IN_PROGRESS", "ANSWER_UNAVAILABLE", "SHIZUKU_ANSWER_FAILED", "forbidden", "missing_call_guard"]
                         let reason = known.contains(raw) ? raw : "UNKNOWN"
                         switch reason {
                         case "shizuku_audio_not_ready": self.answerCallStatus = "音频未就绪，暂不自动接听"
                         case "PERMISSION_REQUIRED": self.answerCallStatus = "手机缺少接听权限"
                         case "RING_CHANGED", "RING_EXPIRED": self.answerCallStatus = "来电已变化或超时"
+                        case "SIM_CALL_CONFLICT": self.answerCallStatus = "双卡通话冲突，请在手机接听"
                         case "ANSWER_IN_PROGRESS": self.answerCallStatus = "手机正在接听"
                         default: self.answerCallStatus = "接听未确认（HTTP \(http)）"
                         }

@@ -56,6 +56,9 @@ final class AssistantModel: ObservableObject {
     @Published var liveBridgeStatus = "正在检查手机连接"
     @Published var livePhoneState = "未连接"
     @Published var phoneSIMCards: [PhoneSIMCard] = []
+    @Published var confirmedSIMSlot: Int?
+    var simRoutingSupported = false
+    @Published var simReceptionSettings = SIMReceptionSettings.load(UserDefaults.standard.data(forKey: "SIMAI_SIM_RECEPTION_V1"))
     @Published var connectionTransport = "DISCONNECTED" // "WIFI_DIRECT", "ADB_HTTP", "ADB_FILE", "DISCONNECTED"
     @Published var wifiHost = UserDefaults.standard.string(forKey: "simai_companion_wifi_host") ?? "" {
         didSet {
@@ -1602,6 +1605,7 @@ final class AssistantModel: ObservableObject {
         let capture = (localEngine != nil || gptEngine != nil) && (localRecordAudio || validWebhook != nil)
             ? LocalCallCapture(recordAudio: localRecordAudio, webhook: validWebhook, gptMode: gptEngine != nil,
                 callerNumber: currentCallerNumber, callSession: audioCallSession, callSequence: audioCallSequence,
+                simSlot: observedConnectionSession == audioCallSession && observedConnectionSequence == audioCallSequence ? confirmedSIMSlot : nil,
                 observedConnectionUptime: observedConnectionSession == bridgeCursor.session &&
                     observedConnectionSequence == bridgeCursor.lastSequence ? observedConnectionUptime : nil,
                 estimatedConnectionUptime: observedConnectionSession == bridgeCursor.session &&

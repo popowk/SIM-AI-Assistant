@@ -13,6 +13,7 @@ final class LocalCallCapture {
     private var callerNumber: String?
     private let callSession: String
     private let callSequence: Int
+    private let simSlot: Int?
     private let gate = NSLock()
     private let began = Date()
     private let beganUptime = ProcessInfo.processInfo.systemUptime
@@ -52,7 +53,7 @@ final class LocalCallCapture {
     private let limit = 16_000 * 2 * CallAudioSessionPolicy.captureBufferSeconds
 
     init(recordAudio: Bool, webhook: WebhookSettings?, gptMode: Bool = false,
-         callerNumber: String? = nil, callSession: String = "", callSequence: Int = 0,
+         callerNumber: String? = nil, callSession: String = "", callSequence: Int = 0, simSlot: Int? = nil,
          observedConnectionUptime: TimeInterval? = nil, estimatedConnectionUptime: TimeInterval? = nil) {
         let id = UUID().uuidString
         self.identifier = id
@@ -63,6 +64,7 @@ final class LocalCallCapture {
         self.callerNumber = CallRecordNumber.validated(callerNumber)
         self.callSession = callSession
         self.callSequence = callSequence
+        self.simSlot = simSlot.flatMap { (0..<8).contains($0) ? $0 : nil }
         self.observedConnectionUptime = observedConnectionUptime
         self.estimatedConnectionUptime = estimatedConnectionUptime
     }
@@ -248,6 +250,7 @@ final class LocalCallCapture {
                     if let number = savedCallerNumber {
                         metadata["callerNumber"] = number
                     }
+                    if let simSlot { metadata["simSlot"] = simSlot }
                     metadata["mixedAlignment"] = placements == nil ? "FIRST_FRAME_ONLY_FALLBACK" : "PER_TRANSPORT_SEGMENT_MAC_TIMING_ESTIMATE"
                     metadata["mixedDurationMs"] = mixed.count / 32
                     diagnosticMetrics["mixedDurationMs"] = String(mixed.count / 32)

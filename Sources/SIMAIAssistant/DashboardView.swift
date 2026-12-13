@@ -21,6 +21,7 @@ struct DashboardView: View {
     @State private var showPhoneMaintenance = false
     @State private var showReceptionSettings = false
     @State private var showReceptionRules = false
+    @State private var rulesSIMSlot: Int?
     @State private var confirmPreauthorizedCapture = false
 
     private var callBusy: Bool {
@@ -107,7 +108,7 @@ struct DashboardView: View {
             SMSComposerView().environmentObject(model)
         }
         .sheet(isPresented: $showReceptionRules) {
-            ReceptionRulesView(rules: model.receptionRules).environmentObject(model)
+            ReceptionRulesView(rules: rulesSIMSlot.flatMap { model.simReceptionSettings.rules(slot: $0) } ?? (rulesSIMSlot == nil ? model.receptionRules : ReceptionRules()), simSlot: rulesSIMSlot).environmentObject(model)
         }
         .sheet(isPresented: $showCallRecords) {
             CallRecordingsView()
@@ -240,9 +241,18 @@ struct DashboardView: View {
                     set: { model.setAutoCallEnabled($0) }
                 ))
                 Spacer(minLength: 0)
-                Button("接待规则") { showReceptionRules = true }
+                Button("接待规则") { rulesSIMSlot = nil; showReceptionRules = true }
                     .disabled(callBusy || model.appUpdating)
                     .help("黑名单、白名单及定时接待")
+            }
+            if model.phoneSIMCards.count > 1 || model.simReceptionSettings.hasCustomSettings {
+                ForEach(0..<2, id: \.self) { slot in
+                    HStack {
+                        Toggle("SIM \(slot + 1) 自动接待", isOn: Binding(get: { model.simReceptionSettings.enabled(slot: slot) }, set: { _ = model.saveSIMReception(slot, enabled: $0) }))
+                        Spacer(minLength: 0)
+                        Button("规则") { rulesSIMSlot = slot; showReceptionRules = true }
+                    }.disabled(callBusy || model.appUpdating)
+                }
             }
             if model.localReceptionEnabled || model.localFallbackEnabled {
                 VStack(alignment: .leading, spacing: 4) {

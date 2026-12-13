@@ -9,8 +9,10 @@ struct ReceptionRulesView: View {
     @State private var blacklist: String
     @State private var whitelist: String
     @State private var invalid = false
+    private let simSlot: Int?
 
-    init(rules: ReceptionRules) {
+    init(rules: ReceptionRules, simSlot: Int? = nil) {
+        self.simSlot = simSlot
         _draft = State(initialValue: rules)
         _blacklist = State(initialValue: rules.blacklist.joined(separator: "\n"))
         _whitelist = State(initialValue: rules.whitelist.joined(separator: "\n"))
@@ -18,7 +20,7 @@ struct ReceptionRulesView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("接待规则").font(.headline)
+            Text(simSlot.map { "SIM \($0 + 1) 接待规则" } ?? "全局接待规则").font(.headline)
             Text("黑名单").font(.subheadline.weight(.medium))
             TextEditor(text: $blacklist).font(.body.monospaced()).frame(height: 70)
                 .border(Color.secondary.opacity(0.3))
@@ -75,7 +77,9 @@ struct ReceptionRulesView: View {
         guard let black = ReceptionRules.parse(blacklist), let white = ReceptionRules.parse(whitelist) else { invalid = true; return }
         draft.blacklist = black
         draft.whitelist = white
-        guard draft.isValid, model.saveReceptionRules(draft) else { invalid = true; return }
+        guard draft.isValid else { invalid = true; return }
+        let saved = simSlot.map { model.saveSIMReception($0, rules: draft) } ?? model.saveReceptionRules(draft)
+        guard saved else { invalid = true; return }
         dismiss()
     }
 }

@@ -131,7 +131,7 @@ final class PhoneEventBridge {
     synchronized void recordState(String state, int subscription) {
         if (!"IDLE".equals(state) && !"RINGING".equals(state) && !"OFFHOOK".equals(state))
             return;
-        boolean differentCard = subscription >= 0 && subscription != trackedSubscription;
+        boolean differentCard = subscription != trackedSubscription;
         if (state.equals(lastState) && !differentCard) return;
         synchronized (events) {
             lastState = state;
@@ -1065,6 +1065,7 @@ final class PhoneEventBridge {
         body.put("realPhoneState", lastRealPhoneState);
         body.put("realPhoneStateAt", lastRealPhoneStateAt);
         JSONArray cards = simCards;
+        body.put("simRoutingSupported", android.os.Build.VERSION.SDK_INT >= 31);
         if (cards != null) body.put("simCards", cards);
         body.put("lastAnswerTransport", lastAnswerTransport);
         body.put("orderedAnswerReplyAvailable", true);

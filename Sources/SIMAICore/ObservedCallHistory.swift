@@ -12,6 +12,7 @@ public struct ObservedCall: Codable, Equatable, Identifiable, Sendable {
     public var ended: Date?
     public var outcome: Outcome
     public var note: String = ""
+    public var simSlot: Int? = nil
     public var seconds: Int? {
         guard let connected, let ended, ended >= connected, outcome == .answered else { return nil }
         return Int(min(86_400, ended.timeIntervalSince(connected)))
@@ -66,6 +67,7 @@ public struct ObservedCallTracker {
             sequence = e.seq
             let number = e.seq == snapshot.seq && ["RINGING", "OFFHOOK"].contains(snapshot.state) ?
                 CallRecordNumber.validated(snapshot.callerNumber) : nil
+            let slot = e.seq == snapshot.seq ? snapshot.confirmedSIMSlot : nil
             switch e.state {
             case "RINGING":
                 if var old = pending {
@@ -73,8 +75,12 @@ public struct ObservedCallTracker {
                     completed.append(old)
                 }
                 pending = ObservedCall(id: session + ":" + String(e.seq), began: at,
-                    number: number, connected: nil, ended: nil, outcome: .uncertain)
+                    number: number, connected: nil, ended: nil, outcome: .uncertain, simSlot: slot)
             case "OFFHOOK":
+                if let old = pending, let oldSlot = old.simSlot, let slot, oldSlot != slot {
+                    completed.append(old)
+                    pending = nil
+                }
                 if pending != nil, pending?.connected == nil {
                     pending?.connected = at
                     if pending?.number == nil { pending?.number = number }
@@ -90,6 +96,9 @@ public struct ObservedCallTracker {
                 pending = nil
             default: break
             }
+        }
+        if snapshot.seq == sequence, snapshot.state == "RINGING", pending?.id == session + ":" + String(sequence), pending?.simSlot == nil {
+            pending?.simSlot = snapshot.confirmedSIMSlot
         }
         if snapshot.seq == sequence && ["RINGING", "OFFHOOK"].contains(snapshot.state),
            pending?.number == nil, let number = CallRecordNumber.validated(snapshot.callerNumber) {
