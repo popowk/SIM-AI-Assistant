@@ -12,6 +12,36 @@ public struct PhoneBridgeEvent: Codable, Equatable {
     }
 }
 
+public struct PhoneSIMCard: Codable, Equatable, Sendable, Identifiable {
+    public let subscriptionId: Int
+    public let slot: Int
+    public let state: String?
+    public var id: Int { subscriptionId }
+    public var isValid: Bool { subscriptionId >= 0 && (0..<8).contains(slot) }
+    public var label: String { "SIM \(slot + 1)" }
+
+    public init(subscriptionId: Int, slot: Int, state: String? = nil) {
+        self.subscriptionId = subscriptionId
+        self.slot = slot
+        self.state = state
+    }
+
+    public static func validated(_ cards: [Self]?) -> [Self] {
+        guard let cards, cards.count <= 8, cards.allSatisfy(\.isValid),
+              Set(cards.map(\.subscriptionId)).count == cards.count,
+              Set(cards.map(\.slot)).count == cards.count else { return [] }
+        return cards.sorted { $0.slot < $1.slot }
+    }
+
+    /// A display hint only, never authorization to control a call.
+    public static func activeLabel(cards: [Self], state: String) -> String? {
+        guard state == "RINGING" || state == "OFFHOOK", !cards.isEmpty,
+              cards.allSatisfy({ ["IDLE", "RINGING", "OFFHOOK"].contains($0.state ?? "") }) else { return nil }
+        let active = cards.filter { $0.state != "IDLE" }
+        return active.count == 1 && active.first?.state == state ? active.first?.label : nil
+    }
+}
+
 public struct PhoneBridgeSnapshot: Codable, Equatable {
     public let schema: Int
     public let session: String
@@ -36,6 +66,7 @@ public struct PhoneBridgeSnapshot: Codable, Equatable {
     public var shizukuAudioReady: Bool? = nil
     public var shizukuAudioStartupStage: String? = nil
     public var wifiListening: Bool? = nil
+    public var simCards: [PhoneSIMCard]? = nil
 
     /// Private-file transport uses a periodically refreshed timestamp; this
     /// prevents a killed Android service's last snapshot appearing online.

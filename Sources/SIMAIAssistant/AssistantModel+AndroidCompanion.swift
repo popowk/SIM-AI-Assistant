@@ -265,16 +265,10 @@ extension AssistantModel {
         }
     }
 
-    var canTestAPKReinstall: Bool {
-        pendingAPKVerification == nil && canPerformPhoneMaintenance && useShizukuWiFi && wifiDirectActive &&
-        livePhoneState == "IDLE" && companionAction == .current &&
-        (embeddedAPKVersionCode ?? 0) >= 62 && embeddedAPKAvailable
-    }
-
-    func installAndroidCompanion(reinstallTest: Bool = false) {
+    func installAndroidCompanion() {
         expirePendingAPKVerification()
         guard canPerformPhoneMaintenance, pendingAPKVerification == nil,
-              reinstallTest ? canTestAPKReinstall : (companionAction == .install || companionAction == .update) else { return }
+              companionAction == .install || companionAction == .update else { return }
         guard !adbInstalling, !appUpdating, !webhookSyncBusy, !webhookDrainBusy,
               !phoneDiagnosticsCollecting, !wifiTrustImporting,
               !liveVoiceActive, !liveVoiceStarting, !answerCallBusy,
@@ -317,13 +311,11 @@ extension AssistantModel {
                 }
                 defer { confirmationMonitor.cancel() }
                 let outcome = await transport.installCompanionAPK(
-                    at: resource, expectedVersionCode: expectedVersionCode, reinstallTest: reinstallTest)
+                    at: resource, expectedVersionCode: expectedVersionCode)
                 confirmationMonitor.cancel()
                 guard let self else { return }
                 self.adbInstalling = false
-                self.apkInstallStatus = reinstallTest
-                    ? (outcome.didInstall && outcome.succeeded ? "覆盖安装测试成功；已核验新的安装时间" : "覆盖安装测试：" + outcome.status)
-                    : outcome.status
+                self.apkInstallStatus = outcome.status
                 if let version = outcome.installedVersion {
                     self.installedCompanionVersion = version
                 }

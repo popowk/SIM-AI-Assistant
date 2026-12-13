@@ -124,6 +124,7 @@ extension AssistantModel {
     }
 
     func closeLiveBridge() {
+        phoneSIMCards = []
         liveBridgeLastSync = nil
         lastAdvancingPhoneObservation = nil
         companionVersionRequestID = nil

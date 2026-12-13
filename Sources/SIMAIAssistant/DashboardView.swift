@@ -13,7 +13,6 @@ struct DashboardView: View {
     @State private var showWiFiPairing = false
     @State private var confirmLogCleanup = false
     @State private var confirmAPKReset = false
-    @State private var confirmAPKTest = false
     @State private var requestedBlackHoleChannels = 16
     @State private var confirmBlackHoleDownload = false
     @State private var showAdvancedTools = false
@@ -62,12 +61,6 @@ struct DashboardView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("将从 Existential Audio 官方 GitHub Releases 下载 BlackHole \(requestedBlackHoleChannels)ch 安装包至 Downloads 目录并自动运行安装器。")
-        }
-        .confirmationDialog("测试同版本覆盖安装？", isPresented: $confirmAPKTest, titleVisibility: .visible) {
-            Button("开始测试") { model.installAndroidCompanion(reinstallTest: true) }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("请先熄灭手机屏幕。将通过已信任 Wi-Fi 完整执行一次相同版本覆盖安装，不卸载、不清除数据，并核验实际安装时间。测试会短暂中断监听。")
         }
         .confirmationDialog("确定清空旧版数据并重新安装？", isPresented: $confirmAPKReset,
                             titleVisibility: .visible) {
@@ -429,7 +422,7 @@ struct DashboardView: View {
     private var callStateBanner: some View {
         if model.livePhoneState == "OFFHOOK" {
             VStack(alignment: .leading, spacing: 6) {
-                Label("通话中", systemImage: "phone.fill")
+                Label(PhoneSIMCard.activeLabel(cards: model.phoneSIMCards, state: "OFFHOOK").map { "\($0) · 通话中" } ?? "通话中", systemImage: "phone.fill")
                     .font(.headline)
                     .foregroundStyle(.green)
                 HStack(spacing: 6) {
@@ -452,7 +445,7 @@ struct DashboardView: View {
             .background(.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
         } else if model.livePhoneState == "RINGING" {
             VStack(alignment: .leading, spacing: 6) {
-                Label("来电", systemImage: "phone.arrow.down.left.fill")
+                Label(PhoneSIMCard.activeLabel(cards: model.phoneSIMCards, state: "RINGING").map { "\($0) · 来电" } ?? "来电", systemImage: "phone.arrow.down.left.fill")
                     .font(.headline).foregroundStyle(.orange)
                 if !model.answerCallStatus.isEmpty {
                     Text(model.answerCallStatus).font(.caption).foregroundStyle(.secondary)
@@ -710,11 +703,6 @@ struct DashboardView: View {
                         }
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        if model.useShizukuWiFi && model.companionAction == .current {
-                            Button("测试覆盖安装") { confirmAPKTest = true }
-                                .disabled(!model.canTestAPKReinstall)
-                                .help("同版本完整覆盖测试，不清空数据")
-                        }
                         if !model.useShizukuWiFi {
                             Menu("ADB 工具") {
                                 Button("选择 ADB") { model.selectADB() }
