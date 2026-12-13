@@ -6,9 +6,9 @@ public struct NetworkRecoverySignal: Sendable {
 
     public init() {}
 
-    public mutating func observe(available: Bool) {
+    public mutating func observe(available: Bool, pathChanged: Bool = false) {
         if !available { pending = false }
-        else if lastAvailable == false { pending = true }
+        else if lastAvailable == false || (lastAvailable == true && pathChanged) { pending = true }
         lastAvailable = available
     }
 

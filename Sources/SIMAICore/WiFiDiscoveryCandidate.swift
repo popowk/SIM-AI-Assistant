@@ -13,8 +13,14 @@ public struct WiFiDiscoveryCandidate: Hashable, Sendable {
     /// Never adopt a different certificate from a broadcast. Retain the last
     /// verified address as fallback; rotate matching hints after failures.
     public static func nextHost(trustedPin: String, current: String, failed: Bool,
-                                candidates: [Self]) -> String? {
-        let hosts = Array(Set(candidates.filter { $0.pin == trustedPin }.map(\.host))).sorted()
+                                candidates: [Self], lastVerifiedHost: String? = nil) -> String? {
+        var matching = Set(candidates.filter { $0.pin == trustedPin }.map(\.host))
+        // Keep the last authenticated endpoint available even if a failed
+        // discovery hint replaced the in-memory address or Bonjour is empty.
+        if failed, let lastVerifiedHost, Self(host: lastVerifiedHost, pin: trustedPin) != nil {
+            matching.insert(lastVerifiedHost)
+        }
+        let hosts = matching.sorted()
         guard !hosts.isEmpty else { return nil }
         if current.isEmpty { return hosts.first }
         guard failed else { return nil }

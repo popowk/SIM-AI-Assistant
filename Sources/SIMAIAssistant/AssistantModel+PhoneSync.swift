@@ -52,7 +52,9 @@ extension AssistantModel {
             let available = path.status == .satisfied
             Task { @MainActor [weak self] in
                 guard let self, self.bridgeTimer != nil else { return }
-                self.networkRecoverySignal.observe(available: available)
+                // A satisfied-to-satisfied route/interface change is also a
+                // recovery hint (e.g. switching Wi-Fi while Ethernet/VPN stays up).
+                self.networkRecoverySignal.observe(available: available, pathChanged: true)
             }
         }
         monitor.start(queue: .main)
@@ -78,10 +80,15 @@ extension AssistantModel {
         let eligible = !wifiDirectActive && !bridgeBusy && !liveVoiceStarting && !liveVoiceActive &&
             !answerCallBusy && !adbInstalling && !wifiTrustImporting &&
             livePhoneState != "RINGING" && livePhoneState != "OFFHOOK"
-        guard networkRecoverySignal.takeIfReady(eligible: eligible) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now >= nextNetworkRecoveryAttempt,
+              networkRecoverySignal.takeIfReady(eligible: eligible) else { return }
+        nextNetworkRecoveryAttempt = now + 5
         resetBridgeRetry()
         nextWiFiDiscoveryAttempt = 0
-        wifiDiscovery.refreshWhileDisconnected(networkRestored: true)
+        // Try an already discovered matching address before rebuilding Bonjour,
+        // which clears its candidates. Never invalidate an active call.
+        autoDiscoverWiFiCompanionIfNeeded(networkRestored: true)
         log(.info, .call, "Mac 网络已恢复，立即重新探测已信任手机")
     }
 
@@ -287,6 +294,9 @@ extension AssistantModel {
         }
         if source == "WIFI_DIRECT" {
             networkRecoverySignal.clearPending()
+            if UserDefaults.standard.string(forKey: "simai_companion_wifi_host") != wifiHost {
+                UserDefaults.standard.set(wifiHost, forKey: "simai_companion_wifi_host")
+            }
             if !wifiDirectActive {
                 nextCompanionVersionCheck = 0
                 wifiDirectActive = true
@@ -610,15 +620,16 @@ extension AssistantModel {
         }
     }
 
-    func autoDiscoverWiFiCompanionIfNeeded() {
+    func autoDiscoverWiFiCompanionIfNeeded(networkRestored: Bool = false) {
         guard useShizukuWiFi, liveSyncEnabled, !liveVoiceActive, !liveVoiceStarting,
-              !answerCallBusy, !bridgeBusy, !adbInstalling,
+              !answerCallBusy, !bridgeBusy, !adbInstalling, !wifiTrustImporting,
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         guard !wifiDirectActive else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if let credentials = wifiCredentials, now >= nextWiFiDiscoveryAttempt,
            let ip = WiFiDiscoveryCandidate.nextHost(trustedPin: credentials.pin, current: wifiHost,
-                failed: consecutivePollFailures >= 1, candidates: wifiDiscovery.candidates) {
+                failed: consecutivePollFailures >= 1 || networkRestored, candidates: wifiDiscovery.candidates,
+                lastVerifiedHost: UserDefaults.standard.string(forKey: "simai_companion_wifi_host")) {
             nextWiFiDiscoveryAttempt = now + 5
             wifiHost = ip
             wifiPairStatus = "已发现信任手机的新地址，正在验证加密连接"
@@ -626,7 +637,7 @@ extension AssistantModel {
             // Keep the certificate, bearer credential and call-event cursor.
             return
         }
-        wifiDiscovery.refreshWhileDisconnected()
+        wifiDiscovery.refreshWhileDisconnected(networkRestored: networkRestored)
     }
 
     func launchShizukuOnPhone() {
