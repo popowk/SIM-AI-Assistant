@@ -45,6 +45,20 @@ final class WiFiDiscoveryCandidateTests: XCTestCase {
             failed: true, candidates: [stranger]))
     }
 
+    func testFailedHintCanReturnToLastVerifiedAddressWithoutBonjour() {
+        let pin = String(repeating: "a", count: 64)
+        let verified = "192.168.1.20"
+        let failedHint = "192.168.2.40"
+        XCTAssertEqual(WiFiDiscoveryCandidate.nextHost(trustedPin: pin, current: failedHint,
+            failed: true, candidates: [], lastVerifiedHost: verified), verified)
+        XCTAssertNil(WiFiDiscoveryCandidate.nextHost(trustedPin: pin, current: verified,
+            failed: true, candidates: [], lastVerifiedHost: verified))
+        XCTAssertNil(WiFiDiscoveryCandidate.nextHost(trustedPin: pin, current: failedHint,
+            failed: false, candidates: [], lastVerifiedHost: verified))
+        XCTAssertNil(WiFiDiscoveryCandidate.nextHost(trustedPin: pin, current: failedHint,
+            failed: true, candidates: [], lastVerifiedHost: "127.0.0.1"))
+    }
+
     func testRejectInvalidDiscovery() {
         XCTAssertNil(WiFiDiscoveryCandidate(host: "127.0.0.1", pin: String(repeating: "a", count: 64)))
         XCTAssertNil(WiFiDiscoveryCandidate(host: "192.168.1.10", pin: "invalid"))

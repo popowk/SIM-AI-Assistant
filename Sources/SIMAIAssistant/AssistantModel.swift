@@ -58,7 +58,9 @@ final class AssistantModel: ObservableObject {
     @Published var connectionTransport = "DISCONNECTED" // "WIFI_DIRECT", "ADB_HTTP", "ADB_FILE", "DISCONNECTED"
     @Published var wifiHost = UserDefaults.standard.string(forKey: "simai_companion_wifi_host") ?? "" {
         didSet {
-            UserDefaults.standard.set(wifiHost, forKey: "simai_companion_wifi_host")
+            // Bonjour addresses are hints until an authenticated status reply.
+            // Clearing trust clears the saved endpoint; failed hints never overwrite it.
+            if wifiHost.isEmpty { UserDefaults.standard.removeObject(forKey: "simai_companion_wifi_host") }
             if useShizukuWiFi && oldValue != wifiHost && !liveVoiceActive && !liveVoiceStarting {
                 closeLiveBridge()
                 wifiDirectActive = false; shizukuAudioReady = false; isShizukuReady = false
@@ -645,6 +647,7 @@ final class AssistantModel: ObservableObject {
     var wakeObserver: NSObjectProtocol?
     var networkPathMonitor: NWPathMonitor?
     var networkRecoverySignal = NetworkRecoverySignal()
+    var nextNetworkRecoveryAttempt: TimeInterval = 0
     var nextADBScanAt: TimeInterval = 0
     var adbOfflineReconnect = ADBOfflineReconnectGate()
     var adbScanGeneration = 0
