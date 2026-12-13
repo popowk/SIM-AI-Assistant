@@ -14,6 +14,17 @@ extension AssistantModel {
             smsSendStatus = "手机未连接或正在通话，请空闲后发送"
             return false
         }
+        if let session = sms.phoneSession, session != bridgeCursor.session {
+            smsSendStatus = "手机连接已变化，请重新选择并确认"
+            return false
+        }
+        if let id = sms.subscriptionId {
+            guard sms.phoneSession == bridgeCursor.session,
+                  phoneSIMCards.contains(where: { $0.subscriptionId == id && $0.slot == sms.simSlot }) else {
+                smsSendStatus = "SIM 卡已变化，请重新选择"
+                return false
+            }
+        }
         smsSendBusy = true
         smsSendStatus = "正在提交短信…"
         defer { smsSendBusy = false }
@@ -45,7 +56,8 @@ extension AssistantModel {
             }
             switch code {
             case "SEND_PERMISSION_REQUIRED": smsSendStatus = "请在手机 Companion 点击「授权发送短信」"
-            case "NO_DEFAULT_SIM": smsSendStatus = "请在手机系统设置默认短信 SIM 卡"
+            case "NO_DEFAULT_SIM": smsSendStatus = "请选择 SIM 卡或在手机设置默认短信 SIM 卡"
+            case "SIM_SELECTION_CHANGED": smsSendStatus = "SIM 卡或手机连接已变化，未发送；请重新选择"
             case "PHONE_BUSY": smsSendStatus = "手机正在通话、更新或处理短信，未发送"
             case "INVALID_SMS": smsSendStatus = "号码或短信内容不符合要求"
             case "DUPLICATE_REQUEST": smsSendStatus = "该请求已处理，未重复发送"

@@ -235,6 +235,8 @@ extension AssistantModel {
             observedConnectionUptime = nil
             estimatedConnectionUptime = nil
         }
+        let cards = PhoneSIMCard.validated(snapshot.simCards)
+        if phoneSIMCards != cards { phoneSIMCards = cards }
         if livePhoneState != snapshot.state { livePhoneState = snapshot.state }
         if let pending = manualTerminationRequest,
            !pending.matches(state: snapshot.state, session: snapshot.session, sequence: snapshot.seq) {

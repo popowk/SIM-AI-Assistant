@@ -55,6 +55,7 @@ final class AssistantModel: ObservableObject {
     @Published var liveSyncEnabled = UserDefaults.standard.object(forKey: "SIMAI_LIVE_SYNC") as? Bool ?? true
     @Published var liveBridgeStatus = "正在检查手机连接"
     @Published var livePhoneState = "未连接"
+    @Published var phoneSIMCards: [PhoneSIMCard] = []
     @Published var connectionTransport = "DISCONNECTED" // "WIFI_DIRECT", "ADB_HTTP", "ADB_FILE", "DISCONNECTED"
     @Published var wifiHost = UserDefaults.standard.string(forKey: "simai_companion_wifi_host") ?? "" {
         didSet {

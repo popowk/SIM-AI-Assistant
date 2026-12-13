@@ -76,6 +76,8 @@ final class PhoneEventBridge {
     private final java.util.concurrent.atomic.AtomicBoolean snapshotQueued = new java.util.concurrent.atomic.AtomicBoolean();
     private final NsdHelper nsdHelper = new NsdHelper();
     private volatile long lastRealPhoneStateAt = 0;
+    private volatile JSONArray simCards;
+    private long nextSimInventoryAt;
     private volatile String lastAnswerTransport = "NONE";
     // Anonymous health/status markers, never phone numbers or request tokens.
     private volatile long lastPrivateAnswerPollAt = 0;
@@ -131,6 +133,7 @@ final class PhoneEventBridge {
         if (state.equals(lastState)) return;
         synchronized (events) {
             lastState = state;
+            simCards = null;
             if ("RINGING".equals(state) || "IDLE".equals(state)) currentCallerNumber = null;
             events.add(new CallEvent(++sequence, state, System.currentTimeMillis()));
             while (events.size() > MAX_EVENTS) events.remove(0);
@@ -313,6 +316,10 @@ final class PhoneEventBridge {
         long now = android.os.SystemClock.elapsedRealtime();
         if (now - lastTelephonyReconcileAt < 900) return;
         lastTelephonyReconcileAt = now;
+        if (now >= nextSimInventoryAt || !"IDLE".equals(lastState) || simCards == null) {
+            nextSimInventoryAt = now + 5000;
+            simCards = SimCardInventory.read(context);
+        }
         try {
             if (context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE)
                     != PackageManager.PERMISSION_GRANTED) return;
@@ -592,7 +599,7 @@ final class PhoneEventBridge {
                 version.put("versionName", info.versionName == null ? "" : info.versionName);
                 version.put("versionCode", ShizukuApkInstaller.versionCode(info));
                 version.put("lastUpdateTime", info.lastUpdateTime);
-                version.put("reinstallTestSupported", true);
+                version.put("reinstallTestSupported", false);
                 version.put("installInProgress", apkInstallInProgress);
                 version.put("manualInstallConfirmation", apkInstallInProgress && ShizukuApkInstaller.manualConfirmationRequired());
                 version.put("shizukuReady", ShizukuTelephonyBridge.isReady());
@@ -625,6 +632,10 @@ final class PhoneEventBridge {
         // endpoint. The Mac explicitly requests this route after the user taps
         // Install/Update; no USB ADB, public URL or unauthenticated upload path.
         if (secure && first.startsWith("POST /app/update HTTP/1.")) {
+            if (reinstallTest) {
+                reply(client, 409, "{\"error\":\"REINSTALL_TEST_DISABLED\"}");
+                return;
+            }
             String rejection;
             synchronized (this) {
                 rejection = CompanionApkUpdatePolicy.validateRequest(
@@ -805,6 +816,10 @@ final class PhoneEventBridge {
             final String sendToken = accessToken;
             try {
                 JSONObject sms = new JSONObject(new String(body, StandardCharsets.UTF_8));
+                if ((sms.has("subscriptionId") || sms.has("simSlot")) && !session.equals(sms.optString("phoneSession", ""))) {
+                    reply(client, 409, "{\"result\":\"SIM_SELECTION_CHANGED\"}");
+                    return;
+                }
                 result = OutgoingSms.submit(context, sms, () -> {
                     if (!active || apkInstallInProgress || !"IDLE".equals(lastState)) return false;
                     if (secure ? !secureBridge.authorize(sendToken) : !token.equals(sendToken)) return false;
@@ -1026,6 +1041,8 @@ final class PhoneEventBridge {
         body.put("adbBroadcastAnswerAvailable", true);
         body.put("realPhoneState", lastRealPhoneState);
         body.put("realPhoneStateAt", lastRealPhoneStateAt);
+        JSONArray cards = simCards;
+        if (cards != null) body.put("simCards", cards);
         body.put("lastAnswerTransport", lastAnswerTransport);
         body.put("orderedAnswerReplyAvailable", true);
         body.put("privateAnswerPollerActive",

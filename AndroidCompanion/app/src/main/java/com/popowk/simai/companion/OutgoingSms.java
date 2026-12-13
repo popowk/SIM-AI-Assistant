@@ -32,12 +32,17 @@ final class OutgoingSms {
         if (java.util.Arrays.asList(recent.split(",")).contains(id)) return "DUPLICATE_REQUEST";
         if (SystemClock.elapsedRealtime() < nextAllowed) return "PHONE_BUSY";
         try {
-            int subscription = SubscriptionManager.getDefaultSmsSubscriptionId();
+            boolean explicit = request.has("subscriptionId") || request.has("simSlot");
+            int subscription = explicit ? request.optInt("subscriptionId", -1) : SubscriptionManager.getDefaultSmsSubscriptionId();
+            int slot = request.optInt("simSlot", -1);
+            if (explicit && (!SubscriptionManager.isValidSubscriptionId(subscription) || slot < 0 ||
+                    !SimCardInventory.matches(context, subscription, slot))) return "SIM_SELECTION_CHANGED";
             if (!SubscriptionManager.isValidSubscriptionId(subscription)) return "NO_DEFAULT_SIM";
             SmsManager sms = SmsManager.getSmsManagerForSubscriptionId(subscription);
             ArrayList<String> parts = sms.divideMessage(message);
             if (parts == null || parts.isEmpty() || parts.size() > 10) return "INVALID_SMS";
             if (!allowed.getAsBoolean()) return "PHONE_BUSY";
+            if (explicit && !SimCardInventory.matches(context, subscription, slot)) return "SIM_SELECTION_CHANGED";
             // Reserve the request before the irreversible modem submission.
             String[] ids = recent.isEmpty() ? new String[0] : recent.split(",");
             StringBuilder next = new StringBuilder();
