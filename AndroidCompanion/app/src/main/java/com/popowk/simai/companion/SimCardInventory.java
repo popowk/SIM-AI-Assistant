@@ -14,7 +14,7 @@ import java.util.List;
 final class SimCardInventory {
     private SimCardInventory() {}
 
-    private static List<SubscriptionInfo> active(Context context) {
+    static List<SubscriptionInfo> active(Context context) {
         SubscriptionManager manager = context.getSystemService(SubscriptionManager.class);
         return manager == null ? null : manager.getActiveSubscriptionInfoList();
     }
@@ -27,6 +27,23 @@ final class SimCardInventory {
             }
         } catch (RuntimeException unavailable) {}
         return false;
+    }
+
+    static SimCallPolicy.Observation observe(JSONArray cards) {
+        if (cards == null) return SimCallPolicy.observe(new int[0], new String[0]);
+        int[] ids = new int[cards.length()];
+        String[] states = new String[cards.length()];
+        for (int i = 0; i < cards.length(); i++) {
+            JSONObject row = cards.optJSONObject(i);
+            ids[i] = row == null ? -1 : row.optInt("subscriptionId", -1);
+            states[i] = row == null ? "" : row.optString("state", "");
+        }
+        return SimCallPolicy.observe(ids, states);
+    }
+
+    static boolean controlAllowed(Context context, String required, int trackedSubscription) {
+        if (Build.VERSION.SDK_INT < 31) return true;
+        return observe(read(context)).allowsControl(required, trackedSubscription);
     }
 
     static JSONArray read(Context context) {

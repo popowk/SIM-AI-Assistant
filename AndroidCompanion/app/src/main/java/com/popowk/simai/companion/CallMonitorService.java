@@ -81,6 +81,8 @@ public final class CallMonitorService extends Service {
     private TelephonyCallback telephonyCallback;
     private java.util.concurrent.ExecutorService callStateExecutor;
     private PhoneStateListener legacyListener;
+    private SubscriptionCallMonitor subscriptionMonitor;
+    private int lastSubscription = -1;
 
     static synchronized boolean clearDiagnosticHistory(android.content.Context context) {
         if (!AndroidDiagnostics.clear(context)) return false;
@@ -188,6 +190,9 @@ public final class CallMonitorService extends Service {
                     telephonyCallback = callback;
                     callStateExecutor = java.util.concurrent.Executors.newSingleThreadExecutor();
                     telephonyManager.registerTelephonyCallback(callStateExecutor, callback);
+                    subscriptionMonitor = new SubscriptionCallMonitor(this, telephonyManager, callStateExecutor,
+                            () -> reconcileSubscriptionState(SimCardInventory.read(this)));
+                    subscriptionMonitor.start();
                 } else {
                     legacyListener = new PhoneStateListener() {
                         @Override public void onCallStateChanged(int state, String incomingNumber) {
@@ -300,17 +305,46 @@ public final class CallMonitorService extends Service {
             case TelephonyManager.CALL_STATE_IDLE: next = "IDLE"; break;
             default: next = "UNKNOWN"; break;
         }
-        if (!next.equals(lastState)) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            SimCallPolicy.Observation observation = SimCardInventory.observe(SimCardInventory.read(this));
+            if (observation.count > 1 && observation.complete) {
+                publishState(observation.state, observation.uniqueSubscription);
+                return;
+            }
+            if (observation.count > 1 && "IDLE".equals(next)) return;
+        }
+        publishState(next, -1);
+    }
+
+    private synchronized void publishState(String next, int subscription) {
+        if (!next.equals(lastState) || (subscription >= 0 && subscription != lastSubscription)) {
             lastState = next;
             note("电话状态：" + next);
             AndroidDiagnostics.event(this, "CALL_STATE", "state=" + next);
-            if (bridge != null) bridge.recordState(next);
+            if (bridge != null) bridge.recordState(next, subscription);
         }
+        if ("IDLE".equals(next)) lastSubscription = -1;
+        else if (subscription >= 0) lastSubscription = subscription;
+    }
+
+    private synchronized void reconcileSubscriptionState(org.json.JSONArray cards) {
+        if (bridge == null) return;
+        SimCallPolicy.Observation observation = SimCardInventory.observe(cards);
+        if (observation.count > 1 && observation.complete)
+            publishState(observation.state, observation.uniqueSubscription);
+    }
+
+    static void reconcileSubscriptionSnapshot(org.json.JSONArray cards) {
+        CallMonitorService monitor = activeMonitor;
+        if (monitor != null && running) monitor.reconcileSubscriptionState(cards);
     }
 
     private synchronized void updateCallerNumber(String number) {
-        if (bridge != null && checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
+        if (bridge != null && checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED) {
+            // Generic broadcasts have no portable subscription identity.
+            if (Build.VERSION.SDK_INT >= 31 && SimCardInventory.observe(SimCardInventory.read(this)).count > 1) return;
             bridge.updateCallerNumber(number);
+        }
     }
 
     static void deliverSystemPhoneState(int state, String number) {
@@ -371,6 +405,8 @@ public final class CallMonitorService extends Service {
                     telephonyManager.listen(legacyListener, PhoneStateListener.LISTEN_NONE);
             } catch (Exception ignored) { }
         }
+        if (subscriptionMonitor != null) subscriptionMonitor.stop();
+        subscriptionMonitor = null;
         if (callStateExecutor != null) callStateExecutor.shutdownNow();
         running = false;
         lastState = "已停止";
