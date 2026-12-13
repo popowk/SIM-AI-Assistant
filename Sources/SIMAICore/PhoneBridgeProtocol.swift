@@ -67,6 +67,7 @@ public struct PhoneBridgeSnapshot: Codable, Equatable {
     public var shizukuAudioStartupStage: String? = nil
     public var wifiListening: Bool? = nil
     public var simCards: [PhoneSIMCard]? = nil
+    public var activeSubscriptionId: Int? = nil
 
     /// Private-file transport uses a periodically refreshed timestamp; this
     /// prevents a killed Android service's last snapshot appearing online.

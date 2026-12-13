@@ -58,6 +58,7 @@ final class PhoneEventBridge {
     private volatile boolean active;
     private volatile boolean apkInstallInProgress;
     private volatile String lastState = "UNKNOWN";
+    private volatile int trackedSubscription = -1;
     private int sequence = 0;
     // RAM only; protected by events lock. Never included in disk snapshots.
     private String currentCallerNumber;
@@ -127,12 +128,14 @@ final class PhoneEventBridge {
         return hex.toString();
     }
 
-    synchronized void recordState(String state) {
+    synchronized void recordState(String state, int subscription) {
         if (!"IDLE".equals(state) && !"RINGING".equals(state) && !"OFFHOOK".equals(state))
             return;
-        if (state.equals(lastState)) return;
+        boolean differentCard = subscription >= 0 && subscription != trackedSubscription;
+        if (state.equals(lastState) && !differentCard) return;
         synchronized (events) {
             lastState = state;
+            trackedSubscription = "IDLE".equals(state) ? -1 : subscription;
             simCards = null;
             if ("RINGING".equals(state) || "IDLE".equals(state)) currentCallerNumber = null;
             events.add(new CallEvent(++sequence, state, System.currentTimeMillis()));
@@ -319,6 +322,7 @@ final class PhoneEventBridge {
         if (now >= nextSimInventoryAt || !"IDLE".equals(lastState) || simCards == null) {
             nextSimInventoryAt = now + 5000;
             simCards = SimCardInventory.read(context);
+            CallMonitorService.reconcileSubscriptionSnapshot(simCards);
         }
         try {
             if (context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE)
@@ -407,6 +411,7 @@ final class PhoneEventBridge {
     private String acceptGuardedAnswer(String expectedSession, int ringSequence, String transport) {
         // Do not hold the state lock across Telecom Binder calls, file fsync,
         // or sockets. A stalled vendor API must not block state publication.
+        if (!SimCardInventory.controlAllowed(context, "RINGING", trackedSubscription)) return "SIM_CALL_CONFLICT";
         synchronized (this) {
             if (!active || expectedSession == null || !session.equals(expectedSession)
                     || ringSequence <= 0 || sequence != ringSequence
@@ -442,6 +447,16 @@ final class PhoneEventBridge {
                         persistSnapshot();
                         return "RING_CHANGED";
                     }
+                }
+                if (!SimCardInventory.controlAllowed(context, "RINGING", trackedSubscription)) {
+                    synchronized (this) {
+                        if (lastPrivateAnswerSequence == ringSequence) lastPrivateAnswerResult = "SIM_CALL_CONFLICT";
+                    }
+                    persistSnapshot();
+                    return "SIM_CALL_CONFLICT";
+                }
+                synchronized (this) {
+                    if (!active || sequence != ringSequence || !"RINGING".equals(lastState)) return "RING_CHANGED";
                 }
                 Log.i("SIMAICompanion", "Answer invoked via " + transport);
                 if (transport.startsWith("WIFI_") &&
@@ -855,7 +870,7 @@ final class PhoneEventBridge {
                 reply(client, 200, "{\"ok\":true,\"result\":\"answer_requested\"}");
             } else {
                 int status = "PERMISSION_REQUIRED".equals(result) ? 403
-                    : "RING_CHANGED".equals(result) || "RING_EXPIRED".equals(result) ? 409
+                    : "RING_CHANGED".equals(result) || "RING_EXPIRED".equals(result) || "SIM_CALL_CONFLICT".equals(result) ? 409
                     : "ANSWER_IN_PROGRESS".equals(result) ? 202 : 503;
                 reply(client, status, "{\"error\":\"" + result + "\"}");
             }
@@ -880,6 +895,10 @@ final class PhoneEventBridge {
                 return;
             }
             try {
+                if (!SimCardInventory.controlAllowed(context, rejecting ? "RINGING" : "OFFHOOK", trackedSubscription)) {
+                    reply(client, 409, "{\"error\":\"SIM_CALL_CONFLICT\"}");
+                    return;
+                }
                 TelephonyManager phone = (TelephonyManager)
                         context.getSystemService(Context.TELEPHONY_SERVICE);
                 TelecomManager telecom = (TelecomManager)
@@ -912,6 +931,10 @@ final class PhoneEventBridge {
                 }
                 if (!canHangup) {
                     reply(client, 409, "{\"error\":\"call_changed_or_not_active\"}");
+                    return;
+                }
+                if (!SimCardInventory.controlAllowed(context, rejecting ? "RINGING" : "OFFHOOK", trackedSubscription)) {
+                    reply(client, 409, "{\"error\":\"SIM_CALL_CONFLICT\"}");
                     return;
                 }
                 // Android 13 exposes this permission-gated legacy API.
@@ -1054,6 +1077,7 @@ final class PhoneEventBridge {
         synchronized (events) {
             body.put("state", lastState);
             body.put("seq", sequence);
+            if (trackedSubscription >= 0) body.put("activeSubscriptionId", trackedSubscription);
             if (includeCallerNumber && currentCallerNumber != null &&
                     context.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
                 body.put("callerNumber", currentCallerNumber);
