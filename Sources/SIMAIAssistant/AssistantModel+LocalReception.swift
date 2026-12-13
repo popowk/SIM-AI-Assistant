@@ -129,14 +129,19 @@ extension AssistantModel {
         })
         // Enabling another consumer of the same engine or approving unchanged
         // phrases should not restart ASR or render all fixed replies again.
-        if !force, localReceptionEngine?.canReuse(phrases: customPhrases) == true { return }
+        let variants = simReceptionSettings.approvedSpeech.mapValues { values in
+            Dictionary(uniqueKeysWithValues: LocalReceptionPolicy.Reply.allCases.map {
+                ($0, LocalSpeechPhrases.text(for: $0, custom: values[$0.rawValue]))
+            })
+        }
+        if !force, localReceptionEngine?.canReuse(phrases: customPhrases, variants: variants) == true { return }
         localEngineGeneration = UUID()
         let generation = localEngineGeneration
         localReceptionEngine?.stop()
         localReceptionReady = false
         localReceptionPreparing = true
         localReceptionStatus = "正在加载本地语音引擎…"
-        let engine = LocalReceptionEngine(customPhrases: customPhrases) { [weak self] event in
+        let engine = LocalReceptionEngine(customPhrases: customPhrases, simPhrases: variants) { [weak self] event in
             Task { @MainActor in
                 guard let self, self.localEngineGeneration == generation,
                       self.localReceptionEnabled || self.localFallbackEnabled || self.gptCaptureEnabled else { return }

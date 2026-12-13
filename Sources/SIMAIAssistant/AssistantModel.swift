@@ -1545,9 +1545,16 @@ final class AssistantModel: ObservableObject {
             alertText = "未找到 Android 电话音频 Helper，请重新安装完整 Mac 包。"
             return
         }
+        guard !simRoutingSupported || confirmedSIMSlot != nil else {
+            liveVoiceStatus = "来电 SIM 不明确，请在手机处理通话"; return
+        }
         let localEngine = localCallAudioRequested ? localReceptionEngine : nil
         if localCallAudioRequested && (!localSpeechApproved || localEngine?.isReady != true) {
             autoCallStatus = "本地接待尚未就绪，不建立 AI 电话音频"
+            return
+        }
+        if let localEngine, !localEngine.selectSpeech(slot: confirmedSIMSlot) {
+            autoCallStatus = "本地话术未准备完成，未开启接待"
             return
         }
         let id = UUID().uuidString
@@ -1602,8 +1609,9 @@ final class AssistantModel: ObservableObject {
         let savedWebhook = ((localEngine != nil || wantsGPTCapture) && localSendTranscript) ? WebhookStore.load() : nil
         let validWebhook = savedWebhook.flatMap { WebhookSettings.validWebhook($0.webhook) ? $0 : nil }
         let gptEngine = wantsGPTCapture && localReceptionReady && localReceptionEngine?.isReady == true && (localRecordAudio || validWebhook != nil) ? localReceptionEngine : nil
-        let capture = (localEngine != nil || gptEngine != nil) && (localRecordAudio || validWebhook != nil)
-            ? LocalCallCapture(recordAudio: localRecordAudio, webhook: validWebhook, gptMode: gptEngine != nil,
+        let selectedGPTEngine = gptEngine.flatMap { $0.selectSpeech(slot: confirmedSIMSlot) ? $0 : nil }
+        let capture = (localEngine != nil || selectedGPTEngine != nil) && (localRecordAudio || validWebhook != nil)
+            ? LocalCallCapture(recordAudio: localRecordAudio, webhook: validWebhook, gptMode: selectedGPTEngine != nil,
                 callerNumber: currentCallerNumber, callSession: audioCallSession, callSequence: audioCallSequence,
                 simSlot: observedConnectionSession == audioCallSession && observedConnectionSequence == audioCallSequence ? confirmedSIMSlot : nil,
                 observedConnectionUptime: observedConnectionSession == bridgeCursor.session &&
@@ -1620,7 +1628,7 @@ final class AssistantModel: ObservableObject {
         callCaptureAwaitingApproval = capture != nil
         callCaptureApproved = false
         localCaptureStatus = ""
-        if wantsGPTCapture && gptEngine == nil && (localRecordAudio || localSendTranscript) {
+        if wantsGPTCapture && selectedGPTEngine == nil && (localRecordAudio || localSendTranscript) {
             localCaptureStatus = "本地识别模型或Webhook 配置未就绪，本次 GPT 不录音 / 推送"
         }
         if capture != nil {
@@ -1632,7 +1640,7 @@ final class AssistantModel: ObservableObject {
         }
         let stream = PhoneAudioStream(physicalMonitorOutput: UInt32(selectedVoiceMonitorOutputID),
                                       localReception: localEngine, localCapture: capture,
-                                      gptCaptureEngine: gptEngine,
+                                      gptCaptureEngine: selectedGPTEngine,
                                       capturePreauthorized: automaticCapture,
                                       // Ownership is established before PCM, independently
                                       // of which engine is currently speaking. A later
