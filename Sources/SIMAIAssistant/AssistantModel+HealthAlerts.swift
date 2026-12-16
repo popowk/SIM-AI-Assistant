@@ -1,16 +1,21 @@
 #if os(macOS)
 import Foundation
+import AppKit
 import SIMAICore
 
 @MainActor
 extension AssistantModel {
     var menuPhoneSymbol: String {
+        let symbol: String
         switch livePhoneState {
-        case "RINGING": return "phone.arrow.down.left.fill"
-        case "OFFHOOK": return "phone.fill"
-        case "IDLE": return phoneAudioTransportReady ? "phone.connection" : "phone.badge.exclamationmark"
-        default: return "phone.badge.exclamationmark"
+        case "RINGING": symbol = "phone.arrow.down.left.fill"
+        case "OFFHOOK": symbol = "phone.fill"
+        case "IDLE": symbol = phoneAudioTransportReady ? "phone.connection" : "phone"
+        default: symbol = "phone"
         }
+        // MenuBarExtra has no visible label when the system symbol is unavailable.
+        return NSImage(systemSymbolName: symbol, accessibilityDescription: nil) == nil
+            ? "phone.fill" : symbol
     }
     var menuPhoneStatus: String {
         switch livePhoneState {
