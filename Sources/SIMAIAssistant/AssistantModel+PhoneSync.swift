@@ -17,7 +17,7 @@ extension AssistantModel {
                 self.recoverAfterMacWake()
             }
         }
-        bridgeTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.bridgeTimer != nil else { return }
                 self.consumeNetworkRecoveryIfNeeded()
@@ -45,7 +45,10 @@ extension AssistantModel {
                 self.checkIdleOwnedVoiceCleanup()
             }
         }
-        bridgeTimer?.tolerance = 0.1
+        timer.tolerance = 0.1
+        bridgeTimer = timer
+        // Keep monitoring while AppKit tracks the status menu or a window drag.
+        RunLoop.main.add(timer, forMode: .common)
         let monitor = NWPathMonitor()
         networkPathMonitor = monitor
         monitor.pathUpdateHandler = { [weak self] path in
@@ -399,10 +402,9 @@ extension AssistantModel {
                 self.bridgeUsingFileFallback = true
             } else {
                 let reason = result.snapshot == nil ? result.reason : "SNAPSHOT_INVALID_OR_STALE"
-                self.bridgeUsingFileFallback = true
-                if self.nextHTTPRecoveryAttempt <= ProcessInfo.processInfo.systemUptime {
-                    self.nextHTTPRecoveryAttempt = ProcessInfo.processInfo.systemUptime + 20
-                }
+                // A slow failed file read must not postpone an already due HTTP probe.
+                self.bridgeUsingFileFallback = false
+                self.nextHTTPRecoveryAttempt = 0
                 self.consecutivePollFailures += 1
                 if self.consecutivePollFailures >= self.maxPollFailuresBeforeDisconnect {
                     if self.livePhoneState != "未连接" { self.livePhoneState = "未连接" }
@@ -438,8 +440,10 @@ extension AssistantModel {
                 if liveBridgeStatus != status { liveBridgeStatus = status }
                 return
             }
+            let started = ProcessInfo.processInfo.systemUptime
             Task { [weak self] in
                 guard let self else { return }
+                var stage = "REQUEST"
                 do {
                     let (status, data) = try await transport.request("/events?since=\(since)")
                     guard self.liveSyncEnabled, generation == self.bridgeGeneration, self.useShizukuWiFi else { return }
@@ -449,18 +453,26 @@ extension AssistantModel {
                         }
                         throw WiFiControlError.invalidResponse
                     }
+                    stage = "DECODE"
                     let snapshot = try JSONDecoder().decode(PhoneBridgeSnapshot.self, from: data)
+                    stage = "SNAPSHOT"
+                    let failures = self.consecutivePollFailures
+                    let sessionChanged = self.bridgeCursor.session != snapshot.session
                     guard UUID(uuidString: snapshot.session) != nil,
                           self.applyBridgeSnapshot(snapshot, source: "WIFI_DIRECT") else {
                         throw URLError(.badServerResponse)
                     }
                     self.bridgeBusy = false
+                    if failures > 0 {
+                        self.log(.info, .call, "无线电话状态同步已恢复", details: [
+                            "failedAttempts": "\(failures)", "newSession": String(sessionChanged),
+                            "transport": "WIFI_DIRECT"])
+                    }
                 } catch {
                     guard self.liveSyncEnabled, generation == self.bridgeGeneration, self.useShizukuWiFi else { return }
                     self.bridgeBusy = false
                     self.consecutivePollFailures += 1
-                    self.bridgeRetryAfter = ProcessInfo.processInfo.systemUptime +
-                        BridgeRetryPolicy.wirelessDelay(after: self.consecutivePollFailures)
+                    let now = ProcessInfo.processInfo.systemUptime
                     if self.wifiDirectActive { self.wifiDirectActive = false }
                     if self.shizukuAudioReady { self.shizukuAudioReady = false }
                     if self.isShizukuReady { self.isShizukuReady = false }
@@ -471,6 +483,8 @@ extension AssistantModel {
                     if self.lastAndroidAnswerPermission != nil { self.lastAndroidAnswerPermission = nil }
                     let failure = error as? WiFiControlError
                     let rejected = failure == .authenticationRejected
+                    self.bridgeRetryAfter = BridgeRetryPolicy.nextWirelessPoll(start: started, now: now,
+                        failures: self.consecutivePollFailures, rejected: rejected)
                     let reason = rejected ? "WIFI_AUTH_REJECTED" : (failure?.rawValue ?? "HTTP_OR_SNAPSHOT")
                     let status = rejected ? "手机拒绝无线认证，请重新配对" :
                         "正在重连 · " + (failure?.errorDescription ?? "无线状态同步失败，请检查手机服务")
@@ -478,11 +492,12 @@ extension AssistantModel {
                         // Do not keep presenting a previously authenticated call state
                         // or delete the user's stored trust on a transient response.
                         if self.wifiPairStatus != status { self.wifiPairStatus = status }
-                        self.bridgeRetryAfter = ProcessInfo.processInfo.systemUptime + 15
                     }
                     if self.liveBridgeStatus != status { self.liveBridgeStatus = status }
                     if self.consecutivePollFailures == 1 || self.consecutivePollFailures % 15 == 0 {
-                        self.log(.warn, .call, "Shizuku Wi-Fi 状态连接失败", details: ["diagnosis": reason])
+                        self.log(.warn, .call, "Shizuku Wi-Fi 状态连接失败", details: [
+                            "diagnosis": reason, "stage": stage, "failedAttempts": "\(self.consecutivePollFailures)",
+                            "elapsedMs": "\(Int(max(0, now - started) * 1000))"])
                     }
                     if rejected || self.consecutivePollFailures >= 3 {
                         if self.connectionTransport != "DISCONNECTED" { self.connectionTransport = "DISCONNECTED" }

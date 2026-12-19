@@ -43,7 +43,8 @@ public final class ShizukuTelephonyBridge {
     }
 
     public static boolean isReady() {
-        return isShizukuAvailable() && hasPermission();
+        // hasPermission checks binder availability before checking the grant.
+        return hasPermission();
     }
 
     public static void autoGrantAppPermissions(Context context) {
