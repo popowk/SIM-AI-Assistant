@@ -214,16 +214,32 @@ final class SecurePhoneBridge {
             SSLServerSocket listener = (SSLServerSocket) tls.getServerSocketFactory().createServerSocket(PORT, 8);
             listener.setEnabledProtocols(new String[]{"TLSv1.2", "TLSv1.3"});
             listener.setNeedClientAuth(false);
-            ThreadPoolExecutor executor = new ThreadPoolExecutor(2, 6, 30, TimeUnit.SECONDS,
-                    new ArrayBlockingQueue<>(8), job -> {
+            ThreadPoolExecutor executor = TlsListenerPolicy.clients(job -> {
                 Thread t = new Thread(job, "SIMAI-TLS-Client"); t.setDaemon(true); return t;
             });
             pool = executor; server = listener;
             stage = "LISTENING"; nextStatusLog = 0; reportStatus();
             Thread accept = new Thread(() -> {
-                while (server == listener && enabled()) {
-                    try {
-                        SSLSocket socket = (SSLSocket) listener.accept();
+                int failures = 0;
+                try {
+                    while (server == listener && enabled()) {
+                        final SSLSocket socket;
+                        try {
+                            socket = (SSLSocket) listener.accept();
+                            failures = 0;
+                        } catch (IOException error) {
+                            int delay = TlsListenerPolicy.retryMillis(++failures,
+                                server == listener && !listener.isClosed() && enabled());
+                            if (delay < 0) break;
+                            if (failures == 1) AndroidDiagnostics.event(context, "WIFI_TLS_ACCEPT_RETRY",
+                                "error=" + error.getClass().getSimpleName());
+                            try { Thread.sleep(delay); }
+                            catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                break;
+                            }
+                            continue;
+                        }
                         clients.add(socket);
                         try {
                             executor.execute(() -> {
@@ -244,14 +260,20 @@ final class SecurePhoneBridge {
                                 } finally { clients.remove(socket); }
                             });
                         } catch (RejectedExecutionException rejected) {
-                            clients.remove(socket); socket.close();
+                            clients.remove(socket);
+                            try { socket.close(); } catch (IOException ignored) {}
                         }
-                    } catch (IOException closed) { break; }
-                }
-                synchronized (SecurePhoneBridge.this) {
-                    if (server == listener) {
-                        stage = "ACCEPT_STOPPED"; stop();
-                        nextStatusLog = 0; reportStatus();
+                    }
+                } finally {
+                    // A dead accept thread can leave an open but unusable socket.
+                    // Only retire our own generation. The health worker will rebind.
+                    synchronized (SecurePhoneBridge.this) {
+                        if (server == listener) {
+                            stage = "ACCEPT_STOPPED";
+                            closeListener();
+                            if (!enabled()) audio.stop();
+                            nextStatusLog = 0; reportStatus();
+                        }
                     }
                 }
             }, "SIMAI-TLS-Listener");

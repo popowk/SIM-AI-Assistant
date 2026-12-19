@@ -42,6 +42,17 @@ public enum BridgeRetryPolicy {
         TimeInterval(min(5, max(1, consecutiveFailures)))
     }
 
+    // Status reads only. Never shorten a command, upload or PCM handshake.
+    public static let statusTimeout: TimeInterval = 5
+
+    /// A failed read has already spent time waiting. Space attempts by start
+    /// time, without sleeping through another full interval after a timeout.
+    public static func nextWirelessPoll(start: TimeInterval, now: TimeInterval,
+                                        failures: Int, rejected: Bool) -> TimeInterval {
+        if rejected { return now + 15 }
+        return max(now, min(start, now) + wirelessDelay(after: failures))
+    }
+
     public static func delay(after consecutiveFailures: Int) -> TimeInterval {
         let capped = min(5, max(1, consecutiveFailures))
         return TimeInterval(min(30, 2 * (1 << (capped - 1))))

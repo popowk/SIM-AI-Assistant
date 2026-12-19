@@ -98,8 +98,9 @@ struct ShizukuWiFiTransport: Sendable {
         var requestBytes = Data(header.utf8)
         if let jsonBody { requestBytes.append(jsonBody) }
         let bytes = requestBytes
+        let statusRead = method == "GET" && path.hasPrefix("/events?since=")
         return try await Task.detached(priority: .userInitiated) {
-            try ShizukuTLSRelay.controlRequest(host: host, credentials: credentials, request: bytes)
+            try ShizukuTLSRelay.controlRequest(host: host, credentials: credentials, request: bytes, statusRead: statusRead)
         }.value
     }
 
@@ -319,7 +320,7 @@ private final class ShizukuTLSRelay {
         self.connection = connection; self.fd = fd
     }
 
-    private static func openConnection(host: String, credentials: ShizukuWiFiCredentials) throws -> NWConnection {
+    private static func openConnection(host: String, credentials: ShizukuWiFiCredentials, deadline: DispatchTime? = nil) throws -> NWConnection {
         let queue = DispatchQueue(label: "simai.shizuku.tls")
         let tls = NWProtocolTLS.Options()
         let pinRejected = RelayResult()
@@ -349,7 +350,7 @@ private final class ShizukuTLSRelay {
             }
         }
         connection.start(queue: queue)
-        let completed = signal.wait(timeout: .now() + 5) == .success
+        let completed = signal.wait(timeout: deadline ?? (.now() + 5)) == .success
         guard completed && connected.value else {
             connection.cancel()
             if pinRejected.value { throw WiFiControlError.certificateMismatch }
@@ -359,11 +360,13 @@ private final class ShizukuTLSRelay {
         return connection
     }
 
-    static func controlRequest(host: String, credentials: ShizukuWiFiCredentials, request: Data) throws -> (Int, Data) {
-        let connection = try openConnection(host: host, credentials: credentials)
+    static func controlRequest(host: String, credentials: ShizukuWiFiCredentials, request: Data,
+                               statusRead: Bool) throws -> (Int, Data) {
+        let deadline: DispatchTime? = statusRead ? .now() + BridgeRetryPolicy.statusTimeout : nil
+        let connection = try openConnection(host: host, credentials: credentials, deadline: deadline)
         defer { connection.cancel() }
-        try sendData(request, over: connection, timeout: 6)
-        return try readResponse(from: connection, timeout: 6)
+        try sendData(request, over: connection, timeout: 6, deadline: deadline)
+        return try readResponse(from: connection, timeout: 6, statusDeadline: deadline)
     }
 
     /// Stream the APK in bounded chunks so an 80 MB package is never copied
@@ -388,22 +391,22 @@ private final class ShizukuTLSRelay {
     }
 
     private static func sendData(_ data: Data, over connection: NWConnection,
-                                 timeout: TimeInterval) throws {
+                                 timeout: TimeInterval, deadline: DispatchTime? = nil) throws {
         guard !data.isEmpty else { return }
         let signal = DispatchSemaphore(value: 0)
         let result = RelayResult()
         connection.send(content: data, completion: .contentProcessed { error in
             result.set(error == nil); signal.signal()
         })
-        guard signal.wait(timeout: .now() + timeout) == .success else {
+        guard signal.wait(timeout: deadline ?? (.now() + timeout)) == .success else {
             throw WiFiControlError.timedOut
         }
         guard result.value else { throw WiFiControlError.networkUnavailable }
     }
 
     private static func readResponse(from connection: NWConnection,
-                                     timeout: TimeInterval) throws -> (Int, Data) {
-        let deadline = DispatchTime.now() + timeout
+                                     timeout: TimeInterval, statusDeadline: DispatchTime? = nil) throws -> (Int, Data) {
+        let deadline = statusDeadline ?? (DispatchTime.now() + timeout)
         var received = Data()
         let delimiter = Data([13, 10, 13, 10])
         while received.count <= 262144 {
