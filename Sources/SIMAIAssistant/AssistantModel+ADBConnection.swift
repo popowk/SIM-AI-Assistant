@@ -114,6 +114,8 @@ extension AssistantModel {
             pollLiveBridge()
         } else {
             closeLiveBridge()
+            wirelessRecovery = WirelessRecovery()
+            consecutivePollFailures = 0
             wifiDirectActive = false
             shizukuAudioReady = false
             isShizukuReady = false

@@ -51,13 +51,16 @@ extension AssistantModel {
         RunLoop.main.add(timer, forMode: .common)
         let monitor = NWPathMonitor()
         networkPathMonitor = monitor
-        monitor.pathUpdateHandler = { [weak self] path in
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            guard let monitor else { return }
             let available = path.status == .satisfied
             Task { @MainActor [weak self] in
                 guard let self, self.bridgeTimer != nil else { return }
                 // A satisfied-to-satisfied route/interface change is also a
                 // recovery hint (e.g. switching Wi-Fi while Ethernet/VPN stays up).
+                guard self.networkPathMonitor === monitor else { return }
                 self.networkRecoverySignal.observe(available: available, pathChanged: true)
+                if available { self.consumeNetworkRecoveryIfNeeded() }
             }
         }
         monitor.start(queue: .main)
@@ -73,8 +76,8 @@ extension AssistantModel {
 
 
     /// A path change is a retry hint, never proof of phone connectivity.
-    /// Defer while a call or bridge request owns the transport; the normal
-    /// one-second tick consumes the signal once the disconnected bridge is idle.
+    /// Defer while a call or request owns the transport. A failed poll or
+    /// the next idle tick can consume the pending hint.
     private func consumeNetworkRecoveryIfNeeded() {
         guard useShizukuWiFi, liveSyncEnabled, wifiCredentials != nil else {
             networkRecoverySignal.clearPending()
@@ -84,7 +87,7 @@ extension AssistantModel {
             !answerCallBusy && !adbInstalling && !wifiTrustImporting &&
             livePhoneState != "RINGING" && livePhoneState != "OFFHOOK"
         let now = ProcessInfo.processInfo.systemUptime
-        guard now >= nextNetworkRecoveryAttempt,
+        guard now >= nextNetworkRecoveryAttempt, wirelessRecovery.canProbe(at: now),
               networkRecoverySignal.takeIfReady(eligible: eligible) else { return }
         nextNetworkRecoveryAttempt = now + 5
         resetBridgeRetry()
@@ -92,7 +95,8 @@ extension AssistantModel {
         // Try an already discovered matching address before rebuilding Bonjour,
         // which clears its candidates. Never invalidate an active call.
         autoDiscoverWiFiCompanionIfNeeded(networkRestored: true)
-        log(.info, .call, "Mac 网络已恢复，立即重新探测已信任手机")
+        log(.info, .call, "Mac 网络路径变化，重新探测已信任手机")
+        pollLiveBridge()
     }
 
     private func checkIdleOwnedVoiceCleanup() {
@@ -425,7 +429,8 @@ extension AssistantModel {
         // Resume state sync after the explicit audio preview ends.
         guard !liveVoiceStarting, !liveVoiceActive,
               liveSyncEnabled, !adbInstalling, !bridgeBusy,
-              ProcessInfo.processInfo.systemUptime >= bridgeRetryAfter else { return }
+              ProcessInfo.processInfo.systemUptime >= bridgeRetryAfter,
+              !useShizukuWiFi || wirelessRecovery.canProbe(at: ProcessInfo.processInfo.systemUptime) else { return }
         bridgeBusy = true
         let generation = bridgeGeneration
         let since = bridgeCursor.lastSequence
@@ -447,6 +452,7 @@ extension AssistantModel {
                 do {
                     let (status, data) = try await transport.request("/events?since=\(since)")
                     guard self.liveSyncEnabled, generation == self.bridgeGeneration, self.useShizukuWiFi else { return }
+                    stage = "HTTP"
                     guard status == 200 else {
                         if status == 403 || status == 401 {
                             throw WiFiControlError.authenticationRejected
@@ -464,9 +470,11 @@ extension AssistantModel {
                     }
                     self.bridgeBusy = false
                     if failures > 0 {
-                        self.log(.info, .call, "无线电话状态同步已恢复", details: [
-                            "failedAttempts": "\(failures)", "newSession": String(sessionChanged),
-                            "transport": "WIFI_DIRECT"])
+                        var fields = self.wirelessRecovery.recovered(at: ProcessInfo.processInfo.systemUptime)
+                        fields["failedAttempts"] = String(failures)
+                        fields["newSession"] = String(sessionChanged)
+                        fields["transport"] = "WIFI_DIRECT"
+                        self.log(.info, .call, "无线电话状态同步已恢复", details: fields)
                     }
                 } catch {
                     guard self.liveSyncEnabled, generation == self.bridgeGeneration, self.useShizukuWiFi else { return }
@@ -481,11 +489,15 @@ extension AssistantModel {
                     if self.installedCompanionVersion != "待连接" { self.installedCompanionVersion = "待连接" }
                     if self.companionPermissions != .init() { self.companionPermissions = .init() }
                     if self.lastAndroidAnswerPermission != nil { self.lastAndroidAnswerPermission = nil }
-                    let failure = error as? WiFiControlError
+                    let statusFailure = error as? WiFiStatusFailure
+                    if let statusFailure { stage = statusFailure.stage }
+                    let failure = statusFailure?.cause ?? (error as? WiFiControlError)
                     let rejected = failure == .authenticationRejected
                     self.bridgeRetryAfter = BridgeRetryPolicy.nextWirelessPoll(start: started, now: now,
                         failures: self.consecutivePollFailures, rejected: rejected)
                     let reason = rejected ? "WIFI_AUTH_REJECTED" : (failure?.rawValue ?? "HTTP_OR_SNAPSHOT")
+                    self.wirelessRecovery.failed(at: now, reason: reason, stage: stage,
+                        rejectedUntil: rejected ? self.bridgeRetryAfter : nil)
                     let status = rejected ? "手机拒绝无线认证，请重新配对" :
                         "正在重连 · " + (failure?.errorDescription ?? "无线状态同步失败，请检查手机服务")
                     if rejected {
@@ -494,14 +506,26 @@ extension AssistantModel {
                         if self.wifiPairStatus != status { self.wifiPairStatus = status }
                     }
                     if self.liveBridgeStatus != status { self.liveBridgeStatus = status }
-                    if self.consecutivePollFailures == 1 || self.consecutivePollFailures % 15 == 0 {
+                    if self.consecutivePollFailures == 1 || self.consecutivePollFailures == self.maxPollFailuresBeforeDisconnect ||
+                        self.consecutivePollFailures % 15 == 0 || (rejected && self.connectionTransport != "DISCONNECTED") {
+                        let fields = self.wirelessRecovery.diagnosticFields(at: now)
                         self.log(.warn, .call, "Shizuku Wi-Fi 状态连接失败", details: [
-                            "diagnosis": reason, "stage": stage, "failedAttempts": "\(self.consecutivePollFailures)",
-                            "elapsedMs": "\(Int(max(0, now - started) * 1000))"])
+                            "diagnosis": reason, "stage": stage, "failedAttempts": String(self.consecutivePollFailures),
+                            "elapsedMs": String(Int(max(0, now - started) * 1000)),
+                            "sinceFirstFailureMs": fields["sinceFirstFailureMs"] ?? "0"])
                     }
-                    if rejected || self.consecutivePollFailures >= 3 {
+                    if rejected || self.consecutivePollFailures >= self.maxPollFailuresBeforeDisconnect {
                         if self.connectionTransport != "DISCONNECTED" { self.connectionTransport = "DISCONNECTED" }
                         if self.livePhoneState != "未连接" { self.livePhoneState = "未连接" }
+                    }
+                    // A full timeout has already paid the retry delay. Check pending path
+                    // changes first, then use the normal single-flight gate.
+                    if !self.callInProgress && !self.answerCallBusy && !self.wifiTrustImporting {
+                        self.consumeNetworkRecoveryIfNeeded()
+                        if !self.bridgeBusy && now >= self.bridgeRetryAfter {
+                            self.autoDiscoverWiFiCompanionIfNeeded()
+                            self.pollLiveBridge()
+                        }
                     }
                 }
             }
@@ -655,6 +679,7 @@ extension AssistantModel {
               livePhoneState != "RINGING", livePhoneState != "OFFHOOK" else { return }
         guard !wifiDirectActive else { return }
         let now = ProcessInfo.processInfo.systemUptime
+        guard wirelessRecovery.canProbe(at: now) else { return }
         if let credentials = wifiCredentials, now >= nextWiFiDiscoveryAttempt,
            let ip = WiFiDiscoveryCandidate.nextHost(trustedPin: credentials.pin, current: wifiHost,
                 failed: consecutivePollFailures >= 1 || networkRestored, candidates: wifiDiscovery.candidates,

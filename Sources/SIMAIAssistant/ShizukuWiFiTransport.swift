@@ -68,6 +68,11 @@ enum WiFiControlError: String, LocalizedError {
     }
 }
 
+struct WiFiStatusFailure: Error {
+    let stage: String
+    let cause: WiFiControlError
+}
+
 struct ShizukuWiFiTransport: Sendable {
     let host: String
     let credentials: ShizukuWiFiCredentials
@@ -363,10 +368,17 @@ private final class ShizukuTLSRelay {
     static func controlRequest(host: String, credentials: ShizukuWiFiCredentials, request: Data,
                                statusRead: Bool) throws -> (Int, Data) {
         let deadline: DispatchTime? = statusRead ? .now() + BridgeRetryPolicy.statusTimeout : nil
-        let connection = try openConnection(host: host, credentials: credentials, deadline: deadline)
-        defer { connection.cancel() }
-        try sendData(request, over: connection, timeout: 6, deadline: deadline)
-        return try readResponse(from: connection, timeout: 6, statusDeadline: deadline)
+        var stage = "CONNECT_TLS"
+        do {
+            let connection = try openConnection(host: host, credentials: credentials, deadline: deadline)
+            defer { connection.cancel() }
+            stage = "SEND"
+            try sendData(request, over: connection, timeout: 6, deadline: deadline)
+            stage = "RECEIVE"
+            return try readResponse(from: connection, timeout: 6, statusDeadline: deadline)
+        } catch let cause as WiFiControlError where statusRead {
+            throw WiFiStatusFailure(stage: stage, cause: cause)
+        }
     }
 
     /// Stream the APK in bounded chunks so an 80 MB package is never copied

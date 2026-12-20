@@ -22,3 +22,43 @@ final class WirelessPollTests: XCTestCase {
         XCTAssertEqual(now, 180)
     }
 }
+
+extension WirelessPollTests {
+    func testAuthCooldownSurvivesNetworkChanges() {
+        var outage = WirelessRecovery()
+        var path = NetworkRecoverySignal()
+        path.observe(available: false)
+        outage.failed(at: 10, reason: "WIFI_AUTH_REJECTED", stage: "HTTP", rejectedUntil: 25)
+        path.observe(available: true)
+        XCTAssertFalse(path.takeIfReady(eligible: outage.canProbe(at: 24.99)))
+        XCTAssertTrue(path.takeIfReady(eligible: outage.canProbe(at: 25)))
+        XCTAssertFalse(path.takeIfReady(eligible: true))
+    }
+
+    func testOneRecoverySummaryAcrossFailures() {
+        var outage = WirelessRecovery()
+        outage.failed(at: 10, reason: "timedOut", stage: "CONNECT_TLS")
+        outage.failed(at: 180, reason: "invalidResponse", stage: "RECEIVE")
+        XCTAssertEqual(outage.recovered(at: 223), [
+            "sinceFirstFailureMs": "213000", "lastFailure": "invalidResponse", "lastStage": "RECEIVE"
+        ])
+        XCTAssertTrue(outage.recovered(at: 225).isEmpty)
+        outage.failed(at: 300, reason: "timedOut", stage: "SEND")
+        XCTAssertEqual(outage.diagnosticFields(at: 301)["sinceFirstFailureMs"], "1000")
+    }
+
+    func testWirelessDiagnosticRowsSurviveFiltering() {
+        func parsed(_ event: String, _ detail: String) -> Int {
+            let line = #"{"wallMs":1000000,"elapsedMs":50000,"uptimeMs":49000,"event":"\#(event)","detail":"\#(detail)"}"#
+            return AndroidDiagnosticEntry.parse(line).count
+        }
+        XCTAssertEqual(parsed("WIFI_TLS_ACCEPT_RETRY", "error=SocketException"), 1)
+        XCTAssertEqual(parsed("WIFI_TLS_CAPACITY", "stage=BUSY"), 1)
+        XCTAssertEqual(parsed("WIFI_STATUS_REPLY_GAP", "waitedMs=15000"), 1)
+        XCTAssertEqual(parsed("WIFI_TLS_CLIENT_FAILURE", "stage=HANDSHAKE error=SSLException tlsReason=CLOSED"), 1)
+        XCTAssertEqual(parsed("WIFI_STATUS_REPLY_GAP", "waitedMs=50001"), 0)
+        XCTAssertEqual(parsed("WIFI_STATUS_REPLY_GAP", "waitedMs=123"), 0)
+        XCTAssertEqual(parsed("WIFI_TLS_CAPACITY", "stage=FREE"), 0)
+        XCTAssertEqual(parsed("WIFI_TLS_ACCEPT_RETRY", "error=IOException host=127.0.0.1"), 0)
+    }
+}

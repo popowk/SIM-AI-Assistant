@@ -1021,6 +1021,7 @@ final class PhoneEventBridge {
         if (since < 0) since = 0;
         JSONObject body = snapshot(since, true);
         reply(client, 200, body.toString());
+        if (secure) AndroidDiagnostics.wirelessReply(context);
     }
 
     private static String readHeaderLine(InputStream in, int max) throws Exception {

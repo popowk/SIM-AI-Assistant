@@ -102,6 +102,7 @@ final class AssistantModel: ObservableObject {
         resetBridgeRetry()
         adbScanGeneration += 1; adbChecking = false
         useShizukuWiFi = wifi
+        wirelessRecovery = WirelessRecovery()
         apkInstallStatus = ""
         wifiTrustGeneration += 1
         nextUSBTrustAttempt = .distantPast
@@ -120,6 +121,7 @@ final class AssistantModel: ObservableObject {
             return
         }
         wifiCredentials = nil
+        wirelessRecovery = WirelessRecovery()
         wifiTrustGeneration += 1
         closeLiveBridge(); bridgeCursor = PhoneBridgeCursor()
         wifiDirectActive = false; shizukuAudioReady = false; isShizukuReady = false
@@ -228,6 +230,7 @@ final class AssistantModel: ObservableObject {
     @Published var shizukuLaunching = false
     @Published var shizukuStatusMessage = ""
     let wifiDiscovery = BonjourWiFiScanner()
+    var wirelessRecovery = WirelessRecovery()
     var consecutivePollFailures: Int = 0
     let maxPollFailuresBeforeDisconnect: Int = 3
 

@@ -25,7 +25,9 @@ final class SecurePhoneBridge {
     private String lastSampledStage = "";
     private final WirelessStatusLogPolicy statusLogPolicy = new WirelessStatusLogPolicy();
     private long nextHandshakeLog;
+    private long nextCapacityLog;
     private long nextStartAttempt;
+    private long nextQuickRebind;
     interface Handler { void handle(Socket socket) throws Exception; }
     private final Context context;
     private final Handler handler;
@@ -243,9 +245,11 @@ final class SecurePhoneBridge {
                         clients.add(socket);
                         try {
                             executor.execute(() -> {
+                                String phase = "HANDSHAKE";
                                 try (SSLSocket client = socket) {
                                     client.setSoTimeout(5000); client.setTcpNoDelay(true);
                                     client.startHandshake();
+                                    phase = "REQUEST";
                                     if (enabled() && server == listener) handler.handle(client);
                                 } catch (Exception failure) {
                                     long failedAt = android.os.SystemClock.elapsedRealtime();
@@ -253,7 +257,7 @@ final class SecurePhoneBridge {
                                         if (failedAt >= nextHandshakeLog) {
                                             nextHandshakeLog = failedAt + 5000;
                                             AndroidDiagnostics.event(context, "WIFI_TLS_CLIENT_FAILURE",
-                                                "error=" + failure.getClass().getSimpleName() +
+                                                "stage=" + phase + " error=" + failure.getClass().getSimpleName() +
                                                 " tlsReason=" + handshakeReason(failure));
                                         }
                                     }
@@ -262,6 +266,11 @@ final class SecurePhoneBridge {
                         } catch (RejectedExecutionException rejected) {
                             clients.remove(socket);
                             try { socket.close(); } catch (IOException ignored) {}
+                            long nowFull = android.os.SystemClock.elapsedRealtime();
+                            if (server == listener && nowFull >= nextCapacityLog) {
+                                nextCapacityLog = nowFull + 30_000;
+                                AndroidDiagnostics.event(context, "WIFI_TLS_CAPACITY", "stage=BUSY");
+                            }
                         }
                     }
                 } finally {
@@ -270,6 +279,13 @@ final class SecurePhoneBridge {
                     synchronized (SecurePhoneBridge.this) {
                         if (server == listener) {
                             stage = "ACCEPT_STOPPED";
+                            // A previously healthy socket can be rebound by the next health tick.
+                            // Failed starts still use the normal ten-second backoff.
+                            long stoppedAt = android.os.SystemClock.elapsedRealtime();
+                            if (failures > 0 && enabled() && stoppedAt >= nextQuickRebind) {
+                                nextStartAttempt = 0;
+                                nextQuickRebind = stoppedAt + 10_000;
+                            }
                             closeListener();
                             if (!enabled()) audio.stop();
                             nextStatusLog = 0; reportStatus();

@@ -44,7 +44,8 @@ extension AssistantModel {
             return
         }
         let issue: String?
-        if connectionTransport == "DISCONNECTED" || livePhoneState == "未连接" {
+        if connectionTransport == "DISCONNECTED" || livePhoneState == "未连接" ||
+           (useShizukuWiFi && consecutivePollFailures > 0) {
             issue = "PHONE_DISCONNECTED"
         } else if useShizukuWiFi && !isShizukuReady {
             issue = "SHIZUKU_UNAVAILABLE"
@@ -57,7 +58,13 @@ extension AssistantModel {
         guard let saved = WebhookStore.load(), saved.provider != nil else { return }
         let message: String
         switch event {
-        case "PHONE_DISCONNECTED": message = "手机连接异常，自动接待可能不可用"
+        case "PHONE_DISCONNECTED":
+            let fields = wirelessRecovery.diagnosticFields(at: ProcessInfo.processInfo.systemUptime)
+            if useShizukuWiFi, let ms = fields["sinceFirstFailureMs"].flatMap(Int.init) {
+                message = "手机无线状态同步已连续失败 \(ms / 1000) 秒，自动接待可能不可用"
+            } else {
+                message = "手机连接异常，自动接待可能不可用"
+            }
         case "SHIZUKU_UNAVAILABLE": message = "Shizuku 授权或服务未就绪"
         case "AUDIO_UNAVAILABLE": message = "电话音频通道未就绪"
         case "LOCAL_ENGINE_UNAVAILABLE": message = "本地语音引擎未就绪"
