@@ -15,7 +15,8 @@ public struct HealthAlertPolicy {
         candidateSince = 0
     }
 
-    public mutating func observe(_ issue: String?, now: TimeInterval) -> String? {
+    public mutating func observe(_ issue: String?, now: TimeInterval,
+                                 prepare: () -> Bool = { true }) -> String? {
         guard now.isFinite, now >= 0 else { pause(); return nil }
         if now < candidateSince { pause() }
         if candidate != issue {
@@ -24,6 +25,9 @@ public struct HealthAlertPolicy {
             return nil
         }
         guard now - candidateSince >= (issue == nil ? 15 : 30), notified != issue else { return nil }
+        // Load credentials only for a due notification. An unavailable
+        // keychain means nothing was submitted, so debounce again.
+        guard prepare() else { pause(); return nil }
         let prior = notified
         notified = issue
         return issue ?? (prior != nil ? "RECOVERED" : nil)

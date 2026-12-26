@@ -11,6 +11,13 @@ public struct WirelessRecovery: Sendable {
         available && tryService && canProbe(at: now)
     }
 
+    // IP rotation and browser freshness are independent. Choosing another
+    // address must not defer a due refresh of a stale candidate list.
+    public static func refreshDue(elapsed: TimeInterval, browserMissing: Bool,
+                                  pathChanged: Bool, servicePending: Bool) -> Bool {
+        !servicePending && elapsed >= (browserMissing || pathChanged ? 5 : 20)
+    }
+
     private var authRetryAt: TimeInterval = 0
 
     public init() {}

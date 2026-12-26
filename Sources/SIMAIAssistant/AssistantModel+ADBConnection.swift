@@ -126,6 +126,7 @@ extension AssistantModel {
     }
 
     func closeLiveBridge() {
+        verifiedWiFiService = nil
         phoneSIMCards = []
         confirmedSIMSlot = nil
         simRoutingSupported = false

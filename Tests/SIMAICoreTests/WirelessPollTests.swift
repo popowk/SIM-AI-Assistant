@@ -100,3 +100,30 @@ extension WirelessPollTests {
         }
     }
 }
+
+extension WirelessPollTests {
+    func testStaleAddressesCannotStarveDiscovery() throws {
+        let pin = String(repeating: "a", count: 64)
+        let hints = try ["192.168.1.10", "192.168.1.11"].map {
+            try XCTUnwrap(WiFiDiscoveryCandidate(host: $0, pin: pin))
+        }
+        var current = hints[0].host
+        var lastRefresh = 0.0
+        var refreshes = [Int]()
+        for second in stride(from: 5, through: 120, by: 5) {
+            let next = try XCTUnwrap(WiFiDiscoveryCandidate.nextHost(
+                trustedPin: pin, current: current, failed: true, candidates: hints))
+            XCTAssertNotEqual(next, current)
+            current = next
+            if WirelessRecovery.refreshDue(elapsed: Double(second) - lastRefresh,
+                                          browserMissing: false, pathChanged: false, servicePending: false) {
+                refreshes.append(second)
+                lastRefresh = Double(second)
+            }
+        }
+        XCTAssertEqual(refreshes, [20, 40, 60, 80, 100, 120])
+        XCTAssertFalse(WirelessRecovery.refreshDue(elapsed: 20, browserMissing: false, pathChanged: true, servicePending: true))
+        XCTAssertTrue(WirelessRecovery.refreshDue(elapsed: 5, browserMissing: false, pathChanged: true, servicePending: false))
+        XCTAssertFalse(WirelessRecovery.refreshDue(elapsed: 4, browserMissing: true, pathChanged: false, servicePending: false))
+    }
+}

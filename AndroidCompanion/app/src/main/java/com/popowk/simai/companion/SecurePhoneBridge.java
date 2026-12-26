@@ -214,7 +214,7 @@ final class SecurePhoneBridge {
         synchronized (this) {
             if (server != listener || !enabled()) return false;
             WirelessWatchdog.Action action = watchdog.finish(ticket, android.os.SystemClock.elapsedRealtime(),
-                    ok, idle.getAsBoolean() && !audioRelayActive.get());
+                    ok, idle.getAsBoolean() && !audioRelayActive.get(), !clients.isEmpty());
             if (action == WirelessWatchdog.Action.REFRESH) {
                 String stage = NsdHelper.getWifiIpAddress(context) == null ? "NO_LAN" : "LOCAL_OK";
                 AndroidDiagnostics.event(context, "WIFI_LISTENER_CHECK", "stage=" + stage);
@@ -223,11 +223,10 @@ final class SecurePhoneBridge {
             if (action == WirelessWatchdog.Action.RETRY) {
                 AndroidDiagnostics.event(context, "WIFI_LISTENER_CHECK", "stage=RETRY");
             }
-            if (action != WirelessWatchdog.Action.REBIND || !clients.isEmpty() ||
-                    !idle.getAsBoolean() || audioRelayActive.get()) return false;
+            if (action != WirelessWatchdog.Action.REBIND) return false;
             AndroidDiagnostics.event(context, "WIFI_LISTENER_CHECK", "stage=REBIND");
             stage = "RESTARTING";
-            closeListener();
+            retireListener(false);
             nextStartAttempt = 0;
             return true;
         }
@@ -253,13 +252,12 @@ final class SecurePhoneBridge {
     synchronized void reconcile() {
         if (!enabled()) {
             stage = isEnabled(context) ? "WAIT_SHIZUKU" : "DISABLED";
-            if (server != null) stop();
-            else audio.stop();
+            stop();
             reportStatus(); return;
         }
         audio.reconcile(true);
         if (server != null && !server.isClosed()) { reportStatus(); return; }
-        if (server != null) stop();
+        if (server != null) retireListener(false);
         long now = android.os.SystemClock.elapsedRealtime();
         if (now < nextStartAttempt) { reportStatus(); return; }
         nextStartAttempt = now + 10000;
@@ -276,12 +274,16 @@ final class SecurePhoneBridge {
             serverPin = prepareTrust(context, certificate);
             stage = "BIND";
             SSLServerSocket listener = (SSLServerSocket) tls.getServerSocketFactory().createServerSocket(PORT, 8);
+            // Own the descriptor before configuring it so a partial setup can be closed.
+            server = listener;
             listener.setEnabledProtocols(new String[]{"TLSv1.2", "TLSv1.3"});
             listener.setNeedClientAuth(false);
-            ThreadPoolExecutor executor = TlsListenerPolicy.clients(job -> {
-                Thread t = new Thread(job, "SIMAI-TLS-Client"); t.setDaemon(true); return t;
-            });
-            pool = executor; server = listener;
+            if (pool == null) {
+                pool = TlsListenerPolicy.clients(job -> {
+                    Thread t = new Thread(job, "SIMAI-TLS-Client"); t.setDaemon(true); return t;
+                });
+            }
+            ThreadPoolExecutor executor = pool;
             stage = "LISTENING"; nextStatusLog = 0; reportStatus();
             Thread accept = new Thread(() -> {
                 int failures = 0;
@@ -354,8 +356,8 @@ final class SecurePhoneBridge {
                                 nextStartAttempt = 0;
                                 nextQuickRebind = stoppedAt + 10_000;
                             }
-                            closeListener();
-                            if (!enabled()) audio.stop();
+                            if (enabled()) retireListener(false);
+                            else stop();
                             nextStatusLog = 0; reportStatus();
                         }
                     }
@@ -368,7 +370,7 @@ final class SecurePhoneBridge {
                 "stage=" + failedStage + " error=" + failed.getClass().getSimpleName() +
                 " tlsReason=" + handshakeReason(failed));
             // TLS failure must not stop a healthy independent Shizuku audio service.
-            closeListener();
+            retireListener(false);
             stage = failedStage + "_" + failed.getClass().getSimpleName();
             reportStatus();
         }
@@ -376,17 +378,14 @@ final class SecurePhoneBridge {
 
     synchronized void stop() {
         watchdog.reset();
-        closeListener();
+        retireListener(true);
         audio.stop();
     }
 
-    private void closeListener() {
+    // Called under this bridge's monitor, shared with the accept/admission gate.
+    private void retireListener(boolean stopping) {
         SSLServerSocket old = server; server = null; serverPin = ""; probeContext = null;
-        if (old != null) try { old.close(); } catch (IOException ignored) {}
-        for (Socket socket : clients) try { socket.close(); } catch (IOException ignored) {}
-        clients.clear();
-        ThreadPoolExecutor executor = pool; pool = null;
-        if (executor != null) executor.shutdownNow();
+        pool = TlsListenerPolicy.retire(old, pool, clients, stopping);
     }
 
     private final java.util.concurrent.atomic.AtomicBoolean audioRelayActive = new java.util.concurrent.atomic.AtomicBoolean(false);

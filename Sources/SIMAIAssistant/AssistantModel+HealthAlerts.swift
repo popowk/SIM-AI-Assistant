@@ -54,8 +54,12 @@ extension AssistantModel {
         } else if localReceptionEnabled && !localReceptionReady {
             issue = "LOCAL_ENGINE_UNAVAILABLE"
         } else { issue = nil }
-        guard let event = healthAlertPolicy.observe(issue, now: ProcessInfo.processInfo.systemUptime) else { return }
-        guard let saved = WebhookStore.load(), saved.provider != nil else { return }
+        var settings: WebhookSettings?
+        let event = healthAlertPolicy.observe(issue, now: ProcessInfo.processInfo.systemUptime) {
+            settings = WebhookStore.load()
+            return settings?.provider != nil
+        }
+        guard let event, let saved = settings else { return }
         let message: String
         switch event {
         case "PHONE_DISCONNECTED":

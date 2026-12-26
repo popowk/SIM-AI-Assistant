@@ -117,10 +117,9 @@ extension AssistantModel {
     private func recoverAfterMacWake() {
         nextADBScanAt = 0
         let stale = liveBridgeLastSync.map { Date().timeIntervalSince($0) > 20 } ?? true
-        if stale && liveSyncEnabled && (liveVoiceStarting || liveVoiceActive) {
-            // PCM recovery owns the existing session and bridge credentials.
-            // Do not dismantle its ADB forward or reset call identity on wake.
-            log(.info, .call, "Mac 唤醒时电话音频仍在运行，保留原通话连接",
+        if stale && liveSyncEnabled && (callInProgress || answerCallBusy) {
+            // Ringing and manual calls also own a session, even without PCM.
+            log(.info, .call, "Mac 唤醒时电话仍在使用，保留当前连接",
                 details: ["stage": "WAKE_PRESERVE_ACTIVE_CALL"])
         } else if stale && liveSyncEnabled {
             closeLiveBridge()
@@ -692,22 +691,19 @@ extension AssistantModel {
         guard wirelessRecovery.canProbe(at: now) else { return }
         // Give the service endpoint one attempt before rotating a failed IP
         // or discarding the live Bonjour result during a scanner refresh.
-        if consecutivePollFailures > 0, let credentials = wifiCredentials, !wifiHost.isEmpty,
-           wirelessRecovery.useService(available: wifiDiscovery.service(host: wifiHost, trustedPin: credentials.pin) != nil, at: now) {
-            return
-        }
-        if let credentials = wifiCredentials, now >= nextWiFiDiscoveryAttempt,
+        let servicePending = consecutivePollFailures > 0 && !wifiHost.isEmpty &&
+            wirelessRecovery.useService(available: wifiCredentials.flatMap {
+                wifiDiscovery.service(host: wifiHost, trustedPin: $0.pin)
+            } != nil, at: now)
+        if !servicePending, let credentials = wifiCredentials, now >= nextWiFiDiscoveryAttempt,
            let ip = WiFiDiscoveryCandidate.nextHost(trustedPin: credentials.pin, current: wifiHost,
                 failed: consecutivePollFailures >= 1 || networkRestored, candidates: wifiDiscovery.candidates,
                 lastVerifiedHost: UserDefaults.standard.string(forKey: "simai_companion_wifi_host")) {
             nextWiFiDiscoveryAttempt = now + 5
             wifiHost = ip
             wifiPairStatus = "已发现信任手机的新地址，正在验证加密连接"
-            // The existing wifiHost observer invalidates only the old transport.
-            // Keep the certificate, bearer credential and call-event cursor.
-            return
         }
-        wifiDiscovery.refreshWhileDisconnected(networkRestored: networkRestored)
+        wifiDiscovery.refreshWhileDisconnected(networkRestored: networkRestored, servicePending: servicePending)
     }
 
     func launchShizukuOnPhone() {

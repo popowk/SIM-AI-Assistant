@@ -1,6 +1,8 @@
 package com.popowk.simai.companion;
 
 import java.util.concurrent.*;
+import java.net.*;
+import java.util.Set;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
@@ -32,6 +34,31 @@ public final class TlsListenerPolicyTest {
             release.countDown();
             pool.shutdownNow();
             assertTrue(pool.awaitTermination(3, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test public void listenerRebindPreservesEstablishedStreamUntilExplicitStop() throws Exception {
+        ThreadPoolExecutor workers = TlsListenerPolicy.clients(Executors.defaultThreadFactory());
+        Set<Socket> clients = ConcurrentHashMap.newKeySet();
+        InetAddress local = InetAddress.getLoopbackAddress();
+        try (ServerSocket listener = new ServerSocket(0, 1, local);
+             Socket peer = new Socket(local, listener.getLocalPort());
+             Socket accepted = listener.accept()) {
+            clients.add(accepted);
+            accepted.setSoTimeout(3000);
+            Future<Integer> pending = workers.submit(() -> accepted.getInputStream().read());
+            assertSame(workers, TlsListenerPolicy.retire(listener, workers, clients, false));
+            assertTrue(listener.isClosed());
+            assertTrue(clients.contains(accepted));
+            peer.getOutputStream().write(42);
+            peer.getOutputStream().flush();
+            assertEquals(42, pending.get(3, TimeUnit.SECONDS).intValue());
+            assertNull(TlsListenerPolicy.retire(null, workers, clients, true));
+            assertTrue(accepted.isClosed());
+            assertTrue(clients.isEmpty());
+            assertTrue(workers.isShutdown());
+        } finally {
+            workers.shutdownNow();
         }
     }
 }

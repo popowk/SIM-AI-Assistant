@@ -49,3 +49,26 @@ final class HealthAlertPolicyTests: XCTestCase {
         XCTAssertNil(policy.observe("AUDIO", now: 50))
     }
 }
+
+extension HealthAlertPolicyTests {
+    func testMissingCredentialsDoNotConsumeAlertOrIssueSpuriousRecovery() {
+        var policy = HealthAlertPolicy()
+        var loads = 0
+        func unavailable() -> Bool { loads += 1; return false }
+        XCTAssertNil(policy.observe("PHONE", now: 0, prepare: unavailable))
+        XCTAssertNil(policy.observe("PHONE", now: 30, prepare: unavailable))
+        XCTAssertEqual(loads, 1)
+        XCTAssertNil(policy.observe(nil, now: 31))
+        XCTAssertNil(policy.observe(nil, now: 50))
+        XCTAssertNil(policy.observe("PHONE", now: 60))
+        XCTAssertNil(policy.observe("PHONE", now: 90, prepare: unavailable))
+        XCTAssertNil(policy.observe("PHONE", now: 95))
+        XCTAssertEqual(policy.observe("PHONE", now: 125), "PHONE")
+        XCTAssertNil(policy.observe("PHONE", now: 200, prepare: unavailable))
+        XCTAssertEqual(loads, 2)
+        XCTAssertNil(policy.observe(nil, now: 210))
+        XCTAssertNil(policy.observe(nil, now: 225, prepare: unavailable))
+        XCTAssertNil(policy.observe(nil, now: 230))
+        XCTAssertEqual(policy.observe(nil, now: 245), "RECOVERED")
+    }
+}

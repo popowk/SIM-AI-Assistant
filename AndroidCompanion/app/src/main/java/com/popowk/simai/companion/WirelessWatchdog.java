@@ -24,17 +24,35 @@ final class WirelessWatchdog {
     synchronized long begin(long now, boolean idle) {
         if (due < 0) return -1;
         if (!idle) {
-            strikes = 0;
-            due = now + 20_000;
+            pause(now);
             return -1;
         }
         if (now < due) return -1;
         due = now + 120_000;
-        return generation;
+        return ++generation;
     }
 
-    synchronized Action finish(long ticket, long now, boolean ok, boolean idle) {
-        if (ticket < 0 || generation != ticket || !idle) return Action.NONE;
+    private void pause(long now) {
+        generation++;
+        strikes = 0;
+        due = now + 20_000;
+    }
+
+    synchronized Action finish(long ticket, long now, boolean ok, boolean idle, boolean clientsBusy) {
+        if (ticket < 0 || generation != ticket) return Action.NONE;
+        generation++;
+        // Calls and updates invalidate the entire sequence, including a
+        // failure observed just before the interrupted ping.
+        if (!idle) {
+            pause(now);
+            return Action.NONE;
+        }
+        if (!ok && clientsBusy) {
+            // No rebind actually happened. Check again after the worker drains.
+            strikes = 0;
+            due = now + 5_000;
+            return Action.NONE;
+        }
         if (!ok) {
             if (++strikes < 2) {
                 due = now + 5_000;
