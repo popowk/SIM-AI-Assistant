@@ -1,0 +1,98 @@
+name: Merge tested beta changes
+
+on:
+  workflow_run:
+    workflows: ["macOS Build and Release"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.actor.login == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      # Only use metadata from GitHub. Never check out or execute a PR with this token.
+      - name: Verify the tested revision, squash and start the beta build
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import base64, json, os, plistlib, subprocess, time
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          owner = repo.split("/")[0]
+          with open(os.environ["GITHUB_EVENT_PATH"]) as f:
+              run = json.load(f)["workflow_run"]
+
+          def api(path, *args):
+              raw = subprocess.check_output(["gh", "api", f"repos/{repo}/{path}", *args])
+              return json.loads(raw) if raw else None
+
+          def skip(reason):
+              print(f"Skipping automatic merge: {reason}")
+              raise SystemExit(0)
+
+          workflow = "actions/workflows/build-macos.yml"
+          if run["workflow_id"] != api(workflow)["id"] or len(run["pull_requests"]) != 1:
+              skip("no unique build and pull request")
+          tested = run["pull_requests"][0]
+          number = tested["number"]
+          sha = run["head_sha"]
+          # Keep PRs already open when automation was enabled under manual control.
+          if number <= 153 or tested["base"]["ref"] != "main" or tested["head"]["sha"] != sha:
+              skip("out of scope or superseded")
+
+          path = f"pulls/{number}"
+          for attempt in range(4):
+              pr = api(path)
+              if pr["mergeable"] is not None:
+                  break
+              time.sleep(2)
+          if (pr["state"] != "open" or pr["draft"] or pr["user"]["login"] != owner or
+              (pr["head"]["repo"] or {}).get("full_name") != repo or pr["head"]["sha"] != sha or
+              pr["base"]["ref"] != "main" or pr["base"]["sha"] != tested["base"]["sha"] or
+              pr["mergeable"] is not True or pr["mergeable_state"] != "clean"):
+              skip("PR is not current, trusted and ready")
+
+          files = api(f"{path}/files?per_page=100", "--paginate", "--slurp")
+          changes = [item for page in files for item in page]
+          if len(changes) != pr["changed_files"] or any(
+              name == "Resources/StableBuild.txt" or name.startswith(".github/workflows/")
+              for item in changes for name in (item["filename"], item.get("previous_filename", ""))
+          ):
+              skip("manual review required for workflow or stable release changes")
+
+          def resource(name):
+              return base64.b64decode(api(f"contents/Resources/{name}?ref={sha}")["content"])
+
+          if int(plistlib.loads(resource("Info.plist"))["CFBundleVersion"]) <= int(resource("StableBuild.txt")):
+              skip("not a beta build")
+          if api("git/ref/heads/main")["object"]["sha"] != tested["base"]["sha"]:
+              skip("main advanced while checking the PR")
+          result = api(f"{path}/merge", "-X", "PUT", "-f", "merge_method=squash", "-f", f"sha={sha}")
+          if not result["merged"]:
+              raise SystemExit("GitHub did not merge the tested revision")
+
+          # GITHUB_TOKEN merges do not start the usual push workflow.
+          for attempt in range(3):
+              if api("git/ref/heads/main")["object"]["sha"] != result["sha"]:
+                  print("A newer main build supersedes this one.")
+                  break
+              try:
+                  api(f"{workflow}/dispatches", "-X", "POST", "-f", "ref=main", "-f", "inputs[beta_only]=true")
+                  print(f"Merged PR #{number} and requested the beta build for {result['sha']}.")
+                  break
+              except subprocess.CalledProcessError:
+                  if attempt == 2:
+                      raise
+                  time.sleep(5)
