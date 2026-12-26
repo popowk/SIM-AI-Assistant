@@ -50,8 +50,13 @@ public final class CallMonitorService extends Service {
     private final Runnable diagnosticTick = new Runnable() {
         @Override public void run() {
             recordPower("SERVICE_HEARTBEAT");
-            if (running && "IDLE".equals(lastState))
+            if (running && "IDLE".equals(lastState)) {
+                if (getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(KEEP_AWAKE, true)
+                        && (lock == null || !lock.isHeld() || wifiLock == null || !wifiLock.isHeld())) {
+                    applyKeepAwakeSetting();
+                }
                 ShizukuTelephonyBridge.recoverUpgradePermissions(CallMonitorService.this);
+            }
             wakeHandler.postDelayed(this, 30_000);
         }
     };

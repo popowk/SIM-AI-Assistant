@@ -5,6 +5,12 @@ public struct WirelessRecovery: Sendable {
     private var firstFailure: TimeInterval?
     private var lastReason = ""
     private var lastStage = ""
+    private var tryService = false
+
+    public func useService(available: Bool, at now: TimeInterval) -> Bool {
+        available && tryService && canProbe(at: now)
+    }
+
     private var authRetryAt: TimeInterval = 0
 
     public init() {}
@@ -12,7 +18,11 @@ public struct WirelessRecovery: Sendable {
     public func canProbe(at now: TimeInterval) -> Bool { now >= authRetryAt }
 
     public mutating func failed(at now: TimeInterval, reason: String, stage: String,
-                                rejectedUntil: TimeInterval? = nil) {
+                                rejectedUntil: TimeInterval? = nil, usedService: Bool = false) {
+        // Probe discovery only for a transport failure. A rejection or invalid
+        // snapshot is not authority to change trust or repeat a command.
+        tryService = !usedService && rejectedUntil == nil &&
+            ["timedOut", "networkUnavailable", "tlsHandshakeFailed"].contains(reason)
         if firstFailure == nil { firstFailure = now }
         lastReason = reason
         lastStage = stage

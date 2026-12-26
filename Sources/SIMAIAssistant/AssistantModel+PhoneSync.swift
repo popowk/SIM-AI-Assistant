@@ -147,10 +147,11 @@ extension AssistantModel {
     /// Existing phone-event decoder is shared by HTTP and shell-file paths,
     /// so there is exactly one state cursor across transport switches.
     @discardableResult
-    func applyBridgeSnapshot(_ snapshot: PhoneBridgeSnapshot, source: String) -> Bool {
+    func applyBridgeSnapshot(_ snapshot: PhoneBridgeSnapshot, source: String, service: NWEndpoint? = nil) -> Bool {
         guard bridgeCursor.accepts(snapshot),
               snapshot.isFresh(referenceMilliseconds: Int64(Date().timeIntervalSince1970 * 1000),
                                maxAgeMilliseconds: 20_000, maxFutureSkewMilliseconds: 5_000) else { return false }
+        if source == "WIFI_DIRECT" { verifiedWiFiService = service }
         consecutivePollFailures = 0
         let priorSession = bridgeCursor.session
         let priorSequence = bridgeCursor.lastSequence
@@ -309,7 +310,7 @@ extension AssistantModel {
         }
         if source == "WIFI_DIRECT" {
             networkRecoverySignal.clearPending()
-            if UserDefaults.standard.string(forKey: "simai_companion_wifi_host") != wifiHost {
+            if service == nil && UserDefaults.standard.string(forKey: "simai_companion_wifi_host") != wifiHost {
                 UserDefaults.standard.set(wifiHost, forKey: "simai_companion_wifi_host")
             }
             if !wifiDirectActive {
@@ -436,7 +437,13 @@ extension AssistantModel {
         let since = bridgeCursor.lastSequence
 
         if useShizukuWiFi {
-            guard let transport = shizukuTransport else {
+            let hint = consecutivePollFailures > 0
+                ? wifiCredentials.flatMap { wifiDiscovery.service(host: wifiHost, trustedPin: $0.pin) }
+                : nil
+            let tryService = wirelessRecovery.useService(available: hint != nil, at: ProcessInfo.processInfo.systemUptime)
+            let service = verifiedWiFiService ?? (tryService ? hint : nil)
+            let route = service == nil ? "IPV4" : "BONJOUR"
+            guard let transport = ShizukuWiFiTransport(host: wifiHost, credentials: wifiCredentials, service: service) else {
                 bridgeBusy = false
                 if wifiDirectActive { wifiDirectActive = false }
                 if shizukuAudioReady { shizukuAudioReady = false }
@@ -465,7 +472,7 @@ extension AssistantModel {
                     let failures = self.consecutivePollFailures
                     let sessionChanged = self.bridgeCursor.session != snapshot.session
                     guard UUID(uuidString: snapshot.session) != nil,
-                          self.applyBridgeSnapshot(snapshot, source: "WIFI_DIRECT") else {
+                          self.applyBridgeSnapshot(snapshot, source: "WIFI_DIRECT", service: service) else {
                         throw URLError(.badServerResponse)
                     }
                     self.bridgeBusy = false
@@ -474,6 +481,7 @@ extension AssistantModel {
                         fields["failedAttempts"] = String(failures)
                         fields["newSession"] = String(sessionChanged)
                         fields["transport"] = "WIFI_DIRECT"
+                        fields["route"] = route
                         self.log(.info, .call, "无线电话状态同步已恢复", details: fields)
                     }
                 } catch {
@@ -496,8 +504,9 @@ extension AssistantModel {
                     self.bridgeRetryAfter = BridgeRetryPolicy.nextWirelessPoll(start: started, now: now,
                         failures: self.consecutivePollFailures, rejected: rejected)
                     let reason = rejected ? "WIFI_AUTH_REJECTED" : (failure?.rawValue ?? "HTTP_OR_SNAPSHOT")
+                    self.verifiedWiFiService = nil
                     self.wirelessRecovery.failed(at: now, reason: reason, stage: stage,
-                        rejectedUntil: rejected ? self.bridgeRetryAfter : nil)
+                        rejectedUntil: rejected ? self.bridgeRetryAfter : nil, usedService: service != nil)
                     let status = rejected ? "手机拒绝无线认证，请重新配对" :
                         "正在重连 · " + (failure?.errorDescription ?? "无线状态同步失败，请检查手机服务")
                     if rejected {
@@ -510,6 +519,7 @@ extension AssistantModel {
                         self.consecutivePollFailures % 15 == 0 || (rejected && self.connectionTransport != "DISCONNECTED") {
                         let fields = self.wirelessRecovery.diagnosticFields(at: now)
                         self.log(.warn, .call, "Shizuku Wi-Fi 状态连接失败", details: [
+                            "route": route, "matchingService": String(service != nil || self.wifiDiscovery.service(host: self.wifiHost, trustedPin: transport.credentials.pin) != nil),
                             "diagnosis": reason, "stage": stage, "failedAttempts": String(self.consecutivePollFailures),
                             "elapsedMs": String(Int(max(0, now - started) * 1000)),
                             "sinceFirstFailureMs": fields["sinceFirstFailureMs"] ?? "0"])
@@ -680,6 +690,12 @@ extension AssistantModel {
         guard !wifiDirectActive else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard wirelessRecovery.canProbe(at: now) else { return }
+        // Give the service endpoint one attempt before rotating a failed IP
+        // or discarding the live Bonjour result during a scanner refresh.
+        if consecutivePollFailures > 0, let credentials = wifiCredentials, !wifiHost.isEmpty,
+           wirelessRecovery.useService(available: wifiDiscovery.service(host: wifiHost, trustedPin: credentials.pin) != nil, at: now) {
+            return
+        }
         if let credentials = wifiCredentials, now >= nextWiFiDiscoveryAttempt,
            let ip = WiFiDiscoveryCandidate.nextHost(trustedPin: credentials.pin, current: wifiHost,
                 failed: consecutivePollFailures >= 1 || networkRestored, candidates: wifiDiscovery.candidates,

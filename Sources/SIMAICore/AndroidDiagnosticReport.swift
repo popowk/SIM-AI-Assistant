@@ -20,7 +20,7 @@ public struct AndroidDiagnosticEntry: Codable, Equatable, Sendable {
             "ACTIVITY_CREATE", "ACTIVITY_RESUME", "ACTIVITY_PAUSE", "USER_STOP_MONITOR",
             "PHONE_BROADCAST", "BROADCAST_WAKE_REQUESTED", "BROADCAST_WAKE_DENIED",
             "BRIDGE_STARTED", "ANSWER_RESULT", "SNAPSHOT_HEARTBEAT", "SNAPSHOT_WRITE_FAILED",
-            "WIFI_TLS_ACCEPT_RETRY", "WIFI_TLS_CAPACITY", "WIFI_STATUS_REPLY_GAP",
+            "WIFI_LISTENER_CHECK", "WIFI_TLS_ACCEPT_RETRY", "WIFI_TLS_CAPACITY", "WIFI_STATUS_REPLY_GAP",
             "WIFI_TLS_STATUS", "WIFI_TLS_SELF_TEST", "WIFI_TLS_SELF_TEST_SERVER_FAILURE", "WIFI_TLS_START_FAILURE", "WIFI_TLS_CLIENT_FAILURE",
             "WIFI_AUTH_REJECTED", "WIFI_ANSWER_RESULT", "SHIZUKU_AUDIO_PROBE", "SHIZUKU_AUDIO_BIND", "SHIZUKU_AUDIO_BIND_FAILURE", "SHIZUKU_AUDIO_UNBIND_FAILURE",
             "WIRELESS_WORKER_FAILED", "USB_BRIDGE_LISTENING", "USB_BRIDGE_RETRY",
@@ -38,6 +38,8 @@ public struct AndroidDiagnosticEntry: Codable, Equatable, Sendable {
                   entry.wallMs > 0, entry.elapsedMs >= 0, entry.uptimeMs >= 0,
                   entry.elapsedMs >= entry.uptimeMs, allowed.contains(entry.event),
                   entry.detail.utf8.count <= 400 else { return nil }
+            if entry.event == "WIFI_LISTENER_CHECK",
+               !["stage=LOCAL_OK", "stage=NO_LAN", "stage=RETRY", "stage=REBIND"].contains(entry.detail) { return nil }
             if entry.event == "WIFI_STATUS_REPLY_GAP" {
                 guard entry.detail.hasPrefix("waitedMs="), let gap = Int64(entry.detail.dropFirst(9)),
                       gap >= 15_000, gap <= entry.elapsedMs else { return nil }

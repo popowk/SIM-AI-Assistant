@@ -21,6 +21,8 @@ final class SecurePhoneBridge {
     private static final String BOOTSTRAP = "wifi-trust-private";
     private volatile String serverPin = "";
     private volatile String stage = "WAITING";
+    private final WirelessWatchdog watchdog = new WirelessWatchdog();
+    private volatile SSLContext probeContext;
     private long nextStatusLog;
     private String lastSampledStage = "";
     private final WirelessStatusLogPolicy statusLogPolicy = new WirelessStatusLogPolicy();
@@ -120,7 +122,7 @@ final class SecurePhoneBridge {
 
     // Prove the phone's own provider can present the exact certificate and
     // complete a real TLS handshake before announcing the LAN endpoint.
-    private void selfTest(SSLContext serverContext, Certificate expected) throws Exception {
+    private SSLContext selfTest(SSLContext serverContext, Certificate expected) throws Exception {
         final byte[] pin = MessageDigest.getInstance("SHA-256").digest(expected.getEncoded());
         SSLContext clientContext = SSLContext.getInstance("TLS");
         clientContext.init(null, new TrustManager[]{new X509TrustManager() {
@@ -169,6 +171,66 @@ final class SecurePhoneBridge {
                 if (!serverTest.get(5, TimeUnit.SECONDS)) throw new SSLException("SELFTEST_FAILED");
             } finally { serverTest.cancel(true); }
         }
+        return clientContext;
+    }
+
+    void statusDelivered() {
+        watchdog.replied(android.os.SystemClock.elapsedRealtime());
+    }
+
+    // Exercise the actual bound port, pinned TLS, request worker and authenticated
+    // ping. Never run under the bridge monitor or count the probe as a Mac reply.
+    private boolean localPing(SSLContext tls) {
+        String token = prefs(context).getString("token", "");
+        if (token == null || !token.matches("[a-f0-9]{64}")) return false;
+        try (SSLSocket socket = (SSLSocket) tls.getSocketFactory().createSocket()) {
+            socket.setEnabledProtocols(new String[]{"TLSv1.2", "TLSv1.3"});
+            socket.connect(new java.net.InetSocketAddress("127.0.0.1", PORT), 1000);
+            socket.setSoTimeout(1500);
+            socket.startHandshake();
+            String request = "GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nX-SIMAI-Token: " +
+                    token + "\r\nConnection: close\r\n\r\n";
+            socket.getOutputStream().write(request.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            InputStream input = socket.getInputStream();
+            for (byte expected : "HTTP/1.1 200 ".getBytes(java.nio.charset.StandardCharsets.US_ASCII)) {
+                if (input.read() != expected) return false;
+            }
+            return true;
+        } catch (IOException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    /** True requests a fresh discovery announcement on the wireless worker. */
+    boolean checkSilentListener(java.util.function.BooleanSupplier idle) {
+        SSLServerSocket listener = server;
+        SSLContext tls = probeContext;
+        if (listener == null || tls == null) return false;
+        long ticket = watchdog.begin(android.os.SystemClock.elapsedRealtime(),
+                idle.getAsBoolean() && !audioRelayActive.get());
+        if (ticket < 0) return false;
+        boolean ok = localPing(tls);
+        synchronized (this) {
+            if (server != listener || !enabled()) return false;
+            WirelessWatchdog.Action action = watchdog.finish(ticket, android.os.SystemClock.elapsedRealtime(),
+                    ok, idle.getAsBoolean() && !audioRelayActive.get());
+            if (action == WirelessWatchdog.Action.REFRESH) {
+                String stage = NsdHelper.getWifiIpAddress(context) == null ? "NO_LAN" : "LOCAL_OK";
+                AndroidDiagnostics.event(context, "WIFI_LISTENER_CHECK", "stage=" + stage);
+                return true;
+            }
+            if (action == WirelessWatchdog.Action.RETRY) {
+                AndroidDiagnostics.event(context, "WIFI_LISTENER_CHECK", "stage=RETRY");
+            }
+            if (action != WirelessWatchdog.Action.REBIND || !clients.isEmpty() ||
+                    !idle.getAsBoolean() || audioRelayActive.get()) return false;
+            AndroidDiagnostics.event(context, "WIFI_LISTENER_CHECK", "stage=REBIND");
+            stage = "RESTARTING";
+            closeListener();
+            nextStartAttempt = 0;
+            return true;
+        }
     }
 
     private static String handshakeReason(Throwable error) {
@@ -208,7 +270,7 @@ final class SecurePhoneBridge {
             stage = "KEY_MANAGER";
             SSLContext tls = identity.serverContext();
             stage = "SELF_TEST";
-            selfTest(tls, certificate);
+            probeContext = selfTest(tls, certificate);
             AndroidDiagnostics.event(context, "WIFI_TLS_SELF_TEST", "result=OK");
             stage = "TRUST";
             serverPin = prepareTrust(context, certificate);
@@ -242,7 +304,13 @@ final class SecurePhoneBridge {
                             }
                             continue;
                         }
-                        clients.add(socket);
+                        synchronized (SecurePhoneBridge.this) {
+                            if (server != listener) {
+                                try { socket.close(); } catch (IOException ignored) {}
+                                break;
+                            }
+                            clients.add(socket);
+                        }
                         try {
                             executor.execute(() -> {
                                 String phase = "HANDSHAKE";
@@ -307,12 +375,13 @@ final class SecurePhoneBridge {
     }
 
     synchronized void stop() {
+        watchdog.reset();
         closeListener();
         audio.stop();
     }
 
     private void closeListener() {
-        SSLServerSocket old = server; server = null; serverPin = "";
+        SSLServerSocket old = server; server = null; serverPin = ""; probeContext = null;
         if (old != null) try { old.close(); } catch (IOException ignored) {}
         for (Socket socket : clients) try { socket.close(); } catch (IOException ignored) {}
         clients.clear();

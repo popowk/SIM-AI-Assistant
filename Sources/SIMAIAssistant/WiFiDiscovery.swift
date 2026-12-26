@@ -7,6 +7,15 @@ import SIMAICore
 @MainActor
 final class BonjourWiFiScanner: ObservableObject {
     @Published private(set) var candidates: [WiFiDiscoveryCandidate] = []
+    // A service can resolve over a different local interface or address family
+    // even when its advertised IPv4 address is stale or unreachable.
+    private var services: [WiFiDiscoveryCandidate: NWEndpoint] = [:]
+
+    func service(host: String, trustedPin: String) -> NWEndpoint? {
+        guard let key = WiFiDiscoveryCandidate(host: host, pin: trustedPin) else { return nil }
+        return services[key]
+    }
+
     private var browser: NWBrowser?
     private var generation = UUID()
     private var lastStartedAt: TimeInterval = -.infinity
@@ -20,14 +29,23 @@ final class BonjourWiFiScanner: ObservableObject {
         generation = token
         let b = NWBrowser(for: .bonjourWithTXTRecord(type: "_simai._tcp", domain: "local."), using: NWParameters())
         b.browseResultsChangedHandler = { [weak self] results, _ in
-            let candidates = results.compactMap { result -> WiFiDiscoveryCandidate? in
+            let discovered = results.compactMap { result -> (WiFiDiscoveryCandidate, NWEndpoint)? in
                 guard case .bonjour(let txt) = result.metadata,
-                      let ip = txt.dictionary["ipv4"], let pin = txt.dictionary["pin"] else { return nil }
-                return WiFiDiscoveryCandidate(host: ip, pin: pin)
+                      let ip = txt.dictionary["ipv4"], let pin = txt.dictionary["pin"],
+                      let candidate = WiFiDiscoveryCandidate(host: ip, pin: pin) else { return nil }
+                return (candidate, result.endpoint)
             }
             Task { @MainActor [weak self] in
                 guard let self, self.generation == token else { return }
-                let updated = Array(Set(candidates)).sorted { $0.host < $1.host }
+                self.services.removeAll(keepingCapacity: true)
+                for (candidate, endpoint) in discovered {
+                    if case let .service(_, type, domain, _) = endpoint,
+                       ["_simai._tcp", "_simai._tcp."].contains(type.lowercased()),
+                       ["local", "local."].contains(domain.lowercased()) {
+                        self.services[candidate] = endpoint
+                    }
+                }
+                let updated = Array(Set(discovered.map { $0.0 })).sorted { $0.host < $1.host }
                 if self.candidates != updated { self.candidates = updated }
             }
         }
@@ -38,6 +56,7 @@ final class BonjourWiFiScanner: ObservableObject {
                 case .failed, .cancelled:
                     self.invalidate()
                 case .waiting:
+                    self.services.removeAll()
                     if !self.candidates.isEmpty { self.candidates = [] }
                 default: break
                 }
@@ -60,6 +79,7 @@ final class BonjourWiFiScanner: ObservableObject {
         generation = UUID()
         browser?.cancel()
         browser = nil
+        services.removeAll()
         if !candidates.isEmpty { candidates = [] }
     }
 

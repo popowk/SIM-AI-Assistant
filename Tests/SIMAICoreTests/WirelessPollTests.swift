@@ -62,3 +62,41 @@ extension WirelessPollTests {
         XCTAssertEqual(parsed("WIFI_TLS_ACCEPT_RETRY", "error=IOException host=127.0.0.1"), 0)
     }
 }
+
+extension WirelessPollTests {
+    func testLongOutageAlternatesMatchingBonjourAndDirectStatusProbes() {
+        var recovery = WirelessRecovery()
+        var serviceAttempts = 0
+        for failure in 0..<13_369 {
+            let now = Double(failure) * 5
+            let viaService = recovery.useService(available: true, at: now)
+            XCTAssertEqual(viaService, failure % 2 == 1)
+            XCTAssertFalse(recovery.useService(available: false, at: now))
+            if viaService { serviceAttempts += 1 }
+            recovery.failed(at: now, reason: "timedOut", stage: "CONNECT_TLS", usedService: viaService)
+        }
+        XCTAssertEqual(serviceAttempts, 6_684)
+        XCTAssertEqual(recovery.recovered(at: 77_567)["sinceFirstFailureMs"], "77567000")
+        XCTAssertFalse(recovery.useService(available: true, at: 77_568))
+    }
+
+    func testServiceProbeDoesNotOverrideIdentityOrAuthenticationErrors() {
+        var recovery = WirelessRecovery()
+        for error in ["certificateMismatch", "invalidResponse", "WIFI_AUTH_REJECTED", "HTTP_OR_SNAPSHOT"] {
+            recovery.failed(at: 2, reason: error, stage: "REQUEST")
+            XCTAssertFalse(recovery.useService(available: true, at: 100))
+        }
+        recovery.failed(at: 3, reason: "timedOut", stage: "RECEIVE")
+        XCTAssertTrue(recovery.useService(available: true, at: 4))
+        recovery.failed(at: 5, reason: "WIFI_AUTH_REJECTED", stage: "HTTP", rejectedUntil: 20)
+        XCTAssertFalse(recovery.canProbe(at: 19))
+        XCTAssertFalse(recovery.useService(available: true, at: 21))
+    }
+
+    func testWatchdogExportAllowsOnlyKnownActions() {
+        for stage in ["LOCAL_OK", "NO_LAN", "RETRY", "REBIND", "PRIVATE"] {
+            let line = #"{"wallMs":1000000,"elapsedMs":50000,"uptimeMs":49000,"event":"WIFI_LISTENER_CHECK","detail":"stage=\#(stage)"}"#
+            XCTAssertEqual(AndroidDiagnosticEntry.parse(line).count, stage == "PRIVATE" ? 0 : 1)
+        }
+    }
+}

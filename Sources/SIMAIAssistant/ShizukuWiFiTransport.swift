@@ -75,12 +75,14 @@ struct WiFiStatusFailure: Error {
 
 struct ShizukuWiFiTransport: Sendable {
     let host: String
+    let endpoint: NWEndpoint
     let credentials: ShizukuWiFiCredentials
     static let port: UInt16 = 18766
-    init?(host: String, credentials: ShizukuWiFiCredentials?) {
+    init?(host: String, credentials: ShizukuWiFiCredentials?, service: NWEndpoint? = nil) {
         let ip = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard BridgeRetryPolicy.validWirelessEndpoint(ip + ":18766"), let credentials else { return nil }
         self.host = ip; self.credentials = credentials
+        self.endpoint = service ?? .hostPort(host: NWEndpoint.Host(ip), port: NWEndpoint.Port(rawValue: Self.port)!)
     }
 
     func request(_ path: String, method: String = "GET", session: String = "", sequence: Int = 0, manualAnswer: Bool = false, jsonBody: Data? = nil) async throws -> (Int, Data) {
@@ -105,7 +107,7 @@ struct ShizukuWiFiTransport: Sendable {
         let bytes = requestBytes
         let statusRead = method == "GET" && path.hasPrefix("/events?since=")
         return try await Task.detached(priority: .userInitiated) {
-            try ShizukuTLSRelay.controlRequest(host: host, credentials: credentials, request: bytes, statusRead: statusRead)
+            try ShizukuTLSRelay.controlRequest(endpoint: endpoint, credentials: credentials, request: bytes, statusRead: statusRead)
         }.value
     }
 
@@ -168,7 +170,7 @@ struct ShizukuWiFiTransport: Sendable {
         do {
             uploadStarted = true
             let (status, data) = try await Task.detached(priority: .userInitiated) {
-                try ShizukuTLSRelay.uploadFile(host: self.host, credentials: self.credentials,
+                try ShizukuTLSRelay.uploadFile(endpoint: self.endpoint, credentials: self.credentials,
                                                header: Data(header.utf8), fileURL: url,
                                                expectedSize: size)
             }.value
@@ -307,7 +309,7 @@ struct ShizukuWiFiTransport: Sendable {
 
     func openAudio(session: String, sequence: Int) -> (Int32, [UInt8])? {
         guard UUID(uuidString: session) != nil, sequence > 0 else { return nil }
-        guard let fd = ShizukuTLSRelay.connect(host: host, credentials: credentials) else { return nil }
+        guard let fd = ShizukuTLSRelay.connect(endpoint: endpoint, credentials: credentials) else { return nil }
         let header = "POST /audio/open HTTP/1.1\r\nHost: \(host):\(Self.port)\r\nX-SIMAI-Token: \(credentials.token)\r\nX-SIMAI-Expected-Session: \(session)\r\nX-SIMAI-Expected-Sequence: \(sequence)\r\nX-SIMAI-Audio-Protocol: 2\r\nX-SIMAI-Audio-Uplink-Ack: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         return (fd, Array(header.utf8))
     }
@@ -325,7 +327,7 @@ private final class ShizukuTLSRelay {
         self.connection = connection; self.fd = fd
     }
 
-    private static func openConnection(host: String, credentials: ShizukuWiFiCredentials, deadline: DispatchTime? = nil) throws -> NWConnection {
+    private static func openConnection(endpoint: NWEndpoint, credentials: ShizukuWiFiCredentials, deadline: DispatchTime? = nil) throws -> NWConnection {
         let queue = DispatchQueue(label: "simai.shizuku.tls")
         let tls = NWProtocolTLS.Options()
         let pinRejected = RelayResult()
@@ -338,7 +340,7 @@ private final class ShizukuTLSRelay {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         let parameters = NWParameters(tls: tls, tcp: tcp)
-        let connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: ShizukuWiFiTransport.port)!, using: parameters)
+        let connection = NWConnection(to: endpoint, using: parameters)
         let signal = DispatchSemaphore(value: 0)
         let connected = RelayResult()
         let tlsFailure = RelayResult()
@@ -365,12 +367,12 @@ private final class ShizukuTLSRelay {
         return connection
     }
 
-    static func controlRequest(host: String, credentials: ShizukuWiFiCredentials, request: Data,
+    static func controlRequest(endpoint: NWEndpoint, credentials: ShizukuWiFiCredentials, request: Data,
                                statusRead: Bool) throws -> (Int, Data) {
         let deadline: DispatchTime? = statusRead ? .now() + BridgeRetryPolicy.statusTimeout : nil
         var stage = "CONNECT_TLS"
         do {
-            let connection = try openConnection(host: host, credentials: credentials, deadline: deadline)
+            let connection = try openConnection(endpoint: endpoint, credentials: credentials, deadline: deadline)
             defer { connection.cancel() }
             stage = "SEND"
             try sendData(request, over: connection, timeout: 6, deadline: deadline)
@@ -383,9 +385,9 @@ private final class ShizukuTLSRelay {
 
     /// Stream the APK in bounded chunks so an 80 MB package is never copied
     /// into one large in-memory HTTP request.
-    static func uploadFile(host: String, credentials: ShizukuWiFiCredentials,
+    static func uploadFile(endpoint: NWEndpoint, credentials: ShizukuWiFiCredentials,
                            header: Data, fileURL: URL, expectedSize: Int64) throws -> (Int, Data) {
-        let connection = try openConnection(host: host, credentials: credentials)
+        let connection = try openConnection(endpoint: endpoint, credentials: credentials)
         defer { connection.cancel() }
         try sendData(header, over: connection, timeout: 10)
         let handle = try FileHandle(forReadingFrom: fileURL)
@@ -464,8 +466,8 @@ private final class ShizukuTLSRelay {
         throw WiFiControlError.invalidResponse
     }
 
-    static func connect(host: String, credentials: ShizukuWiFiCredentials) -> Int32? {
-        guard let connection = try? openConnection(host: host, credentials: credentials) else { return nil }
+    static func connect(endpoint: NWEndpoint, credentials: ShizukuWiFiCredentials) -> Int32? {
+        guard let connection = try? openConnection(endpoint: endpoint, credentials: credentials) else { return nil }
         var sockets: [Int32] = [-1, -1]
         guard sockets.withUnsafeMutableBufferPointer({ Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, $0.baseAddress!) }) == 0 else {
             connection.cancel(); return nil
