@@ -114,6 +114,8 @@ extension AssistantModel {
             pollLiveBridge()
         } else {
             closeLiveBridge()
+            wirelessRecovery = WirelessRecovery()
+            consecutivePollFailures = 0
             wifiDirectActive = false
             shizukuAudioReady = false
             isShizukuReady = false
@@ -124,6 +126,7 @@ extension AssistantModel {
     }
 
     func closeLiveBridge() {
+        verifiedWiFiService = nil
         phoneSIMCards = []
         confirmedSIMSlot = nil
         simRoutingSupported = false

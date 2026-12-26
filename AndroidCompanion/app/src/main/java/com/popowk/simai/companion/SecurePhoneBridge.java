@@ -21,11 +21,15 @@ final class SecurePhoneBridge {
     private static final String BOOTSTRAP = "wifi-trust-private";
     private volatile String serverPin = "";
     private volatile String stage = "WAITING";
+    private final WirelessWatchdog watchdog = new WirelessWatchdog();
+    private volatile SSLContext probeContext;
     private long nextStatusLog;
     private String lastSampledStage = "";
     private final WirelessStatusLogPolicy statusLogPolicy = new WirelessStatusLogPolicy();
     private long nextHandshakeLog;
+    private long nextCapacityLog;
     private long nextStartAttempt;
+    private long nextQuickRebind;
     interface Handler { void handle(Socket socket) throws Exception; }
     private final Context context;
     private final Handler handler;
@@ -118,7 +122,7 @@ final class SecurePhoneBridge {
 
     // Prove the phone's own provider can present the exact certificate and
     // complete a real TLS handshake before announcing the LAN endpoint.
-    private void selfTest(SSLContext serverContext, Certificate expected) throws Exception {
+    private SSLContext selfTest(SSLContext serverContext, Certificate expected) throws Exception {
         final byte[] pin = MessageDigest.getInstance("SHA-256").digest(expected.getEncoded());
         SSLContext clientContext = SSLContext.getInstance("TLS");
         clientContext.init(null, new TrustManager[]{new X509TrustManager() {
@@ -167,6 +171,65 @@ final class SecurePhoneBridge {
                 if (!serverTest.get(5, TimeUnit.SECONDS)) throw new SSLException("SELFTEST_FAILED");
             } finally { serverTest.cancel(true); }
         }
+        return clientContext;
+    }
+
+    void statusDelivered() {
+        watchdog.replied(android.os.SystemClock.elapsedRealtime());
+    }
+
+    // Exercise the actual bound port, pinned TLS, request worker and authenticated
+    // ping. Never run under the bridge monitor or count the probe as a Mac reply.
+    private boolean localPing(SSLContext tls) {
+        String token = prefs(context).getString("token", "");
+        if (token == null || !token.matches("[a-f0-9]{64}")) return false;
+        try (SSLSocket socket = (SSLSocket) tls.getSocketFactory().createSocket()) {
+            socket.setEnabledProtocols(new String[]{"TLSv1.2", "TLSv1.3"});
+            socket.connect(new java.net.InetSocketAddress("127.0.0.1", PORT), 1000);
+            socket.setSoTimeout(1500);
+            socket.startHandshake();
+            String request = "GET /ping HTTP/1.1\r\nHost: 127.0.0.1\r\nX-SIMAI-Token: " +
+                    token + "\r\nConnection: close\r\n\r\n";
+            socket.getOutputStream().write(request.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            InputStream input = socket.getInputStream();
+            for (byte expected : "HTTP/1.1 200 ".getBytes(java.nio.charset.StandardCharsets.US_ASCII)) {
+                if (input.read() != expected) return false;
+            }
+            return true;
+        } catch (IOException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    /** True requests a fresh discovery announcement on the wireless worker. */
+    boolean checkSilentListener(java.util.function.BooleanSupplier idle) {
+        SSLServerSocket listener = server;
+        SSLContext tls = probeContext;
+        if (listener == null || tls == null) return false;
+        long ticket = watchdog.begin(android.os.SystemClock.elapsedRealtime(),
+                idle.getAsBoolean() && !audioRelayActive.get());
+        if (ticket < 0) return false;
+        boolean ok = localPing(tls);
+        synchronized (this) {
+            if (server != listener || !enabled()) return false;
+            WirelessWatchdog.Action action = watchdog.finish(ticket, android.os.SystemClock.elapsedRealtime(),
+                    ok, idle.getAsBoolean() && !audioRelayActive.get(), !clients.isEmpty());
+            if (action == WirelessWatchdog.Action.REFRESH) {
+                String stage = NsdHelper.getWifiIpAddress(context) == null ? "NO_LAN" : "LOCAL_OK";
+                AndroidDiagnostics.event(context, "WIFI_LISTENER_CHECK", "stage=" + stage);
+                return true;
+            }
+            if (action == WirelessWatchdog.Action.RETRY) {
+                AndroidDiagnostics.event(context, "WIFI_LISTENER_CHECK", "stage=RETRY");
+            }
+            if (action != WirelessWatchdog.Action.REBIND) return false;
+            AndroidDiagnostics.event(context, "WIFI_LISTENER_CHECK", "stage=REBIND");
+            stage = "RESTARTING";
+            retireListener(false);
+            nextStartAttempt = 0;
+            return true;
+        }
     }
 
     private static String handshakeReason(Throwable error) {
@@ -189,13 +252,12 @@ final class SecurePhoneBridge {
     synchronized void reconcile() {
         if (!enabled()) {
             stage = isEnabled(context) ? "WAIT_SHIZUKU" : "DISABLED";
-            if (server != null) stop();
-            else audio.stop();
+            stop();
             reportStatus(); return;
         }
         audio.reconcile(true);
         if (server != null && !server.isClosed()) { reportStatus(); return; }
-        if (server != null) stop();
+        if (server != null) retireListener(false);
         long now = android.os.SystemClock.elapsedRealtime();
         if (now < nextStartAttempt) { reportStatus(); return; }
         nextStartAttempt = now + 10000;
@@ -206,18 +268,22 @@ final class SecurePhoneBridge {
             stage = "KEY_MANAGER";
             SSLContext tls = identity.serverContext();
             stage = "SELF_TEST";
-            selfTest(tls, certificate);
+            probeContext = selfTest(tls, certificate);
             AndroidDiagnostics.event(context, "WIFI_TLS_SELF_TEST", "result=OK");
             stage = "TRUST";
             serverPin = prepareTrust(context, certificate);
             stage = "BIND";
             SSLServerSocket listener = (SSLServerSocket) tls.getServerSocketFactory().createServerSocket(PORT, 8);
+            // Own the descriptor before configuring it so a partial setup can be closed.
+            server = listener;
             listener.setEnabledProtocols(new String[]{"TLSv1.2", "TLSv1.3"});
             listener.setNeedClientAuth(false);
-            ThreadPoolExecutor executor = TlsListenerPolicy.clients(job -> {
-                Thread t = new Thread(job, "SIMAI-TLS-Client"); t.setDaemon(true); return t;
-            });
-            pool = executor; server = listener;
+            if (pool == null) {
+                pool = TlsListenerPolicy.clients(job -> {
+                    Thread t = new Thread(job, "SIMAI-TLS-Client"); t.setDaemon(true); return t;
+                });
+            }
+            ThreadPoolExecutor executor = pool;
             stage = "LISTENING"; nextStatusLog = 0; reportStatus();
             Thread accept = new Thread(() -> {
                 int failures = 0;
@@ -240,12 +306,20 @@ final class SecurePhoneBridge {
                             }
                             continue;
                         }
-                        clients.add(socket);
+                        synchronized (SecurePhoneBridge.this) {
+                            if (server != listener) {
+                                try { socket.close(); } catch (IOException ignored) {}
+                                break;
+                            }
+                            clients.add(socket);
+                        }
                         try {
                             executor.execute(() -> {
+                                String phase = "HANDSHAKE";
                                 try (SSLSocket client = socket) {
                                     client.setSoTimeout(5000); client.setTcpNoDelay(true);
                                     client.startHandshake();
+                                    phase = "REQUEST";
                                     if (enabled() && server == listener) handler.handle(client);
                                 } catch (Exception failure) {
                                     long failedAt = android.os.SystemClock.elapsedRealtime();
@@ -253,7 +327,7 @@ final class SecurePhoneBridge {
                                         if (failedAt >= nextHandshakeLog) {
                                             nextHandshakeLog = failedAt + 5000;
                                             AndroidDiagnostics.event(context, "WIFI_TLS_CLIENT_FAILURE",
-                                                "error=" + failure.getClass().getSimpleName() +
+                                                "stage=" + phase + " error=" + failure.getClass().getSimpleName() +
                                                 " tlsReason=" + handshakeReason(failure));
                                         }
                                     }
@@ -262,6 +336,11 @@ final class SecurePhoneBridge {
                         } catch (RejectedExecutionException rejected) {
                             clients.remove(socket);
                             try { socket.close(); } catch (IOException ignored) {}
+                            long nowFull = android.os.SystemClock.elapsedRealtime();
+                            if (server == listener && nowFull >= nextCapacityLog) {
+                                nextCapacityLog = nowFull + 30_000;
+                                AndroidDiagnostics.event(context, "WIFI_TLS_CAPACITY", "stage=BUSY");
+                            }
                         }
                     }
                 } finally {
@@ -270,8 +349,15 @@ final class SecurePhoneBridge {
                     synchronized (SecurePhoneBridge.this) {
                         if (server == listener) {
                             stage = "ACCEPT_STOPPED";
-                            closeListener();
-                            if (!enabled()) audio.stop();
+                            // A previously healthy socket can be rebound by the next health tick.
+                            // Failed starts still use the normal ten-second backoff.
+                            long stoppedAt = android.os.SystemClock.elapsedRealtime();
+                            if (failures > 0 && enabled() && stoppedAt >= nextQuickRebind) {
+                                nextStartAttempt = 0;
+                                nextQuickRebind = stoppedAt + 10_000;
+                            }
+                            if (enabled()) retireListener(false);
+                            else stop();
                             nextStatusLog = 0; reportStatus();
                         }
                     }
@@ -284,24 +370,22 @@ final class SecurePhoneBridge {
                 "stage=" + failedStage + " error=" + failed.getClass().getSimpleName() +
                 " tlsReason=" + handshakeReason(failed));
             // TLS failure must not stop a healthy independent Shizuku audio service.
-            closeListener();
+            retireListener(false);
             stage = failedStage + "_" + failed.getClass().getSimpleName();
             reportStatus();
         }
     }
 
     synchronized void stop() {
-        closeListener();
+        watchdog.reset();
+        retireListener(true);
         audio.stop();
     }
 
-    private void closeListener() {
-        SSLServerSocket old = server; server = null; serverPin = "";
-        if (old != null) try { old.close(); } catch (IOException ignored) {}
-        for (Socket socket : clients) try { socket.close(); } catch (IOException ignored) {}
-        clients.clear();
-        ThreadPoolExecutor executor = pool; pool = null;
-        if (executor != null) executor.shutdownNow();
+    // Called under this bridge's monitor, shared with the accept/admission gate.
+    private void retireListener(boolean stopping) {
+        SSLServerSocket old = server; server = null; serverPin = ""; probeContext = null;
+        pool = TlsListenerPolicy.retire(old, pool, clients, stopping);
     }
 
     private final java.util.concurrent.atomic.AtomicBoolean audioRelayActive = new java.util.concurrent.atomic.AtomicBoolean(false);

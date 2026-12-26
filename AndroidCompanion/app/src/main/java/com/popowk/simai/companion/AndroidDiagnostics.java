@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * audio, SMS, IP, tokens, raw exceptions or other apps' logcat. */
 final class AndroidDiagnostics {
     private static final long MAX_BYTES = 64 * 1024;
+    private static IdleDiagnosticPolicy samples = new IdleDiagnosticPolicy();
     private static final AtomicBoolean initialized = new AtomicBoolean();
     private static final String TAG = "SIMAI-Diagnostics";
 
@@ -60,6 +61,7 @@ final class AndroidDiagnostics {
         boolean currentOK = !current.exists() || current.delete();
         boolean previousOK = !previous.exists() || previous.delete();
         if (!currentOK || !previousOK || current.exists() || previous.exists()) return false;
+        samples = new IdleDiagnosticPolicy();
         return context.getSharedPreferences("simai_diagnostic_meta", Context.MODE_PRIVATE)
                 .edit().putLong("clearedAt", System.currentTimeMillis()).commit();
     }
@@ -117,13 +119,20 @@ final class AndroidDiagnostics {
                    " cpuLock=" + cpuLock + " wifiLock=" + wifiLock;
         } catch (Exception error) { return "error=" + error.getClass().getSimpleName(); }
     }
+    static synchronized void wirelessReply(Context context) {
+        long gap = samples.replyGap(SystemClock.elapsedRealtime());
+        if (gap > 0) event(context, "WIFI_STATUS_REPLY_GAP", "waitedMs=" + gap);
+    }
+
     static synchronized void event(Context context, String name, String fields) {
         if (context == null || name == null || !name.matches("[A-Z_]{1,48}")) return;
         if (fields == null || fields.length() > 400 || !fields.matches("[A-Za-z0-9_.= -]*")) return;
         try {
+            long now = SystemClock.elapsedRealtime();
+            if (!samples.keep(name, fields, now)) return;
             JSONObject row = new JSONObject();
             row.put("wallMs", System.currentTimeMillis());
-            row.put("elapsedMs", SystemClock.elapsedRealtime());
+            row.put("elapsedMs", now);
             row.put("uptimeMs", SystemClock.uptimeMillis());
             row.put("event", name);
             row.put("detail", fields);

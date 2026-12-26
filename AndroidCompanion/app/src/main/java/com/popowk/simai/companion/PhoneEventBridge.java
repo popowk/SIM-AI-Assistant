@@ -201,6 +201,9 @@ final class PhoneEventBridge {
                 cachedShizukuAudioReady = secureBridge.audioReady();
                 cachedAudioStartupStage = secureBridge.audioStartupStage();
                 if (cachedWiFiListening) {
+                    if (secureBridge.checkSilentListener(this::idleForWirelessRecovery)) nsdHelper.unregister();
+                    cachedWiFiListening = secureBridge.listening();
+                    if (!active || !cachedWiFiListening) return;
                     nsdHelper.register(context, SecurePhoneBridge.PORT, secureBridge.discoveryPin());
                 } else {
                     nsdHelper.unregister();
@@ -244,6 +247,12 @@ final class PhoneEventBridge {
         worker.start();
         Log.i("SIMAICompanion", "Loopback call-state bridge listening (no phone identifiers)");
         AndroidDiagnostics.event(context, "BRIDGE_STARTED", "");
+    }
+
+    private boolean idleForWirelessRecovery() {
+        long age = System.currentTimeMillis() - lastRealPhoneStateAt;
+        return active && !apkInstallInProgress && "IDLE".equals(lastState) &&
+                "IDLE".equals(lastRealPhoneState) && age >= 0 && age < 5_000;
     }
 
     void stop() {
@@ -1021,6 +1030,10 @@ final class PhoneEventBridge {
         if (since < 0) since = 0;
         JSONObject body = snapshot(since, true);
         reply(client, 200, body.toString());
+        if (secure) {
+            secureBridge.statusDelivered();
+            AndroidDiagnostics.wirelessReply(context);
+        }
     }
 
     private static String readHeaderLine(InputStream in, int max) throws Exception {

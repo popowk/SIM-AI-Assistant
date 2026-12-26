@@ -64,6 +64,7 @@ final class AssistantModel: ObservableObject {
         didSet {
             // Bonjour addresses are hints until an authenticated status reply.
             // Clearing trust clears the saved endpoint; failed hints never overwrite it.
+            if oldValue != wifiHost { verifiedWiFiService = nil }
             if wifiHost.isEmpty { UserDefaults.standard.removeObject(forKey: "simai_companion_wifi_host") }
             if useShizukuWiFi && oldValue != wifiHost && !liveVoiceActive && !liveVoiceStarting {
                 closeLiveBridge()
@@ -84,8 +85,11 @@ final class AssistantModel: ObservableObject {
     var nextWiFiDiscoveryAttempt: TimeInterval = 0
     var wifiTrustGeneration = 0
     var wifiCredentials = ShizukuWiFiCredentials.load()
+    // Only promoted by a pinned, authenticated, fresh status read. Never save a
+    // Bonjour service as an IP address or retry a command on another route.
+    var verifiedWiFiService: NWEndpoint?
     var shizukuTransport: ShizukuWiFiTransport? {
-        ShizukuWiFiTransport(host: wifiHost, credentials: wifiCredentials)
+        ShizukuWiFiTransport(host: wifiHost, credentials: wifiCredentials, service: verifiedWiFiService)
     }
     var phoneAudioTransportReady: Bool {
         PhoneTransportReadiness.ready(wifi: useShizukuWiFi, adbAuthorized: adbWasAuthorized, authenticatedWiFi: wifiDirectActive, shizukuAuthorized: isShizukuReady, shizukuAudioReady: shizukuAudioReady)
@@ -102,6 +106,8 @@ final class AssistantModel: ObservableObject {
         resetBridgeRetry()
         adbScanGeneration += 1; adbChecking = false
         useShizukuWiFi = wifi
+        verifiedWiFiService = nil
+        wirelessRecovery = WirelessRecovery()
         apkInstallStatus = ""
         wifiTrustGeneration += 1
         nextUSBTrustAttempt = .distantPast
@@ -120,6 +126,8 @@ final class AssistantModel: ObservableObject {
             return
         }
         wifiCredentials = nil
+        verifiedWiFiService = nil
+        wirelessRecovery = WirelessRecovery()
         wifiTrustGeneration += 1
         closeLiveBridge(); bridgeCursor = PhoneBridgeCursor()
         wifiDirectActive = false; shizukuAudioReady = false; isShizukuReady = false
@@ -228,6 +236,7 @@ final class AssistantModel: ObservableObject {
     @Published var shizukuLaunching = false
     @Published var shizukuStatusMessage = ""
     let wifiDiscovery = BonjourWiFiScanner()
+    var wirelessRecovery = WirelessRecovery()
     var consecutivePollFailures: Int = 0
     let maxPollFailuresBeforeDisconnect: Int = 3
 
