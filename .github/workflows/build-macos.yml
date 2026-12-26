@@ -5,7 +5,13 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+    inputs:
+      beta_only:
+        description: Restrict this dispatch to the test channel
+        type: boolean
+        default: false
 
 # Only the newest main build should publish the easy-download test release.
 concurrency:
@@ -163,6 +169,7 @@ jobs:
         if: ${{ github.ref == 'refs/heads/main' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          SIMAI_BETA_ONLY: ${{ inputs.beta_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -171,7 +178,7 @@ jobs:
           build="$(python3 -c 'import json; print(json.load(open("dist/SIMAI-update-manifest.json"))["build"])')"
           stable="$(cat Resources/StableBuild.txt)"
           [[ "$stable" =~ ^[1-9][0-9]{0,6}$ ]]
-          if [[ "$build" == "$stable" ]]; then
+          if [[ "$build" == "$stable" && "$SIMAI_BETA_ONLY" != "true" ]]; then
             SIMAI_RELEASE_TAG=stable-latest bash Scripts/prune-dev-latest.sh
           fi
 
